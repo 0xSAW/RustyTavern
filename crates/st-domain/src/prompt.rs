@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
     MemoryDocument, MessageRole, StoryStringParts, count_tokens_for, render_story_string,
-    retrieve_relevant_memories, scan_lorebooks, strip_reasoning_blocks, substitute_macros,
+    retrieve_relevant_memories, scan_lorebooks_with_tokenizer, strip_reasoning_blocks,
+    substitute_macros,
 };
 
 /// Base64 image attachment carried alongside a prompt message for Vision LLMs.
@@ -108,11 +109,13 @@ pub fn assemble_prompt_with_stats(
         .map(|m| m.mes.as_str())
         .collect();
 
-    let lore = scan_lorebooks(
+    let lore = scan_lorebooks_with_tokenizer(
         &books,
         &recent_texts,
         cfg.lorebook_budget_tokens,
         cfg.lorebook_recursive,
+        tokenizer_code,
+        &cfg.model_name,
     );
 
     let is_text_completion = cfg.formatting.as_ref().is_some_and(|f| f.use_text_completion);

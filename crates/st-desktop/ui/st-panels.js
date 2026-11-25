@@ -410,17 +410,75 @@ export async function refreshTokenCounter() {
         const pill = document.getElementById('rt-token-pill');
         if (dbgModel) dbgModel.textContent = `${stats.model || '—'} (${stats.provider})`;
         if (dbgPrompt) {
-            dbgPrompt.textContent = `~${stats.prompt_tokens} / ${stats.max_context_tokens} tok (sys ${stats.system_tokens} + hist ${stats.history_tokens})`;
+            const prefix = stats.hf_exact ? '' : '~';
+            const tag = stats.hf_exact ? ` · HF Exact (${stats.tokenizer_name})` : '';
+            dbgPrompt.textContent = `${prefix}${stats.prompt_tokens} / ${stats.max_context_tokens} tok (sys ${stats.system_tokens} + hist ${stats.history_tokens})${tag}`;
         }
         if (pill) {
+            const prefix = stats.hf_exact ? '' : '~';
             const matchesActiveModel = lastUsageStats && lastUsageStats.model === stats.model;
             const lastStr = matchesActiveModel
                 ? ` · Last ${lastUsageStats.estimated ? '~' : ''}${lastUsageStats.prompt_tokens}+${lastUsageStats.completion_tokens}`
                 : '';
-            pill.textContent = `${stats.model || 'No model'} · ~${stats.prompt_tokens}/${stats.max_context_tokens} tok${lastStr}`;
+            const hfTag = stats.hf_exact ? ' · HF' : '';
+            pill.textContent = `${stats.model || 'No model'} · ${prefix}${stats.prompt_tokens}/${stats.max_context_tokens} tok${hfTag}${lastStr}`;
+            pill.title = `${stats.tokenizer_name || 'Tokenizer'}${stats.hf_exact ? ' (Hugging Face exact)' : ' (Heuristic — sync HF tokenizer in Advanced Formatting)'}`;
         }
         renderChatPresetPrompts();
+        deps.refreshInputTokenCount?.(true);
+        refreshHfTokenizerStatus();
     } catch { /* ignore when state not ready */ }
+}
+
+function resolveClientTokenizerSlug(code, model) {
+    const c = Number(code ?? 99);
+    if (c === 0) return 'estimated';
+    if (c >= 1 && c <= 3) return 'openai';
+    if ([4, 5, 6, 7, 8, 12, 16].includes(c)) return 'llama3';
+    if (c === 9 || c === 13) return 'gemma';
+    if (c === 14 || c === 15) return 'qwen';
+    if (c === 10 || c === 17) return 'mistral-nemo';
+    if (c === 18) return 'deepseek-v3';
+    const m = String(model || '').toLowerCase();
+    if (m.includes('deepseek')) return 'deepseek-v3';
+    if (m.includes('qwen') || m.includes('qwq')) return 'qwen';
+    if (m.includes('gemma') || m.includes('gemini')) return 'gemma';
+    if (m.includes('mistral') || m.includes('nemo') || m.includes('mixtral')) return 'mistral-nemo';
+    if (m.includes('llama') || m.includes('hermes') || m.includes('dolphin')) return 'llama3';
+    return 'openai';
+}
+
+export async function refreshHfTokenizerStatus() {
+    const badge = document.getElementById('af-hf-status');
+    const syncBtn = document.getElementById('af-hf-sync');
+    if (!badge) return;
+    try {
+        const list = await invoke('get_tokenizer_status');
+        const fmt = deps.getFormatting?.() || {};
+        const s = deps.getSettings?.() || {};
+        const code = Number(document.getElementById('af-tokenizer')?.value ?? fmt.tokenizer ?? 99);
+        const slug = resolveClientTokenizerSlug(code, s.model);
+        const custom = code === 99 ? list.find(x => x.slug === 'custom' && x.loaded) : null;
+        const match = custom || list.find(x => x.slug === slug);
+        if (code === 0) {
+            badge.textContent = 'Heuristic Only (None)';
+            badge.className = 'rt-hf-badge rt-hf-est';
+            if (syncBtn) syncBtn.disabled = true;
+            return;
+        }
+        if (syncBtn) syncBtn.disabled = false;
+        if (match?.loaded) {
+            const vocabFmt = Number(match.vocab_size || 0).toLocaleString();
+            badge.textContent = `HF Exact ✓ · ${match.display_name} (${vocabFmt} vocab)`;
+            badge.className = 'rt-hf-badge rt-hf-exact';
+            badge.title = `Source: ${match.source || match.hf_repo || 'local tokenizer.json'}`;
+        } else {
+            const hint = match?.hf_repo ? ` (${match.hf_repo})` : '';
+            badge.textContent = `Fallback Heuristic · ${match?.display_name || slug} not cached`;
+            badge.className = 'rt-hf-badge rt-hf-est';
+            badge.title = `Click Sync HF to download tokenizer.json${hint}, or Load .json offline`;
+        }
+    } catch { /* ignore when command unavailable */ }
 }
 
 function estimateLocalTokens(text) {
@@ -550,9 +608,23 @@ function openPromptEditorModal(idx) {
 
     const contentEl = document.getElementById('rt-pe-content');
     const tokEl = document.getElementById('rt-pe-tok');
-    contentEl?.addEventListener('input', () => {
-        if (tokEl) tokEl.textContent = String(estimateLocalTokens(contentEl.value));
-    });
+    let peTokTimer = 0;
+    const updateModalTok = () => {
+        if (!tokEl || !contentEl) return;
+        const val = contentEl.value || '';
+        clearTimeout(peTokTimer);
+        if (!val) { tokEl.textContent = '0'; return; }
+        peTokTimer = setTimeout(async () => {
+            try {
+                const res = await invoke('count_text_tokens', { text: val });
+                if (tokEl) tokEl.textContent = String(res.tokens);
+            } catch {
+                if (tokEl) tokEl.textContent = String(estimateLocalTokens(val));
+            }
+        }, 70);
+    };
+    updateModalTok();
+    contentEl?.addEventListener('input', updateModalTok);
     document.getElementById('rt-pe-cancel')?.addEventListener('click', deps.closeDialog);
     document.getElementById('rt-pe-save')?.addEventListener('click', async () => {
         item.name = document.getElementById('rt-pe-name')?.value.trim() || item.name;
@@ -826,6 +898,7 @@ export function syncPanelsFromState() {
         setChk('af-custom-stops-macro', fmt.custom_stopping_strings_macro !== false);
         setVal('af-tokenizer', String(fmt.tokenizer ?? 99));
         setVal('af-token-pad', String(fmt.token_padding ?? 0));
+        refreshHfTokenizerStatus();
 
         const rsn = fmt.reasoning || {};
         setChk('af-rsn-parse', fmt.reasoning_auto_parse);
@@ -1398,6 +1471,61 @@ export function initStPanels(depObj) {
         await invoke('save_formatting', { formatting: fmt });
         renderChatPresetPrompts();
         openPromptEditorModal(newIdx);
+    });
+
+    document.getElementById('af-tokenizer')?.addEventListener('change', async () => {
+        await persistFormatting();
+        await refreshHfTokenizerStatus();
+        await refreshTokenCounter();
+    });
+
+    document.getElementById('af-hf-sync')?.addEventListener('click', async () => {
+        const btn = document.getElementById('af-hf-sync');
+        const customRepo = document.getElementById('af-hf-custom-repo')?.value.trim() || null;
+        const code = intOr(document.getElementById('af-tokenizer')?.value, 99);
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '⏳ Syncing…';
+        }
+        try {
+            const res = await invoke('sync_hf_tokenizer', {
+                tokenizerCode: code,
+                customRepo,
+            });
+            deps.showToast(`Synced HF tokenizer: ${res.display_name} (${Number(res.vocab_size).toLocaleString()} vocab) ✓`);
+            await refreshHfTokenizerStatus();
+            await refreshTokenCounter();
+        } catch (err) {
+            deps.showToast(`HF sync failed: ${err}`, true);
+        } finally {
+            if (btn) {
+                btn.disabled = false;
+                btn.textContent = '⬇ Sync HF';
+            }
+        }
+    });
+
+    document.getElementById('af-hf-import')?.addEventListener('click', () => {
+        document.getElementById('af-hf-import-file')?.click();
+    });
+    document.getElementById('af-hf-import-file')?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        const code = intOr(document.getElementById('af-tokenizer')?.value, 99);
+        try {
+            const bytes = [...new Uint8Array(await file.arrayBuffer())];
+            const res = await invoke('import_hf_tokenizer_json', {
+                tokenizerCode: code,
+                jsonBytes: bytes,
+                fileName: file.name,
+            });
+            deps.showToast(`Loaded ${res.display_name} (${Number(res.vocab_size).toLocaleString()} vocab) ✓`);
+            await refreshHfTokenizerStatus();
+            await refreshTokenCounter();
+        } catch (err) {
+            deps.showToast(`Invalid tokenizer.json: ${err}`, true);
+        }
     });
 
     // Save numeric Generation settings + samplers

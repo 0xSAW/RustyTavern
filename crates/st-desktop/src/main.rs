@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use st_domain::{
     AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterBookEntry, CharacterCard,
-    ChatMessage, ChatTranscript, MacroContext, MessageRole, PromptAssemblyConfig, WorldInfoBook,
-    assemble_prompt, assemble_prompt_with_stats, collect_stop_strings, count_tokens_for,
-    format_completion_prompt, post_process_reply,
+    ChatMessage, ChatTranscript, HfTokenizerStatus, MacroContext, MessageRole, PromptAssemblyConfig,
+    TokenCountResult, TokenizerKind, WorldInfoBook, assemble_prompt, assemble_prompt_with_stats,
+    collect_stop_strings, count_tokens_detailed, count_tokens_for, format_completion_prompt,
+    hf_tokenizer_status_list, is_hf_tokenizer_active, post_process_reply,
+    preload_hf_tokenizers_dir, register_hf_tokenizer_bytes,
 };
 use st_llm::{
     ConnectionTestResult, GenerationRequest, LlmError, ProviderKind, fetch_models,
@@ -512,11 +514,19 @@ fn append_user_message(
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
+    let fmt = store.load_formatting().unwrap_or_default();
+    let tok_res = count_tokens_detailed(&content, fmt.tokenizer, &settings.model);
     let mut transcript = store
         .load_chat(&character_file, &chat_file)
         .map_err(map_err)?;
 
     let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    msg.extra
+        .insert("token_count".to_string(), json!(tok_res.tokens));
+    msg.extra
+        .insert("tokenizer_hf".to_string(), json!(tok_res.hf_exact));
+    msg.extra
+        .insert("tokenizer_name".to_string(), json!(tok_res.tokenizer_name));
     if let Some(atts) = attachments
         && !atts.is_empty()
     {
@@ -541,6 +551,9 @@ fn edit_message(
     new_content: String,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().unwrap_or_default();
+    let fmt = store.load_formatting().unwrap_or_default();
+    let tok_res = count_tokens_detailed(&new_content, fmt.tokenizer, &settings.model);
     let mut transcript = store
         .load_chat(&character_file, &chat_file)
         .map_err(map_err)?;
@@ -554,6 +567,26 @@ fn edit_message(
         && let Some(slot) = msg.swipes.get_mut(swipe_id)
     {
         *slot = new_content;
+    }
+    msg.extra
+        .insert("token_count".to_string(), json!(tok_res.tokens));
+    msg.extra
+        .insert("tokenizer_hf".to_string(), json!(tok_res.hf_exact));
+    msg.extra
+        .insert("tokenizer_name".to_string(), json!(tok_res.tokenizer_name));
+    if msg.role() == MessageRole::Assistant && msg.extra.contains_key("completion_tokens") {
+        let prompt_tok = msg
+            .extra
+            .get("prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let comp_tok = tok_res.tokens as u32;
+        msg.extra
+            .insert("completion_tokens".to_string(), json!(comp_tok));
+        msg.extra
+            .insert("total_tokens".to_string(), json!(prompt_tok + comp_tok));
+        msg.extra
+            .insert("estimated".to_string(), json!(!tok_res.hf_exact));
     }
 
     store
@@ -653,6 +686,8 @@ fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
             "max_context",
             "estimated",
             "elapsed_ms",
+            "tokenizer_hf",
+            "tokenizer_name",
         ] {
             if let Some(val) = obj.get(key) {
                 extra.insert(key.to_string(), val.clone());
@@ -864,6 +899,8 @@ struct PromptTokenStats {
     max_response_tokens: u32,
     message_count: usize,
     entry_tokens: BTreeMap<String, usize>,
+    hf_exact: bool,
+    tokenizer_name: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -875,6 +912,139 @@ struct StreamUsageEvent {
     total_tokens: u32,
     estimated: bool,
     elapsed_ms: u64,
+    hf_exact: bool,
+}
+
+#[tauri::command]
+fn count_text_tokens(state: State<AppState>, text: String) -> Result<TokenCountResult, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().unwrap_or_default();
+    let formatting = store.load_formatting().unwrap_or_default();
+    Ok(count_tokens_detailed(&text, formatting.tokenizer, &settings.model))
+}
+
+#[tauri::command]
+fn get_tokenizer_status() -> Result<Vec<HfTokenizerStatus>, String> {
+    Ok(hf_tokenizer_status_list())
+}
+
+fn save_and_register_hf_tokenizer(
+    data_root: &std::path::Path,
+    kind: TokenizerKind,
+    bytes: &[u8],
+    source: &str,
+) -> Result<HfTokenizerStatus, String> {
+    let vocab_size = register_hf_tokenizer_bytes(kind, bytes, source)?;
+    let tok_dir = data_root.join("tokenizers");
+    std::fs::create_dir_all(&tok_dir).map_err(map_err)?;
+    let target = tok_dir.join(format!("{}.json", kind.slug()));
+    let tmp = tok_dir.join(format!("{}.json.tmp", kind.slug()));
+    std::fs::write(&tmp, bytes).map_err(map_err)?;
+    if let Err(err) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    eprintln!(
+        "[Tokenizer] Saved HuggingFace `{}` (vocab={}, source={})",
+        kind.slug(),
+        vocab_size,
+        source
+    );
+    Ok(HfTokenizerStatus {
+        code: kind.code(),
+        slug: kind.slug().to_string(),
+        display_name: kind.display_name().to_string(),
+        hf_repo: kind.default_hf_repo().unwrap_or_default().to_string(),
+        loaded: true,
+        vocab_size,
+        source: source.to_string(),
+    })
+}
+
+#[tauri::command]
+async fn sync_hf_tokenizer(
+    state: State<'_, AppState>,
+    tokenizer_code: Option<i32>,
+    custom_repo: Option<String>,
+) -> Result<HfTokenizerStatus, String> {
+    let (code, model) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().unwrap_or_default();
+        let formatting = store.load_formatting().unwrap_or_default();
+        (tokenizer_code.unwrap_or(formatting.tokenizer), settings.model)
+    };
+    let custom_repo_trimmed = custom_repo.as_deref().unwrap_or("").trim().to_string();
+    let kind = if !custom_repo_trimmed.is_empty() && TokenizerKind::from_code(code) == TokenizerKind::BestMatch {
+        TokenizerKind::BestMatch
+    } else {
+        let resolved = TokenizerKind::resolve(code, &model);
+        if resolved == TokenizerKind::Estimated {
+            TokenizerKind::OpenAi
+        } else {
+            resolved
+        }
+    };
+
+    let repo = if custom_repo_trimmed.is_empty() {
+        kind.default_hf_repo()
+            .ok_or_else(|| "Selected tokenizer has no default Hugging Face Hub repo".to_string())?
+            .to_string()
+    } else {
+        custom_repo_trimmed
+    };
+
+    let url = if repo.starts_with("http://") || repo.starts_with("https://") {
+        repo.clone()
+    } else {
+        format!(
+            "https://huggingface.co/{}/resolve/main/tokenizer.json",
+            repo.trim_matches('/')
+        )
+    };
+
+    eprintln!("[Tokenizer] Syncing HF tokenizer.json from {}", url);
+    let resp = state
+        .http
+        .get(&url)
+        .header("User-Agent", "RustyTavern/0.1")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach Hugging Face Hub ({url}): {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Hugging Face Hub returned HTTP {} for {}",
+            resp.status(),
+            url
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading tokenizer download: {e}"))?;
+    save_and_register_hf_tokenizer(&state.data_root, kind, &bytes, &repo)
+}
+
+#[tauri::command]
+fn import_hf_tokenizer_json(
+    state: State<AppState>,
+    tokenizer_code: i32,
+    json_bytes: Vec<u8>,
+    file_name: Option<String>,
+) -> Result<HfTokenizerStatus, String> {
+    let model = {
+        let store = state.store.lock().map_err(map_err)?;
+        store.load_settings().unwrap_or_default().model
+    };
+    let explicit = TokenizerKind::from_code(tokenizer_code);
+    let kind = match explicit {
+        TokenizerKind::BestMatch => TokenizerKind::BestMatch,
+        TokenizerKind::Estimated => TokenizerKind::resolve(99, &model),
+        other => other,
+    };
+    let src = file_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "local tokenizer.json".to_string());
+    save_and_register_hf_tokenizer(&state.data_root, kind, &json_bytes, &src)
 }
 
 #[tauri::command]
@@ -893,6 +1063,10 @@ fn count_prompt_tokens(
     } else {
         "Chat Completion".to_string()
     };
+    let hf_exact = is_hf_tokenizer_active(formatting.tokenizer, &settings.model);
+    let tokenizer_name = TokenizerKind::resolve(formatting.tokenizer, &settings.model)
+        .display_name()
+        .to_string();
 
     let Some(cf_name) = character_file.filter(|s| !s.trim().is_empty()) else {
         let sys_tok = count_tokens_for(&settings.system_prompt, formatting.tokenizer, &settings.model);
@@ -907,6 +1081,8 @@ fn count_prompt_tokens(
             max_response_tokens: settings.max_tokens,
             message_count: 0,
             entry_tokens: BTreeMap::new(),
+            hf_exact,
+            tokenizer_name,
         });
     };
 
@@ -953,6 +1129,8 @@ fn count_prompt_tokens(
         max_response_tokens: settings.max_tokens,
         message_count: messages.len(),
         entry_tokens,
+        hf_exact,
+        tokenizer_name,
     })
 }
 
@@ -1245,12 +1423,13 @@ async fn execute_llm_generation(
     };
     let reply_text = post_process_reply(&output.text, formatting);
 
+    let hf_exact_tok = is_hf_tokenizer_active(tokenizer_code, &settings.model);
     let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
     let prompt_tok = output.usage.prompt_tokens.unwrap_or(est_prompt_tokens as u32);
     let comp_tok = output.usage.completion_tokens.unwrap_or(est_comp);
     let total_tok = output.usage.total_tokens.unwrap_or(prompt_tok + comp_tok);
     let is_estimated =
-        output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
+        !hf_exact_tok && output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
     eprintln!(
         "[LLM DONE] model={} chars={} in={} out={} total={} elapsed_ms={} estimated={}",
         settings.model,
@@ -1261,7 +1440,7 @@ async fn execute_llm_generation(
         elapsed_ms,
         is_estimated
     );
-    let trace_val = build_trace_value(
+    let mut trace_val = build_trace_value(
         &settings.model,
         &settings.api_provider,
         prompt_tok,
@@ -1271,6 +1450,13 @@ async fn execute_llm_generation(
         is_estimated,
         elapsed_ms,
     );
+    let tok_name = TokenizerKind::resolve(tokenizer_code, &settings.model)
+        .display_name()
+        .to_string();
+    if let Some(obj) = trace_val.as_object_mut() {
+        obj.insert("tokenizer_hf".to_string(), json!(hf_exact_tok));
+        obj.insert("tokenizer_name".to_string(), json!(tok_name));
+    }
     let _ = app.emit(
         "llm-usage",
         StreamUsageEvent {
@@ -1281,6 +1467,7 @@ async fn execute_llm_generation(
             total_tokens: total_tok,
             estimated: is_estimated,
             elapsed_ms,
+            hf_exact: hf_exact_tok,
         },
     );
     Ok((reply_text, trace_val))
@@ -1494,8 +1681,16 @@ fn append_group_user_message(
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
+    let fmt = store.load_formatting().unwrap_or_default();
+    let tok_res = count_tokens_detailed(&content, fmt.tokenizer, &settings.model);
     let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
     let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    msg.extra
+        .insert("token_count".to_string(), json!(tok_res.tokens));
+    msg.extra
+        .insert("tokenizer_hf".to_string(), json!(tok_res.hf_exact));
+    msg.extra
+        .insert("tokenizer_name".to_string(), json!(tok_res.tokenizer_name));
     if let Some(atts) = attachments
         && !atts.is_empty()
     {
@@ -1518,6 +1713,9 @@ fn edit_group_message(
     new_content: String,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().unwrap_or_default();
+    let fmt = store.load_formatting().unwrap_or_default();
+    let tok_res = count_tokens_detailed(&new_content, fmt.tokenizer, &settings.model);
     let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
     let msg = transcript
         .messages
@@ -1528,6 +1726,26 @@ fn edit_group_message(
         && let Some(slot) = msg.swipes.get_mut(swipe_id)
     {
         *slot = new_content;
+    }
+    msg.extra
+        .insert("token_count".to_string(), json!(tok_res.tokens));
+    msg.extra
+        .insert("tokenizer_hf".to_string(), json!(tok_res.hf_exact));
+    msg.extra
+        .insert("tokenizer_name".to_string(), json!(tok_res.tokenizer_name));
+    if msg.role() == MessageRole::Assistant && msg.extra.contains_key("completion_tokens") {
+        let prompt_tok = msg
+            .extra
+            .get("prompt_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
+        let comp_tok = tok_res.tokens as u32;
+        msg.extra
+            .insert("completion_tokens".to_string(), json!(comp_tok));
+        msg.extra
+            .insert("total_tokens".to_string(), json!(prompt_tok + comp_tok));
+        msg.extra
+            .insert("estimated".to_string(), json!(!tok_res.hf_exact));
     }
     store
         .save_group_chat(&group_id, &chat_file, &transcript)
@@ -2142,18 +2360,20 @@ fn main() {
         return;
     }
 
+    let hf_loaded = preload_hf_tokenizers_dir(&data_root.join("tokenizers"));
     let active_user = sanitize_user_handle(&server_cfg.active_user)
         .unwrap_or_else(|_| "default-user".to_string());
     let store = UserStore::open(&data_root, &active_user).expect("failed to initialize data store");
     if let Ok(settings) = store.load_settings() {
         let fmt = store.load_formatting().ok();
         eprintln!(
-            "[RustyTavern] Booting | user={} | data={} | provider={} | model={} | text_completion={}",
+            "[RustyTavern] Booting | user={} | data={} | provider={} | model={} | text_completion={} | hf_tokenizers={}",
             active_user,
             data_root.display(),
             settings.api_provider,
             settings.model,
-            fmt.as_ref().is_some_and(|f| f.use_text_completion)
+            fmt.as_ref().is_some_and(|f| f.use_text_completion),
+            hf_loaded
         );
     }
 
@@ -2230,6 +2450,10 @@ fn main() {
             purge_all_data,
             preview_prompt,
             count_prompt_tokens,
+            count_text_tokens,
+            get_tokenizer_status,
+            sync_hf_tokenizer,
+            import_hf_tokenizer_json,
             list_backgrounds,
             upload_background,
             delete_background,

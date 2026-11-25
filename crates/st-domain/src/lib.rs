@@ -24,14 +24,21 @@ pub use formatting::{
     StoryStringParts, SysPromptPreset, collect_stop_strings, format_completion_prompt,
     post_process_reply, render_story_string, strip_reasoning_blocks,
 };
-pub use lorebook::{LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks};
+pub use lorebook::{
+    LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks,
+    scan_lorebooks_with_tokenizer,
+};
 pub use macros::{MacroContext, substitute_macros};
 pub use prompt::{
     PromptAssemblyConfig, PromptImage, PromptMessage, assemble_prompt, assemble_prompt_with_stats,
     estimate_tokens,
 };
 pub use rag::{MemoryDocument, MemoryMatch, retrieve_relevant_memories};
-pub use tokenizer::{TokenizerKind, count_tokens_for};
+pub use tokenizer::{
+    HfTokenizerStatus, TokenCountResult, TokenizerKind, clear_hf_tokenizer,
+    count_tokens_detailed, count_tokens_for, hf_tokenizer_status_list, is_hf_tokenizer_active,
+    preload_hf_tokenizers_dir, register_hf_tokenizer_bytes, register_hf_tokenizer_file,
+};
 
 use thiserror::Error;
 

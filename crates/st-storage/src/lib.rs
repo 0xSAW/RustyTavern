@@ -1056,6 +1056,8 @@ impl UserStore {
             .load_ui_state()
             .map(|u| u.prefs.enabled_worlds)
             .unwrap_or_default();
+        let settings = self.load_settings().unwrap_or_default();
+        let formatting = self.load_formatting().unwrap_or_default();
         let mut out = Vec::new();
         for entry in fs::read_dir(self.worlds_dir())? {
             let entry = entry?;
@@ -1081,7 +1083,13 @@ impl UserStore {
                     .entries
                     .values()
                     .filter(|e| !e.disable)
-                    .map(|e| st_domain::estimate_tokens(&e.content))
+                    .map(|e| {
+                        st_domain::count_tokens_for(
+                            &e.content,
+                            formatting.tokenizer,
+                            &settings.model,
+                        )
+                    })
                     .sum();
                 out.push(WorldSummary {
                     file_name: file_name.clone(),

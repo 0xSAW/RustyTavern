@@ -230,6 +230,7 @@ async fn main() {
         .init();
 
     let data_root = resolve_data_root();
+    let _ = st_domain::preload_hf_tokenizers_dir(&data_root.join("tokenizers"));
     let config_path = data_root.join("config.yaml");
     let mut cfg = ServerConfig::load_or_create(&config_path).unwrap_or_default();
 

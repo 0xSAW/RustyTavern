@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::card::{CharacterBook, CharacterBookEntry};
-use crate::prompt::estimate_tokens;
+use crate::tokenizer::count_tokens_for;
 
 /// Where activated lorebook content should be injected in the prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -100,6 +100,19 @@ pub fn scan_lorebooks(
     default_token_budget: usize,
     recursive: bool,
 ) -> LorebookScanResult {
+    scan_lorebooks_with_tokenizer(books, recent_texts, default_token_budget, recursive, 99, "")
+}
+
+/// Scans one or more World Info books against recent messages using the active Hugging Face
+/// tokenizer (or fallback) for entry budget accounting.
+pub fn scan_lorebooks_with_tokenizer(
+    books: &[&CharacterBook],
+    recent_texts: &[&str],
+    default_token_budget: usize,
+    recursive: bool,
+    tokenizer_code: i32,
+    model_id: &str,
+) -> LorebookScanResult {
     let mut all_entries: Vec<(&CharacterBookEntry, bool, usize)> = Vec::new();
     let mut budget = default_token_budget;
 
@@ -152,7 +165,7 @@ pub fn scan_lorebooks(
                 continue;
             }
 
-            let cost = estimate_tokens(&entry.content);
+            let cost = count_tokens_for(&entry.content, tokenizer_code, model_id);
             if budget > 0 && used_tokens + cost > budget {
                 continue;
             }
