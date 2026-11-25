@@ -254,10 +254,14 @@
     </div>
 
     <!-- API Connections & Local LLM Quick Profiles -->
-    <div id="rm_api_block" class="drawer-content closedDrawer" aria-label="API Connections">
-      <div class="rt-drawer-head">
-        <h3>🔌 API Connections</h3>
+    <div id="rm_api_block" class="drawer-content closedDrawer rt-floating-modal" aria-label="API Connections">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>🔌 API Connections</h3>
+        </div>
         <span id="api-active-pill" class="ccm-pill">Not tested</span>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
       <div class="rt-drawer-body">
