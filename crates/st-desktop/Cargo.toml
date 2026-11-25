@@ -8,8 +8,10 @@ license.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+dirs-next.workspace = true
 reqwest.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 st-domain = { path = "../st-domain" }
 st-llm = { path = "../st-llm" }
 st-storage = { path = "../st-storage" }

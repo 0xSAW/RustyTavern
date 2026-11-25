@@ -50,8 +50,8 @@ See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMA
 
 ### Phase 2 — Desktop App Shell (Tauri v2) & UI
 - [x] Initialize Tauri v2 desktop shell (`st-desktop`) wired to `st-domain` and `st-storage`
-- [x] Lightweight zero-bloat Chat Botting UI (`crates/st-desktop/ui/`) with PNG card import, chat list, card inspector, and API settings
-- [x] Message editing, deletion, swipes (`◀/▶`), PNG card saving, and live streaming generation controls
+- [x] Port **SAW MODERN UI** (`st-character-manager`) with Instagram-style left sidebar, grouped Main Menu, Fullscreen Character & Persona Manager, tri-state tags, dialogue colorizer, per-character backgrounds, gallery lightbox, and SillyTavern-style drawer panels
+- [x] Message editing, deletion, swipes (`◀/▶`), PNG/JSON card import/export/editing, and live streaming generation controls
 
 ### Phase 3 — Prompt Engine & Lorebooks (World Info)
 - [x] Macro substitution engine (`{{user}}`, `{{char}}`, `{{random:...}}`, `{{roll:XdY}}`, etc.)

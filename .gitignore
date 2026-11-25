@@ -12,6 +12,10 @@ Thumbs.db
 /data/
 /public/
 secrets.json
+*secrets*.json
+*.local.json
+machines/
 config.yaml
 *.jsonl
 *.env
+.env*

@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    CharacterBook, CharacterCard, ChatTranscript, MacroContext, MessageRole, scan_lorebooks,
-    substitute_macros,
+    AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
+    MessageRole, StoryStringParts, render_story_string, scan_lorebooks, substitute_macros,
 };
 
 /// A single role-tagged message ready for Chat Completion LLM connectors.
@@ -26,6 +26,7 @@ pub struct PromptAssemblyConfig {
     pub lorebook_budget_tokens: usize,
     pub lorebook_scan_depth: usize,
     pub lorebook_recursive: bool,
+    pub formatting: Option<AdvancedFormattingConfig>,
 }
 
 impl Default for PromptAssemblyConfig {
@@ -39,6 +40,7 @@ impl Default for PromptAssemblyConfig {
             lorebook_budget_tokens: 800,
             lorebook_scan_depth: 6,
             lorebook_recursive: true,
+            formatting: None,
         }
     }
 }
@@ -54,7 +56,7 @@ pub fn estimate_tokens(text: &str) -> usize {
 }
 
 /// Assembles a budgeted prompt from the character card, optional extra lorebooks,
-/// and the current chat transcript.
+/// Advanced Text Formatting templates, and the current chat transcript.
 pub fn assemble_prompt(
     card: &CharacterCard,
     extra_books: &[&CharacterBook],
@@ -86,63 +88,111 @@ pub fn assemble_prompt(
         cfg.lorebook_recursive,
     );
 
-    let mut system_sections: Vec<String> = Vec::new();
-    let effective_sys = if card.data.system_prompt.trim().is_empty() {
-        expand(&cfg.system_prompt)
+    let active_sys_raw = if !card.data.system_prompt.trim().is_empty() {
+        card.data.system_prompt.as_str()
+    } else if let Some(fmt) = &cfg.formatting
+        && fmt.sysprompt_enabled
+        && !fmt.sysprompt.content.trim().is_empty()
+    {
+        fmt.sysprompt.content.as_str()
     } else {
-        expand(&card.data.system_prompt)
+        cfg.system_prompt.as_str()
     };
-    if !effective_sys.trim().is_empty() {
-        system_sections.push(effective_sys);
-    }
+    let effective_sys = expand(active_sys_raw);
 
-    for entry in &lore.before_char {
-        system_sections.push(expand(entry));
-    }
+    let wi_before = lore
+        .before_char
+        .iter()
+        .map(|e| expand(e))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let wi_after = lore
+        .after_char
+        .iter()
+        .map(|e| expand(e))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let desc = expand(&card.data.description);
+    let pers = expand(&card.data.personality);
+    let scen = expand(&card.data.scenario);
+    let persona_desc = expand(&cfg.persona_description);
+    let mes_examples = expand(&card.data.mes_example);
 
-    if !card.data.description.trim().is_empty() {
-        system_sections.push(format!(
-            "[{}'s Description]\n{}",
-            card.data.name,
-            expand(&card.data.description)
-        ));
-    }
-    if !card.data.personality.trim().is_empty() {
-        system_sections.push(format!(
-            "[{}'s Personality]\n{}",
-            card.data.name,
-            expand(&card.data.personality)
-        ));
-    }
-    if !card.data.scenario.trim().is_empty() {
-        system_sections.push(format!("[Scenario]\n{}", expand(&card.data.scenario)));
-    }
+    let system_content = if let Some(fmt) = &cfg.formatting {
+        let rendered = render_story_string(
+            &fmt.context.story_string,
+            &StoryStringParts {
+                system: effective_sys.trim(),
+                wi_before: wi_before.trim(),
+                description: desc.trim(),
+                personality: pers.trim(),
+                scenario: scen.trim(),
+                wi_after: wi_after.trim(),
+                persona: persona_desc.trim(),
+                mes_examples: mes_examples.trim(),
+                char_name: &card.data.name,
+                user_name: &cfg.user_name,
+                ..Default::default()
+            },
+        );
+        if !mes_examples.trim().is_empty()
+            && !fmt.context.story_string.contains("{{mesExamples")
+            && !fmt.instruct.skip_examples
+        {
+            format!("{rendered}\n\n[Example Dialogue]\n{mes_examples}")
+        } else {
+            rendered
+        }
+    } else {
+        let mut system_sections: Vec<String> = Vec::new();
+        if !effective_sys.trim().is_empty() {
+            system_sections.push(effective_sys);
+        }
+        if !wi_before.trim().is_empty() {
+            system_sections.push(wi_before);
+        }
+        if !desc.trim().is_empty() {
+            system_sections.push(format!("[{}'s Description]\n{}", card.data.name, desc));
+        }
+        if !pers.trim().is_empty() {
+            system_sections.push(format!("[{}'s Personality]\n{}", card.data.name, pers));
+        }
+        if !scen.trim().is_empty() {
+            system_sections.push(format!("[Scenario]\n{}", scen));
+        }
+        if !wi_after.trim().is_empty() {
+            system_sections.push(wi_after);
+        }
+        if !persona_desc.trim().is_empty() {
+            system_sections.push(format!("[{}'s Persona]\n{}", cfg.user_name, persona_desc));
+        }
+        if !mes_examples.trim().is_empty() {
+            system_sections.push(format!("[Example Dialogue]\n{}", mes_examples));
+        }
+        system_sections.join("\n\n")
+    };
 
-    for entry in &lore.after_char {
-        system_sections.push(expand(entry));
-    }
+    let post_history_raw = if !card.data.post_history_instructions.trim().is_empty() {
+        card.data.post_history_instructions.as_str()
+    } else if let Some(fmt) = &cfg.formatting
+        && fmt.sysprompt_enabled
+    {
+        fmt.sysprompt.post_history.as_str()
+    } else {
+        ""
+    };
+    let post_history = expand(post_history_raw);
 
-    if !cfg.persona_description.trim().is_empty() {
-        system_sections.push(format!(
-            "[{}'s Persona]\n{}",
-            cfg.user_name,
-            expand(&cfg.persona_description)
-        ));
-    }
-
-    if !card.data.mes_example.trim().is_empty() {
-        system_sections.push(format!(
-            "[Example Dialogue]\n{}",
-            expand(&card.data.mes_example)
-        ));
-    }
-
-    let system_content = system_sections.join("\n\n");
-    let post_history = expand(&card.data.post_history_instructions);
+    let token_pad = cfg
+        .formatting
+        .as_ref()
+        .map(|f| f.token_padding.max(0) as usize)
+        .unwrap_or(0);
 
     let available_budget = cfg
         .max_context_tokens
         .saturating_sub(cfg.max_response_tokens)
+        .saturating_sub(token_pad)
         .saturating_sub(estimate_tokens(&system_content))
         .saturating_sub(if post_history.trim().is_empty() {
             0
