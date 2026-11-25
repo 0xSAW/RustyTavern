@@ -1830,16 +1830,22 @@ body.ccm-sidebar-autohide.ccm-sidebar-open .fillLeft { left: 64px !important; }
     margin: 0 auto !important;
 }
 .drawer-content.rt-floating-modal {
-    width: min(90vw, 680px) !important;
-    max-height: min(84dvh, 760px) !important;
-    border-radius: 20px !important;
+    width: min(92vw, 760px) !important;
+    max-height: min(82dvh, 660px) !important;
+    min-width: 420px;
+    min-height: 360px;
+    resize: both;
+    border-radius: 22px !important;
     overflow: hidden !important;
     border: 1px solid rgba(255, 255, 255, 0.16) !important;
     background: color-mix(in srgb, var(--ccm-bg2) 96%, #0b0d14) !important;
     box-shadow: 0 28px 75px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
 }
+.drawer-content.rt-floating-modal .rt-drawer-head {
+    border-radius: 22px 22px 0 0;
+}
 .drawer-content.rt-floating-modal:not(.rt-is-dragged) {
-    top: 44px !important;
+    top: 48px !important;
 }
 .drawer-content.rt-floating-modal.rt-is-dragged {
     margin: 0 !important;
@@ -1851,6 +1857,7 @@ body.ccm-sidebar-autohide.ccm-sidebar-open .fillLeft { left: 64px !important; }
 .rt-drag-handle {
     cursor: grab;
     user-select: none;
+    touch-action: none;
 }
 .rt-drag-handle:active {
     cursor: grabbing;

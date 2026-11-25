@@ -2405,6 +2405,7 @@ function initDraggableModals() {
         } catch { /* ignore */ }
 
         let isDragging = false;
+        let activePointerId = null;
         let startX = 0;
         let startY = 0;
         let initialLeft = 0;
@@ -2415,6 +2416,8 @@ function initDraggableModals() {
             // Ignore clicks directly on interactive buttons/inputs inside handle
             if (e.target.closest('button, input, select, textarea, a, .ccm-pill')) return;
             isDragging = true;
+            activePointerId = e.pointerId;
+            try { handle.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
 
             const rect = modal.getBoundingClientRect();
             initialLeft = rect.left;
@@ -2426,6 +2429,7 @@ function initDraggableModals() {
 
             window.addEventListener('pointermove', onPointerMove, { passive: false });
             window.addEventListener('pointerup', onPointerUp);
+            window.addEventListener('pointercancel', onPointerUp);
             e.preventDefault();
         };
 
@@ -2448,8 +2452,13 @@ function initDraggableModals() {
         const onPointerUp = () => {
             if (!isDragging) return;
             isDragging = false;
+            if (activePointerId !== null) {
+                try { handle.releasePointerCapture?.(activePointerId); } catch { /* ignore */ }
+                activePointerId = null;
+            }
             window.removeEventListener('pointermove', onPointerMove);
             window.removeEventListener('pointerup', onPointerUp);
+            window.removeEventListener('pointercancel', onPointerUp);
 
             const rect = modal.getBoundingClientRect();
             try {
