@@ -19,8 +19,8 @@ use st_llm::{
     generate_image, stream_completion, synthesize_speech, test_connection,
 };
 use st_storage::{
-    AppSettings, BackgroundSummary, CharacterSummary, ChatSummary, GalleryItem, MachineSecretsInfo,
-    PersonaProfile, PersonaSummary, PurgeReport, RecentChatEntry, ServerConfig,
+    AppSettings, BackgroundSummary, CharacterSummary, ChatSummary, GalleryItem, GroupProfile,
+    MachineSecretsInfo, PersonaProfile, PersonaSummary, PurgeReport, RecentChatEntry, ServerConfig,
     SillyTavernImportOptions, SillyTavernImportReport, SillyTavernScan, UiState, UserStore,
     WorldSummary, list_user_handles, sanitize_user_handle,
 };
@@ -619,6 +619,7 @@ fn switch_swipe(
     Ok(transcript)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_trace_value(
     model: &str,
     provider: &str,
@@ -627,6 +628,7 @@ fn build_trace_value(
     total_tokens: u32,
     max_context: usize,
     estimated: bool,
+    elapsed_ms: u64,
 ) -> Value {
     json!({
         "model": model,
@@ -636,6 +638,7 @@ fn build_trace_value(
         "total_tokens": total_tokens,
         "max_context": max_context,
         "estimated": estimated,
+        "elapsed_ms": elapsed_ms,
     })
 }
 
@@ -649,6 +652,7 @@ fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
             "total_tokens",
             "max_context",
             "estimated",
+            "elapsed_ms",
         ] {
             if let Some(val) = obj.get(key) {
                 extra.insert(key.to_string(), val.clone());
@@ -870,6 +874,7 @@ struct StreamUsageEvent {
     completion_tokens: u32,
     total_tokens: u32,
     estimated: bool,
+    elapsed_ms: u64,
 }
 
 #[tauri::command]
@@ -1083,39 +1088,20 @@ fn abort_generation(state: State<AppState>) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-async fn generate_reply(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    character_file: String,
-    chat_file: String,
+#[allow(clippy::too_many_arguments)]
+async fn execute_llm_generation(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    card: &CharacterCard,
+    worlds: &[CharacterBook],
+    transcript: &ChatTranscript,
+    settings: &AppSettings,
+    formatting: &AdvancedFormattingConfig,
+    api_key: String,
+    extra_stops: Vec<String>,
+    chat_label: &str,
     as_swipe: bool,
-) -> Result<ChatTranscript, String> {
-    let (card, settings, formatting, api_key, worlds, transcript) = {
-        let store = state.store.lock().map_err(map_err)?;
-        let card = store.get_character(&character_file).map_err(map_err)?;
-        let settings = store.load_settings().map_err(map_err)?;
-        let formatting = store.load_formatting().map_err(map_err)?;
-        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
-        let worlds = store.load_active_worlds().map_err(map_err)?;
-        let mut transcript = store
-            .load_chat(&character_file, &chat_file)
-            .map_err(map_err)?;
-
-        // If regenerating as a swipe on the trailing assistant message, exclude that
-        // message from the prompt history so the model writes a fresh alternative.
-        if as_swipe
-            && transcript
-                .messages
-                .last()
-                .is_some_and(|m| m.role() == MessageRole::Assistant)
-        {
-            transcript.messages.pop();
-        }
-
-        (card, settings, formatting, api_key, worlds, transcript)
-    };
-
+) -> Result<(String, Value), String> {
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let prompt_cfg = PromptAssemblyConfig {
         system_prompt: settings.system_prompt.clone(),
@@ -1131,23 +1117,28 @@ async fn generate_reply(
     };
 
     let (messages, entry_tokens) =
-        assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
+        assemble_prompt_with_stats(card, &extra_refs, transcript, &prompt_cfg);
     let macro_ctx =
-        MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
+        MacroContext::from_card(card, &settings.user_name, &settings.persona_description);
     let provider = ProviderKind::from_setting(&settings.api_provider);
     let use_text = formatting.use_text_completion
         && st_llm::provider_supports_text_completion(&settings.api_provider);
     let raw_prompt = if use_text {
-        Some(format_completion_prompt(&messages, &formatting, &macro_ctx))
+        Some(format_completion_prompt(&messages, formatting, &macro_ctx))
     } else {
         None
     };
-    let stop_strings = collect_stop_strings(&formatting, &macro_ctx);
+    let mut stop_strings = collect_stop_strings(formatting, &macro_ctx);
+    for s in extra_stops {
+        if !s.is_empty() && !stop_strings.contains(&s) {
+            stop_strings.push(s);
+        }
+    }
 
     eprintln!(
         "[LLM] generate char={} chat={} swipe={} provider={} model={} mode={} ctx={} max_tok={} temp={} worlds={} wiBefore={} wiAfter={} msgs={} stops={:?}",
         card.data.name,
-        chat_file,
+        chat_label,
         as_swipe,
         settings.api_provider,
         settings.model,
@@ -1161,15 +1152,6 @@ async fn generate_reply(
         messages.len(),
         stop_strings
     );
-    if use_text {
-        eprintln!(
-            "[LLM AF] context_preset={} instruct_enabled={} instruct_preset={} sysprompt_enabled={}",
-            formatting.context_preset,
-            formatting.instruct_enabled,
-            formatting.instruct_preset,
-            formatting.sysprompt_enabled
-        );
-    }
 
     let llm_req = GenerationRequest {
         provider,
@@ -1184,6 +1166,8 @@ async fn generate_reply(
         raw_prompt,
         sampler: Some(formatting.sampler.clone()),
         stop_strings,
+        request_reasoning: formatting.chat_settings.request_model_reasoning,
+        reasoning_effort: formatting.chat_settings.reasoning_effort.clone(),
     };
 
     let (tx, rx) = watch::channel(false);
@@ -1199,6 +1183,7 @@ async fn generate_reply(
         .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
         .sum();
 
+    let started = std::time::Instant::now();
     let streaming_enabled = formatting.sampler.streaming;
     let app_handle = app.clone();
     let result = stream_completion(&state.http, &llm_req, rx, |delta| {
@@ -1218,6 +1203,7 @@ async fn generate_reply(
         *guard = None;
     }
 
+    let elapsed_ms = started.elapsed().as_millis() as u64;
     let output = match result {
         Ok(out) => out,
         Err(LlmError::Aborted) => {
@@ -1229,7 +1215,7 @@ async fn generate_reply(
             return Err(err.to_string());
         }
     };
-    let reply_text = post_process_reply(&output.text, &formatting);
+    let reply_text = post_process_reply(&output.text, formatting);
 
     let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
     let prompt_tok = output.usage.prompt_tokens.unwrap_or(est_prompt_tokens as u32);
@@ -1238,12 +1224,13 @@ async fn generate_reply(
     let is_estimated =
         output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
     eprintln!(
-        "[LLM DONE] model={} chars={} in={} out={} total={} estimated={}",
+        "[LLM DONE] model={} chars={} in={} out={} total={} elapsed_ms={} estimated={}",
         settings.model,
         reply_text.chars().count(),
         prompt_tok,
         comp_tok,
         total_tok,
+        elapsed_ms,
         is_estimated
     );
     let trace_val = build_trace_value(
@@ -1254,6 +1241,7 @@ async fn generate_reply(
         total_tok,
         settings.max_context_tokens,
         is_estimated,
+        elapsed_ms,
     );
     let _ = app.emit(
         "llm-usage",
@@ -1264,14 +1252,20 @@ async fn generate_reply(
             completion_tokens: comp_tok,
             total_tokens: total_tok,
             estimated: is_estimated,
+            elapsed_ms,
         },
     );
+    Ok((reply_text, trace_val))
+}
 
-    let store = state.store.lock().map_err(map_err)?;
-    let mut full_transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
-
+fn record_assistant_reply(
+    full_transcript: &mut ChatTranscript,
+    speaker_name: &str,
+    speaker_char_file: Option<&str>,
+    reply_text: String,
+    trace_val: Value,
+    as_swipe: bool,
+) {
     if as_swipe
         && let Some(last) = full_transcript.messages.last_mut()
         && last.role() == MessageRole::Assistant
@@ -1305,6 +1299,10 @@ async fn generate_reply(
                 .get("estimated")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            last.extra
+                .get("elapsed_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
         );
         let has_prev_model = prev_trace
             .get("model")
@@ -1329,21 +1327,502 @@ async fn generate_reply(
         last.swipes.push(reply_text.clone());
         last.swipe_id = Some(last.swipes.len() - 1);
         last.mes = reply_text;
+        last.name = speaker_name.to_string();
         last.extra
             .insert("swipe_info".to_string(), Value::Array(swipe_info));
+        if let Some(cf) = speaker_char_file {
+            last.extra
+                .insert("character_file".to_string(), Value::String(cf.to_string()));
+        }
         apply_trace_to_extra(&mut last.extra, &trace_val);
     } else {
-        let mut msg = ChatMessage::new(MessageRole::Assistant, &card.data.name, reply_text);
+        let mut msg = ChatMessage::new(MessageRole::Assistant, speaker_name, reply_text);
         msg.extra
             .insert("swipe_info".to_string(), Value::Array(vec![trace_val.clone()]));
+        if let Some(cf) = speaker_char_file {
+            msg.extra
+                .insert("character_file".to_string(), Value::String(cf.to_string()));
+        }
         apply_trace_to_extra(&mut msg.extra, &trace_val);
         full_transcript.messages.push(msg);
     }
+}
+
+#[tauri::command]
+async fn generate_reply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    character_file: String,
+    chat_file: String,
+    as_swipe: bool,
+) -> Result<ChatTranscript, String> {
+    let (card, settings, formatting, api_key, worlds, transcript) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let card = store.get_character(&character_file).map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let formatting = store.load_formatting().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        let worlds = store.load_active_worlds().map_err(map_err)?;
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
+
+        if as_swipe
+            && transcript
+                .messages
+                .last()
+                .is_some_and(|m| m.role() == MessageRole::Assistant)
+        {
+            transcript.messages.pop();
+        }
+
+        (card, settings, formatting, api_key, worlds, transcript)
+    };
+
+    let (reply_text, trace_val) = execute_llm_generation(
+        &app,
+        &state,
+        &card,
+        &worlds,
+        &transcript,
+        &settings,
+        &formatting,
+        api_key,
+        Vec::new(),
+        &chat_file,
+        as_swipe,
+    )
+    .await?;
+
+    let store = state.store.lock().map_err(map_err)?;
+    let mut full_transcript = store
+        .load_chat(&character_file, &chat_file)
+        .map_err(map_err)?;
+
+    record_assistant_reply(
+        &mut full_transcript,
+        &card.data.name,
+        None,
+        reply_text,
+        trace_val,
+        as_swipe,
+    );
 
     store
         .save_chat(&character_file, &chat_file, &full_transcript)
         .map_err(map_err)?;
 
+    Ok(full_transcript)
+}
+
+#[tauri::command]
+async fn list_groups(state: State<'_, AppState>) -> Result<Vec<GroupProfile>, String> {
+    run_store(&state.store, |store| store.list_groups().map_err(map_err)).await
+}
+
+#[tauri::command]
+fn save_group(state: State<AppState>, group: GroupProfile) -> Result<GroupProfile, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    store.save_group(group).map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_group(state: State<AppState>, group_id: String) -> Result<(), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    store.delete_group(&group_id).map_err(map_err)
+}
+
+#[tauri::command]
+fn create_group_chat(
+    state: State<AppState>,
+    group_id: String,
+) -> Result<(String, ChatTranscript), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    store
+        .create_group_chat(&group_id, &settings.user_name)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+async fn load_group_chat(
+    state: State<'_, AppState>,
+    group_id: String,
+    chat_file: String,
+) -> Result<ChatTranscript, String> {
+    run_store(&state.store, move |store| {
+        store.load_group_chat(&group_id, &chat_file).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+fn append_group_user_message(
+    state: State<AppState>,
+    group_id: String,
+    chat_file: String,
+    content: String,
+    attachments: Option<Vec<Value>>,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    if let Some(atts) = attachments
+        && !atts.is_empty()
+    {
+        msg.extra
+            .insert("attachments".to_string(), Value::Array(atts));
+    }
+    transcript.messages.push(msg);
+    store
+        .save_group_chat(&group_id, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+fn edit_group_message(
+    state: State<AppState>,
+    group_id: String,
+    chat_file: String,
+    index: usize,
+    new_content: String,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let msg = transcript
+        .messages
+        .get_mut(index)
+        .ok_or_else(|| "message index out of range".to_string())?;
+    msg.mes = new_content.clone();
+    if let Some(swipe_id) = msg.swipe_id
+        && let Some(slot) = msg.swipes.get_mut(swipe_id)
+    {
+        *slot = new_content;
+    }
+    store
+        .save_group_chat(&group_id, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+fn delete_group_message(
+    state: State<AppState>,
+    group_id: String,
+    chat_file: String,
+    index: usize,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    if index >= transcript.messages.len() {
+        return Err("message index out of range".to_string());
+    }
+    transcript.messages.remove(index);
+    store
+        .save_group_chat(&group_id, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+fn switch_group_swipe(
+    state: State<AppState>,
+    group_id: String,
+    chat_file: String,
+    index: usize,
+    direction: isize,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let msg = transcript
+        .messages
+        .get_mut(index)
+        .ok_or_else(|| "message index out of range".to_string())?;
+    if msg.swipes.is_empty() {
+        return Ok(transcript);
+    }
+    let len = msg.swipes.len() as isize;
+    let cur = msg.swipe_id.unwrap_or(0) as isize;
+    let next = (cur + direction).clamp(0, len - 1) as usize;
+    msg.swipe_id = Some(next);
+    msg.mes = msg.swipes[next].clone();
+    sync_active_swipe_trace(msg, next);
+    store
+        .save_group_chat(&group_id, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+fn select_group_speaker(
+    group: &GroupProfile,
+    member_cards: &[(String, CharacterCard)],
+    transcript: &ChatTranscript,
+    explicit: Option<&str>,
+) -> Option<(String, CharacterCard)> {
+    if let Some(req_file) = explicit.filter(|s| !s.trim().is_empty())
+        && let Some(found) = member_cards.iter().find(|(f, _)| f == req_file)
+    {
+        return Some(found.clone());
+    }
+    if member_cards.is_empty() {
+        return None;
+    }
+
+    let last_bot_file = transcript
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role() == MessageRole::Assistant)
+        .and_then(|m| {
+            m.extra
+                .get("character_file")
+                .and_then(|v| v.as_str())
+                .map(ToOwned::to_owned)
+                .or_else(|| {
+                    member_cards
+                        .iter()
+                        .find(|(_, c)| c.data.name.eq_ignore_ascii_case(&m.name))
+                        .map(|(f, _)| f.clone())
+                })
+        });
+
+    if group.activation_strategy == "natural"
+        && let Some(last_msg) = transcript.messages.last()
+    {
+        let lower = last_msg.mes.to_ascii_lowercase();
+        for (file, card) in member_cards {
+            if !group.allow_self_responses
+                && last_bot_file.as_deref() == Some(file.as_str())
+                && last_msg.role() == MessageRole::Assistant
+            {
+                continue;
+            }
+            if lower.contains(&card.data.name.to_ascii_lowercase()) {
+                return Some((file.clone(), card.clone()));
+            }
+        }
+    }
+
+    if group.activation_strategy == "random" {
+        let mut candidates: Vec<&(String, CharacterCard)> = member_cards
+            .iter()
+            .filter(|(f, _)| {
+                group.allow_self_responses || last_bot_file.as_deref() != Some(f.as_str())
+            })
+            .collect();
+        if candidates.is_empty() {
+            candidates = member_cards.iter().collect();
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0);
+        return candidates
+            .get(nanos % candidates.len())
+            .map(|x| (*x).clone());
+    }
+
+    // Sequential round-robin fallback
+    if let Some(prev) = last_bot_file
+        && let Some(idx) = member_cards.iter().position(|(f, _)| f == &prev)
+    {
+        let next_idx = if group.allow_self_responses && member_cards.len() == 1 {
+            0
+        } else {
+            (idx + 1) % member_cards.len()
+        };
+        return Some(member_cards[next_idx].clone());
+    }
+    Some(member_cards[0].clone())
+}
+
+fn build_group_speaker_card(
+    group: &GroupProfile,
+    speaker: &CharacterCard,
+    member_cards: &[(String, CharacterCard)],
+) -> (CharacterCard, Vec<String>) {
+    let mut card = speaker.clone();
+    let other_members: Vec<String> = member_cards
+        .iter()
+        .filter(|(_, c)| !c.data.name.eq_ignore_ascii_case(&speaker.data.name))
+        .map(|(_, c)| {
+            let desc = c
+                .data
+                .description
+                .split_whitespace()
+                .take(45)
+                .collect::<Vec<_>>()
+                .join(" ");
+            format!("- {}: {}", c.data.name, desc)
+        })
+        .collect();
+
+    let mut scenario_parts = Vec::new();
+    if !group.scenario_override.trim().is_empty() {
+        scenario_parts.push(group.scenario_override.trim().to_string());
+    }
+    if !card.data.scenario.trim().is_empty() {
+        scenario_parts.push(card.data.scenario.trim().to_string());
+    }
+    if !other_members.is_empty() {
+        scenario_parts.push(format!(
+            "[Group Scene Cast — Present Characters]\n{}",
+            other_members.join("\n")
+        ));
+    }
+    card.data.scenario = scenario_parts.join("\n\n");
+
+    let other_names: Vec<String> = member_cards
+        .iter()
+        .filter(|(_, c)| !c.data.name.eq_ignore_ascii_case(&speaker.data.name))
+        .map(|(_, c)| c.data.name.clone())
+        .collect();
+    let group_rule = if other_names.is_empty() {
+        format!("Write ONLY as {}.", speaker.data.name)
+    } else {
+        format!(
+            "[Group Chat Turn Rule] You are currently playing ONLY {}. Respond in character as {}, interacting with {{user}} and the other present characters ({}). Do NOT write dialogue or actions on behalf of {{user}} or {}.",
+            speaker.data.name,
+            speaker.data.name,
+            other_names.join(", "),
+            other_names.join(", ")
+        )
+    };
+    if card.data.post_history_instructions.trim().is_empty() {
+        card.data.post_history_instructions = group_rule;
+    } else {
+        card.data.post_history_instructions =
+            format!("{}\n\n{}", card.data.post_history_instructions.trim(), group_rule);
+    }
+
+    let extra_stops: Vec<String> = other_names
+        .into_iter()
+        .map(|n| format!("\n{n}:"))
+        .collect();
+    (card, extra_stops)
+}
+
+#[tauri::command]
+async fn generate_group_reply(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    group_id: String,
+    chat_file: String,
+    speaker_file: Option<String>,
+    as_swipe: bool,
+) -> Result<ChatTranscript, String> {
+    let (group, speaker_file_chosen, mut speaker_card, member_cards, settings, formatting, api_key, worlds, transcript) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let group = store.get_group(&group_id).map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let formatting = store.load_formatting().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        let mut worlds = store.load_active_worlds().map_err(map_err)?;
+        let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+
+        let mut member_cards = Vec::new();
+        for mf in &group.members {
+            if let Ok(c) = store.get_character(mf) {
+                if let Some(book) = &c.data.character_book {
+                    worlds.push(book.clone());
+                }
+                member_cards.push((mf.clone(), c));
+            }
+        }
+        if member_cards.is_empty() {
+            return Err("Group has no valid character members".to_string());
+        }
+
+        let explicit_or_last = if as_swipe && speaker_file.is_none() {
+            transcript
+                .messages
+                .last()
+                .and_then(|m| m.extra.get("character_file").and_then(|v| v.as_str()))
+                .map(ToOwned::to_owned)
+        } else {
+            speaker_file
+        };
+
+        if as_swipe
+            && transcript
+                .messages
+                .last()
+                .is_some_and(|m| m.role() == MessageRole::Assistant)
+        {
+            transcript.messages.pop();
+        }
+
+        let (chosen_file, chosen_card) = select_group_speaker(
+            &group,
+            &member_cards,
+            &transcript,
+            explicit_or_last.as_deref(),
+        )
+        .ok_or_else(|| "Unable to select next speaker".to_string())?;
+
+        (
+            group,
+            chosen_file,
+            chosen_card,
+            member_cards,
+            settings,
+            formatting,
+            api_key,
+            worlds,
+            transcript,
+        )
+    };
+
+    let (composed_card, extra_stops) =
+        build_group_speaker_card(&group, &speaker_card, &member_cards);
+    speaker_card = composed_card;
+
+    // Prefix assistant messages with speaker names in prompt history so the model tracks who said what.
+    let mut prompt_transcript = transcript.clone();
+    for msg in &mut prompt_transcript.messages {
+        if msg.role() == MessageRole::Assistant
+            && !msg.name.trim().is_empty()
+            && !msg.mes.starts_with(&format!("{}:", msg.name))
+        {
+            msg.mes = format!("{}: {}", msg.name, msg.mes);
+        }
+    }
+
+    let (mut reply_text, trace_val) = execute_llm_generation(
+        &app,
+        &state,
+        &speaker_card,
+        &worlds,
+        &prompt_transcript,
+        &settings,
+        &formatting,
+        api_key,
+        extra_stops,
+        &chat_file,
+        as_swipe,
+    )
+    .await?;
+
+    let prefix_colon = format!("{}:", speaker_card.data.name);
+    if let Some(stripped) = reply_text.strip_prefix(&prefix_colon) {
+        reply_text = stripped.trim_start().to_string();
+    }
+
+    let store = state.store.lock().map_err(map_err)?;
+    let mut full_transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    record_assistant_reply(
+        &mut full_transcript,
+        &speaker_card.data.name,
+        Some(&speaker_file_chosen),
+        reply_text,
+        trace_val,
+        as_swipe,
+    );
+    store
+        .save_group_chat(&group_id, &chat_file, &full_transcript)
+        .map_err(map_err)?;
     Ok(full_transcript)
 }
 
@@ -1727,6 +2206,16 @@ fn main() {
             delete_background,
             abort_generation,
             generate_reply,
+            list_groups,
+            save_group,
+            delete_group,
+            create_group_chat,
+            load_group_chat,
+            append_group_user_message,
+            edit_group_message,
+            delete_group_message,
+            switch_group_swipe,
+            generate_group_reply,
             is_window_focused,
             notify_reply_ready,
             get_server_config,

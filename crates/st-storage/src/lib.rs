@@ -281,6 +281,52 @@ pub struct UiPrefs {
     pub notify_only_unfocused: bool,
     #[serde(default = "default_world_enabled")]
     pub notify_desktop: bool,
+    #[serde(default = "default_sidebar_pos")]
+    pub sidebar_position: String,
+    #[serde(default = "default_bg_dim")]
+    pub bg_dim: u8,
+    #[serde(default)]
+    pub bg_blur: u8,
+    #[serde(default = "default_world_enabled")]
+    pub show_clock: bool,
+    #[serde(default)]
+    pub clock_24h: bool,
+    #[serde(default = "default_world_enabled")]
+    pub enable_tts: bool,
+    #[serde(default = "default_tts_provider")]
+    pub tts_provider: String,
+    #[serde(default)]
+    pub tts_endpoint: String,
+    #[serde(default = "default_tts_voice")]
+    pub tts_voice: String,
+    #[serde(default = "default_tts_rate")]
+    pub tts_rate: f32,
+    #[serde(default)]
+    pub tts_auto_play: bool,
+    #[serde(default = "default_world_enabled")]
+    pub enable_attach_image: bool,
+    #[serde(default = "default_world_enabled")]
+    pub enable_image_gen: bool,
+}
+
+fn default_sidebar_pos() -> String {
+    "left".to_string()
+}
+
+fn default_bg_dim() -> u8 {
+    35
+}
+
+fn default_tts_provider() -> String {
+    "browser".to_string()
+}
+
+fn default_tts_voice() -> String {
+    "alloy".to_string()
+}
+
+fn default_tts_rate() -> f32 {
+    1.0
 }
 
 fn default_notif_sound() -> String {
@@ -319,6 +365,48 @@ impl Default for UiPrefs {
             notification_volume: default_notif_vol(),
             notify_only_unfocused: true,
             notify_desktop: true,
+            sidebar_position: default_sidebar_pos(),
+            bg_dim: default_bg_dim(),
+            bg_blur: 0,
+            show_clock: true,
+            clock_24h: false,
+            enable_tts: true,
+            tts_provider: default_tts_provider(),
+            tts_endpoint: String::new(),
+            tts_voice: default_tts_voice(),
+            tts_rate: default_tts_rate(),
+            tts_auto_play: false,
+            enable_attach_image: true,
+            enable_image_gen: true,
+        }
+    }
+}
+
+/// Multi-character Group Chat definition stored in `data/<handle>/groups/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupProfile {
+    pub id: String,
+    pub name: String,
+    pub members: Vec<String>,
+    pub activation_strategy: String,
+    pub allow_self_responses: bool,
+    pub scenario_override: String,
+    pub chat_file: String,
+    pub created_ms: i64,
+}
+
+impl Default for GroupProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: "New Group".to_string(),
+            members: Vec::new(),
+            activation_strategy: "natural".to_string(),
+            allow_self_responses: false,
+            scenario_override: String::new(),
+            chat_file: String::new(),
+            created_ms: 0,
         }
     }
 }
@@ -403,6 +491,10 @@ impl UserStore {
         self.user_root.join("presets")
     }
 
+    pub fn groups_dir(&self) -> PathBuf {
+        self.user_root.join("groups")
+    }
+
     fn ensure_directories(&self) -> Result<(), StorageError> {
         fs::create_dir_all(self.characters_dir())?;
         fs::create_dir_all(self.chats_dir())?;
@@ -411,6 +503,7 @@ impl UserStore {
         fs::create_dir_all(self.personas_dir())?;
         fs::create_dir_all(self.images_dir())?;
         fs::create_dir_all(self.machine_dir())?;
+        fs::create_dir_all(self.groups_dir())?;
         self.migrate_legacy_secrets()?;
         self.seed_bundled_presets()?;
         Ok(())
@@ -1609,6 +1702,174 @@ impl UserStore {
         let safe_file = sanitize_segment(character_file)?;
         let stem = safe_file.strip_suffix(".png").unwrap_or(&safe_file);
         Ok(self.chats_dir().join(stem))
+    }
+
+    fn group_chat_dir(&self, group_id: &str) -> Result<PathBuf, StorageError> {
+        let safe = sanitize_segment(group_id)?;
+        let stem = safe.strip_suffix(".json").unwrap_or(&safe);
+        Ok(self.chats_dir().join("_groups").join(stem))
+    }
+
+    /// Lists all saved multi-character Group Chat profiles.
+    pub fn list_groups(&self) -> Result<Vec<GroupProfile>, StorageError> {
+        let dir = self.groups_dir();
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(mut g) = serde_json::from_str::<GroupProfile>(&raw)
+            {
+                if g.id.is_empty() {
+                    g.id = entry.file_name().to_string_lossy().into_owned();
+                }
+                out.push(g);
+            }
+        }
+        out.sort_by(|a, b| {
+            b.created_ms
+                .cmp(&a.created_ms)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(out)
+    }
+
+    /// Loads a single `GroupProfile` by `id`.
+    pub fn get_group(&self, id: &str) -> Result<GroupProfile, StorageError> {
+        let safe = sanitize_segment(id)?;
+        let file_name = if safe.ends_with(".json") {
+            safe
+        } else {
+            format!("{safe}.json")
+        };
+        let raw = fs::read_to_string(self.groups_dir().join(file_name))?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    /// Creates or updates a `GroupProfile`.
+    pub fn save_group(&self, mut group: GroupProfile) -> Result<GroupProfile, StorageError> {
+        fs::create_dir_all(self.groups_dir())?;
+        if group.name.trim().is_empty() {
+            group.name = "Group Chat".to_string();
+        }
+        if group.created_ms == 0 {
+            group.created_ms = chrono::Utc::now().timestamp_millis();
+        }
+        let id_clean = if group.id.trim().is_empty() {
+            format!(
+                "{}_{}.json",
+                sanitize_stem(&group.name),
+                chrono::Utc::now().timestamp()
+            )
+        } else {
+            let s = sanitize_segment(&group.id)?;
+            if s.ends_with(".json") {
+                s
+            } else {
+                format!("{s}.json")
+            }
+        };
+        group.id = id_clean.clone();
+        let json = serde_json::to_string_pretty(&group)?;
+        atomic_write(&self.groups_dir().join(id_clean), json.as_bytes())?;
+        Ok(group)
+    }
+
+    /// Deletes a `GroupProfile` and its chat folder.
+    pub fn delete_group(&self, id: &str) -> Result<(), StorageError> {
+        let safe = sanitize_segment(id)?;
+        let file_name = if safe.ends_with(".json") {
+            safe.clone()
+        } else {
+            format!("{safe}.json")
+        };
+        let path = self.groups_dir().join(&file_name);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        if let Ok(dir) = self.group_chat_dir(&file_name)
+            && dir.exists()
+        {
+            let _ = fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
+    /// Creates a new `.jsonl` chat for a group, seeding member greetings if available.
+    pub fn create_group_chat(
+        &self,
+        group_id: &str,
+        user_name: &str,
+    ) -> Result<(String, ChatTranscript), StorageError> {
+        let mut group = self.get_group(group_id)?;
+        let dir = self.group_chat_dir(&group.id)?;
+        fs::create_dir_all(&dir)?;
+
+        let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+        let file_name = format!("{}_{}.jsonl", sanitize_stem(&group.name), stamp);
+
+        let mut messages = Vec::new();
+        for member_file in &group.members {
+            if let Ok(card) = self.get_character(member_file)
+                && !card.data.first_mes.trim().is_empty()
+            {
+                let macro_ctx = MacroContext::from_card(&card, user_name, "");
+                let greeting = substitute_macros(&card.data.first_mes, &macro_ctx);
+                let mut msg = ChatMessage::new(MessageRole::Assistant, &card.data.name, greeting);
+                msg.extra.insert(
+                    "character_file".to_string(),
+                    Value::String(member_file.clone()),
+                );
+                messages.push(msg);
+            }
+        }
+
+        let transcript = ChatTranscript {
+            header: ChatHeader {
+                user_name: user_name.to_string(),
+                character_name: group.name.clone(),
+                create_date: chrono::Utc::now().to_rfc3339(),
+                chat_metadata: BTreeMap::new(),
+            },
+            messages,
+        };
+        self.save_group_chat(&group.id, &file_name, &transcript)?;
+        group.chat_file = file_name.clone();
+        let _ = self.save_group(group);
+        Ok((file_name, transcript))
+    }
+
+    /// Loads a `.jsonl` transcript belonging to a Group Chat.
+    pub fn load_group_chat(
+        &self,
+        group_id: &str,
+        chat_file: &str,
+    ) -> Result<ChatTranscript, StorageError> {
+        let dir = self.group_chat_dir(group_id)?;
+        let safe_chat = sanitize_segment(chat_file)?;
+        let path = dir.join(safe_chat);
+        let raw = fs::read_to_string(path)?;
+        Ok(ChatTranscript::from_jsonl(&raw)?)
+    }
+
+    /// Saves a `.jsonl` transcript belonging to a Group Chat.
+    pub fn save_group_chat(
+        &self,
+        group_id: &str,
+        chat_file: &str,
+        transcript: &ChatTranscript,
+    ) -> Result<(), StorageError> {
+        let dir = self.group_chat_dir(group_id)?;
+        fs::create_dir_all(&dir)?;
+        let safe_chat = sanitize_segment(chat_file)?;
+        let serialized = transcript.to_jsonl()?;
+        atomic_write(&dir.join(safe_chat), serialized.as_bytes())
     }
 }
 

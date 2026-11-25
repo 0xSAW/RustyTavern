@@ -837,13 +837,41 @@ export function syncPanelsFromState() {
     }
 
     if (prefs) {
+        setVal('ccm-opt-sidebar-pos', prefs.sidebar_position || 'left');
         setChk('ccm-opt-autohide-sidebar', prefs.auto_hide_sidebar);
+        setChk('rt-opt-show-clock', prefs.show_clock !== false);
+        setChk('rt-opt-clock-24h', Boolean(prefs.clock_24h));
         setChk('ccm-opt-desc', prefs.show_desc);
         setChk('ccm-opt-overlay', prefs.overlay_style);
         setVal('ccm-opt-columns', String(prefs.columns || 4));
         setVal('ccm-opt-sort', prefs.sort || 'az');
         setVal('ccm-opt-dc-mode', prefs.dialogue_color_mode || 'auto');
         setVal('ccm-opt-dc-target', String(prefs.dialogue_color_target ?? 1));
+
+        const dim = Number(prefs.bg_dim ?? 35);
+        const blur = Number(prefs.bg_blur ?? 0);
+        setVal('rt-opt-bg-dim', String(dim));
+        setVal('rt-opt-bg-blur', String(blur));
+        const dimLbl = document.getElementById('rt-opt-bg-dim-val');
+        const blurLbl = document.getElementById('rt-opt-bg-blur-val');
+        if (dimLbl) dimLbl.textContent = `${dim}%`;
+        if (blurLbl) blurLbl.textContent = `${blur} px`;
+
+        setChk('rt-opt-feat-attach', prefs.enable_attach_image !== false);
+        setChk('rt-opt-feat-imggen', prefs.enable_image_gen !== false);
+        setChk('rt-opt-feat-tts', prefs.enable_tts !== false);
+
+        const ttsProv = prefs.tts_provider || 'browser';
+        setVal('rt-opt-tts-provider', ttsProv);
+        setVal('rt-opt-tts-endpoint', prefs.tts_endpoint || '');
+        setVal('rt-opt-tts-voice', prefs.tts_voice || 'alloy');
+        const rate = Number(prefs.tts_rate ?? 1.0);
+        setVal('rt-opt-tts-rate', String(rate));
+        const rateLbl = document.getElementById('rt-opt-tts-rate-val');
+        if (rateLbl) rateLbl.textContent = `${rate.toFixed(2)}x`;
+        setChk('rt-opt-tts-auto', Boolean(prefs.tts_auto_play));
+        document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', ttsProv !== 'api');
+
         setChk('rt-opt-notify-unfocused', prefs.notify_only_unfocused !== false);
         setChk('rt-opt-notify-desktop', prefs.notify_desktop !== false);
         populateNotificationSoundSelect(prefs.notification_sound || 'chime');
@@ -1882,12 +1910,87 @@ export function initStPanels(depObj) {
         await deps.saveUiState();
         deps.applyUiReworkClasses?.();
         deps.updateDialogueStyles?.();
+        deps.applyBackgroundFilters?.();
+        deps.applyFeatureVisibility?.();
+        deps.updateChatClock?.();
     };
+    document.getElementById('ccm-opt-sidebar-pos')?.addEventListener('change', (e) => { deps.getPrefs().sidebar_position = e.target.value; saveAndApply(); });
     document.getElementById('ccm-opt-autohide-sidebar')?.addEventListener('change', (e) => { deps.getPrefs().auto_hide_sidebar = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-show-clock')?.addEventListener('change', (e) => { deps.getPrefs().show_clock = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-clock-24h')?.addEventListener('change', (e) => { deps.getPrefs().clock_24h = e.target.checked; saveAndApply(); });
     document.getElementById('ccm-opt-columns')?.addEventListener('change', (e) => { deps.getPrefs().columns = Number(e.target.value) || 4; deps.saveUiState(); deps.applyCols?.(); });
     document.getElementById('ccm-opt-sort')?.addEventListener('change', (e) => { deps.getPrefs().sort = e.target.value; deps.saveUiState(); });
     document.getElementById('ccm-opt-desc')?.addEventListener('change', (e) => { deps.getPrefs().show_desc = e.target.checked; deps.saveUiState(); });
     document.getElementById('ccm-opt-overlay')?.addEventListener('change', (e) => { deps.getPrefs().overlay_style = e.target.checked; deps.saveUiState(); });
+
+    // Background Filters (Dim + Blur)
+    const dimRange = document.getElementById('rt-opt-bg-dim');
+    const dimLbl = document.getElementById('rt-opt-bg-dim-val');
+    dimRange?.addEventListener('input', () => {
+        const v = Number(dimRange.value) || 0;
+        if (dimLbl) dimLbl.textContent = `${v}%`;
+        deps.getPrefs().bg_dim = v;
+        deps.applyBackgroundFilters?.();
+    });
+    dimRange?.addEventListener('change', () => deps.saveUiState());
+    const blurRange = document.getElementById('rt-opt-bg-blur');
+    const blurLbl = document.getElementById('rt-opt-bg-blur-val');
+    blurRange?.addEventListener('input', () => {
+        const v = Number(blurRange.value) || 0;
+        if (blurLbl) blurLbl.textContent = `${v} px`;
+        deps.getPrefs().bg_blur = v;
+        deps.applyBackgroundFilters?.();
+    });
+    blurRange?.addEventListener('change', () => deps.saveUiState());
+    document.getElementById('rt-opt-bg-reset-filters')?.addEventListener('click', async () => {
+        deps.getPrefs().bg_dim = 35;
+        deps.getPrefs().bg_blur = 0;
+        syncPanelsFromState();
+        deps.applyBackgroundFilters?.();
+        await deps.saveUiState();
+        deps.showToast('Background filters reset');
+    });
+
+    // Feature Visibility Toggles
+    document.getElementById('rt-opt-feat-attach')?.addEventListener('change', (e) => { deps.getPrefs().enable_attach_image = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-feat-imggen')?.addEventListener('change', (e) => { deps.getPrefs().enable_image_gen = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-feat-tts')?.addEventListener('change', (e) => { deps.getPrefs().enable_tts = e.target.checked; saveAndApply(); });
+
+    // TTS Settings
+    const populateTtsVoices = () => {
+        const dl = document.getElementById('rt-tts-voice-list');
+        if (!dl) return;
+        const voices = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
+        const sysVoices = (window.speechSynthesis?.getVoices?.() || []).map(v => v.name);
+        dl.innerHTML = [...new Set([...sysVoices, ...voices])]
+            .map(v => `<option value="${deps.esc(v)}"></option>`)
+            .join('');
+    };
+    populateTtsVoices();
+    if (window.speechSynthesis && 'onvoiceschanged' in window.speechSynthesis) {
+        window.speechSynthesis.onvoiceschanged = populateTtsVoices;
+    }
+    document.getElementById('rt-opt-tts-provider')?.addEventListener('change', (e) => {
+        deps.getPrefs().tts_provider = e.target.value;
+        document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', e.target.value !== 'api');
+        deps.saveUiState();
+    });
+    document.getElementById('rt-opt-tts-endpoint')?.addEventListener('change', (e) => { deps.getPrefs().tts_endpoint = e.target.value.trim(); deps.saveUiState(); });
+    document.getElementById('rt-opt-tts-voice')?.addEventListener('change', (e) => { deps.getPrefs().tts_voice = e.target.value.trim(); deps.saveUiState(); });
+    const ttsRateRange = document.getElementById('rt-opt-tts-rate');
+    const ttsRateLbl = document.getElementById('rt-opt-tts-rate-val');
+    ttsRateRange?.addEventListener('input', () => {
+        const v = Number(ttsRateRange.value) || 1;
+        if (ttsRateLbl) ttsRateLbl.textContent = `${v.toFixed(2)}x`;
+    });
+    ttsRateRange?.addEventListener('change', () => {
+        deps.getPrefs().tts_rate = Number(ttsRateRange.value) || 1.0;
+        deps.saveUiState();
+    });
+    document.getElementById('rt-opt-tts-auto')?.addEventListener('change', (e) => { deps.getPrefs().tts_auto_play = e.target.checked; deps.saveUiState(); });
+    document.getElementById('rt-opt-tts-test')?.addEventListener('click', () => {
+        deps.speakAssistantText?.('Text to speech preview is ready.');
+    });
     document.getElementById('ccm-opt-dc-mode')?.addEventListener('change', (e) => { deps.getPrefs().dialogue_color_mode = e.target.value; saveAndApply(); });
     document.getElementById('ccm-opt-dc-target')?.addEventListener('change', (e) => { deps.getPrefs().dialogue_color_target = Number(e.target.value); saveAndApply(); });
     const staticBtn = document.getElementById('ccm-opt-dc-static');

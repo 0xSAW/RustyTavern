@@ -49,6 +49,7 @@ import {
     initNotificationAudioUnlock,
     notifyReplyReady,
 } from './notifications.js';
+import { UI_ICONS, getProviderIconSvg } from './icons.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -65,8 +66,10 @@ const state = {
     characters: [],
     personas: [],
     worlds: [],
+    groups: [],
     // Active chat session
     activeChar: null,
+    activeGroup: null,
     activeChatFile: null,
     transcript: null,
     pendingAttachments: [],
@@ -74,6 +77,8 @@ const state = {
     isGenerating: false,
     generatingAsSwipe: false,
     streamingText: '',
+    genStartMs: 0,
+    genTimerId: 0,
     // Fullscreen manager state
     currentView: VIEW.GRID,
     gridMode: MODE.CHARS,
@@ -537,14 +542,91 @@ function filteredChars(chars, q, tagById = null) {
 //  CHAT SESSION & MESSAGE STREAM
 // ═════════════════════════════════════════════════════════════════
 
+function applyBackgroundFilters() {
+    const prefs = getPrefs();
+    const dimPct = Math.max(0, Math.min(90, Number(prefs.bg_dim ?? 35)));
+    const blurPx = Math.max(0, Math.min(24, Number(prefs.bg_blur ?? 0)));
+    const root = document.documentElement;
+    root.style.setProperty('--rt-bg-dim', String((dimPct / 100).toFixed(2)));
+    root.style.setProperty('--rt-bg-blur', `${blurPx}px`);
+    root.style.setProperty('--rt-bg-scale', blurPx > 0 ? String((1 + blurPx * 0.0025).toFixed(4)) : '1');
+}
+
+function applyFeatureVisibility() {
+    const prefs = getPrefs();
+    document.body.classList.toggle('rt-hide-tts', prefs.enable_tts === false);
+    document.body.classList.toggle('rt-hide-attach', prefs.enable_attach_image === false);
+    document.body.classList.toggle('rt-hide-imggen', prefs.enable_image_gen === false);
+}
+
+function updateChatClock() {
+    const el = document.getElementById('rt-chat-clock');
+    if (!el) return;
+    const prefs = getPrefs();
+    const visible = prefs.show_clock !== false;
+    el.classList.toggle('hidden', !visible);
+    if (!visible) return;
+    const now = new Date();
+    const timeStr = now.toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: !prefs.clock_24h,
+    });
+    el.innerHTML = `${UI_ICONS.clock}<span>${esc(timeStr)}</span>`;
+}
+
+function syncTopbarPersonaSelector() {
+    const sel = document.getElementById('rt-chat-persona-select');
+    const av = document.getElementById('rt-chat-persona-avatar');
+    if (!sel) return;
+    const active = getActivePersona();
+    sel.innerHTML = (state.personas || []).map(p => (
+        `<option value="${esc(p.avatar_id)}" ${p.avatar_id === active?.avatar_id ? 'selected' : ''}>${esc(p.name)}</option>`
+    )).join('');
+    if (av) {
+        av.src = active?.avatar_data_url || state.activeChar?.avatar_data_url || '';
+        av.style.display = av.src ? '' : 'none';
+    }
+}
+
+function renderGroupTurnBar() {
+    const bar = document.getElementById('rt-group-turn-bar');
+    if (!bar) return;
+    if (!state.activeGroup) {
+        bar.classList.add('hidden');
+        bar.innerHTML = '';
+        return;
+    }
+    const members = (state.activeGroup.members || [])
+        .map(mf => state.characters.find(c => c.file_name === mf))
+        .filter(Boolean);
+    bar.classList.remove('hidden');
+    bar.innerHTML = `
+        ${members.map(m => `
+            <button type="button" class="rt-group-chip" data-speaker="${esc(m.file_name)}" title="Prompt ${esc(m.name)} to reply">
+                <img src="${m.avatar_data_url}" alt="${esc(m.name)}" />
+                <span>${esc(truncate(m.name, 14))}</span>
+            </button>
+        `).join('')}
+        <button type="button" id="rt-group-auto-turn" class="ccm-btn-xs rt-group-next-btn" title="Auto-select next speaker">▶ Next</button>
+    `;
+    bar.querySelectorAll('.rt-group-chip').forEach(btn => {
+        btn.addEventListener('click', () => runGeneration(false, btn.dataset.speaker));
+    });
+    document.getElementById('rt-group-auto-turn')?.addEventListener('click', () => runGeneration(false, null));
+}
+
 function syncChatShellVisibility() {
-    const inChat = Boolean(state.activeChar && state.activeChatFile);
+    const inChat = Boolean((state.activeChar || state.activeGroup) && state.activeChatFile);
     document.getElementById('rt-chat-topbar').classList.toggle('hidden', !inChat);
     document.getElementById('form_sheld').classList.toggle('hidden', !inChat);
     if (!inChat) {
         renderMainMenu();
     } else {
         document.getElementById('ccm-main-menu')?.remove();
+        syncTopbarPersonaSelector();
+        renderGroupTurnBar();
+        updateChatClock();
     }
     updateSidebarState();
 }
@@ -557,6 +639,7 @@ async function openChatSession(characterFile, chatFile) {
     }
     if (!char) return;
 
+    state.activeGroup = null;
     state.activeChar = char;
     state.activeChatFile = chatFile;
     state.pendingAttachments = [];
@@ -565,7 +648,47 @@ async function openChatSession(characterFile, chatFile) {
 
     document.getElementById('rt-chat-avatar').src = char.avatar_data_url;
     document.getElementById('rt-chat-char-name').textContent = char.name;
-    document.getElementById('rt-chat-char-name').title = stripJsonl(chatFile);
+    document.getElementById('rt-chat-char-name').title = `${stripJsonl(chatFile)} · Click to view Character Card`;
+    document.getElementById('rt-chat-file-name').textContent = '';
+
+    syncChatShellVisibility();
+    renderChatMessages();
+    await applyActiveCharacterBackground();
+    await updateDialogueStyles();
+    await refreshTokenCounter();
+    closeManager();
+}
+
+async function openGroupSession(group) {
+    if (!group) return;
+    let chatFile = group.chat_file;
+    let transcript;
+    if (chatFile) {
+        try {
+            transcript = await invoke('load_group_chat', { groupId: group.id, chatFile });
+        } catch {
+            chatFile = '';
+        }
+    }
+    if (!chatFile) {
+        const res = await invoke('create_group_chat', { groupId: group.id });
+        chatFile = res[0];
+        transcript = res[1];
+        group.chat_file = chatFile;
+        state.groups = await invoke('list_groups');
+    }
+
+    state.activeChar = null;
+    state.activeGroup = group;
+    state.activeChatFile = chatFile;
+    state.pendingAttachments = [];
+    renderComposerAttachments();
+    state.transcript = transcript;
+
+    const firstMember = state.characters.find(c => c.file_name === group.members?.[0]);
+    document.getElementById('rt-chat-avatar').src = firstMember?.avatar_data_url || '';
+    document.getElementById('rt-chat-char-name').textContent = `${group.name} (${group.members?.length || 0})`;
+    document.getElementById('rt-chat-char-name').title = 'Click to configure Group Chat';
     document.getElementById('rt-chat-file-name').textContent = '';
 
     syncChatShellVisibility();
@@ -578,6 +701,7 @@ async function openChatSession(characterFile, chatFile) {
 
 function closeActiveChat() {
     state.activeChar = null;
+    state.activeGroup = null;
     state.activeChatFile = null;
     state.transcript = null;
     state.pendingAttachments = [];
@@ -589,16 +713,43 @@ function closeActiveChat() {
     refreshTokenCounter();
 }
 
+function updateLiveGenerationStatus() {
+    const elapsedSec = state.genStartMs ? ((performance.now() - state.genStartMs) / 1000).toFixed(1) : '0.0';
+    const prov = state.settings?.api_provider || '';
+    const model = state.settings?.model || '';
+    const icon = getProviderIconSvg(prov, model);
+    const statusEl = document.getElementById('rt-gen-status');
+    if (statusEl && state.isGenerating) {
+        statusEl.innerHTML = `${icon}<span>${elapsedSec}s</span>`;
+    }
+    const streamTrace = document.querySelector('#streaming-bubble .rt-stream-trace');
+    if (streamTrace && state.isGenerating) {
+        streamTrace.innerHTML = `${icon}<span>${esc(model || 'Generating')} · ${elapsedSec}s…</span>`;
+    }
+}
+
 function setGenerating(active, statusText = '') {
     state.isGenerating = active;
+    document.body.classList.toggle('rt-is-generating', active);
     if (!active && streamRenderRaf) {
         cancelAnimationFrame(streamRenderRaf);
         streamRenderRaf = 0;
     }
+    if (state.genTimerId) {
+        clearInterval(state.genTimerId);
+        state.genTimerId = 0;
+    }
+    if (active) {
+        state.genStartMs = performance.now();
+        updateLiveGenerationStatus();
+        state.genTimerId = setInterval(updateLiveGenerationStatus, 100);
+    } else {
+        state.genStartMs = 0;
+    }
     document.getElementById('btn-send')?.classList.toggle('hidden', active);
     document.getElementById('btn-stop')?.classList.toggle('hidden', !active);
     const statusEl = document.getElementById('rt-gen-status');
-    if (statusEl) statusEl.textContent = statusText;
+    if (statusEl && !active) statusEl.textContent = statusText;
 }
 
 let streamRenderRaf = 0;
@@ -613,51 +764,72 @@ function scheduleStreamRender() {
         draft.querySelector('.ccm-typing-dots')?.remove();
         const textEl = draft.querySelector('.mes_text');
         if (textEl) {
-            textEl.innerHTML = renderMessageText(state.streamingText, state.activeChar?.name, { streaming: true });
+            const activeName = state.activeChar?.name || '';
+            textEl.innerHTML = renderMessageText(state.streamingText, activeName, { streaming: true });
         }
         const chatEl = document.getElementById('chat');
-        if (chatEl && (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 180) {
+        if (chatEl && (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 220) {
             chatEl.scrollTop = chatEl.scrollHeight;
         }
     });
 }
 
-const TRACE_CHIP_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6 1v3M10 1v3M6 12v3M10 12v3M1 6h3M1 10h3M12 6h3M12 10h3"/></svg>`;
-
 function renderMessageTraceHtml(msg) {
     const ex = msg?.extra || {};
     if (ex.model) {
+        const icon = getProviderIconSvg(ex.provider, ex.model);
         const estPrefix = ex.estimated ? '~' : '';
         const promptTok = Number(ex.prompt_tokens ?? 0);
         const compTok = Number(ex.completion_tokens ?? 0);
         const totalTok = Number(ex.total_tokens ?? (promptTok + compTok));
+        const elapsedMs = Number(ex.elapsed_ms ?? 0);
+        const timePart = elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : '';
         const prov = ex.provider ? ` (${ex.provider})` : '';
-        const title = `Model: ${ex.model}${prov}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
-        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${TRACE_CHIP_SVG}<span>${esc(ex.model)} · ${estPrefix}${totalTok} tok</span></span></div>`;
+        const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${(elapsedMs / 1000).toFixed(2)}s` : ''}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
+        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${esc(ex.model)}${timePart} · ${estPrefix}${totalTok} tok</span></span></div>`;
     }
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
     const title = `Estimated message tokens: ~${estTok}`;
-    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${TRACE_CHIP_SVG}<span>~${estTok} tok</span></span></div>`;
+    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${getProviderIconSvg('', '')}<span>~${estTok} tok</span></span></div>`;
+}
+
+function resolveAssistantMsgSpeaker(msg) {
+    if (state.activeChar) return state.activeChar;
+    const cf = msg?.extra?.character_file;
+    if (cf) {
+        const byFile = state.characters.find(c => c.file_name === cf);
+        if (byFile) return byFile;
+    }
+    if (msg?.name) {
+        const byName = state.characters.find(c => c.name.toLowerCase() === msg.name.toLowerCase());
+        if (byName) return byName;
+    }
+    const firstFile = state.activeGroup?.members?.[0];
+    return state.characters.find(c => c.file_name === firstFile) || state.characters[0] || { name: msg?.name || 'Character', file_name: '', avatar_data_url: '' };
 }
 
 function renderChatMessages() {
     const chatEl = document.getElementById('chat');
-    if (!chatEl || !state.transcript || !state.activeChar) return;
+    if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
 
     const persona = getActivePersona();
-    const charAvatar = state.activeChar.avatar_data_url;
-    const userAvatar = persona?.avatar_data_url || charAvatar;
+    const isGroup = Boolean(state.activeGroup);
+    const defaultSpeaker = state.activeChar || state.characters.find(c => c.file_name === state.activeGroup?.members?.[0]) || { name: state.activeGroup?.name || 'Group', file_name: '', avatar_data_url: '' };
+    const userAvatar = persona?.avatar_data_url || defaultSpeaker.avatar_data_url;
     const msgTotal = state.transcript.messages.length;
     const frag = document.createDocumentFragment();
 
     state.transcript.messages.forEach((msg, index) => {
         const isUser = Boolean(msg.is_user);
+        const speaker = isUser ? null : resolveAssistantMsgSpeaker(msg);
+        const msgAvatar = isUser ? userAvatar : (speaker?.avatar_data_url || defaultSpeaker.avatar_data_url);
+        const macroCharName = isUser ? (defaultSpeaker.name || '') : (speaker?.name || msg.name || '');
         const isLastAssistant = !isUser && index === msgTotal - 1;
         const isInPlaceRegen = isLastAssistant && state.isGenerating && state.generatingAsSwipe;
         const authorUid = isUser
             ? (persona ? `${AUTHOR_TYPE.PERSONA}|${persona.avatar_id}` : '')
-            : `${AUTHOR_TYPE.CHAR}|${state.activeChar.file_name}`;
+            : (speaker?.file_name ? `${AUTHOR_TYPE.CHAR}|${speaker.file_name}` : '');
 
         const swipes = msg.swipes || [];
         const swipeId = msg.swipe_id ?? 0;
@@ -667,12 +839,12 @@ function renderChatMessages() {
             const isTyping = !state.streamingText;
             const draft = document.createElement('div');
             draft.id = 'streaming-bubble';
-            draft.className = `mes ccm-generating ccm-mes-enter ${isTyping ? 'ccm-typing' : ''}`;
+            draft.className = `mes ccm-generating ${isTyping ? 'ccm-typing' : ''}`;
             draft.setAttribute('is_user', 'false');
             if (authorUid) draft.setAttribute('data-ccm-author', authorUid);
             draft.innerHTML = `
                 <div class="mesAvatarWrapper">
-                    <div class="avatar"><img src="${charAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
+                    <div class="avatar"><img src="${msgAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
                 </div>
                 <div class="mes_block">
                     <div class="ch_name">
@@ -681,8 +853,9 @@ function renderChatMessages() {
                             <span class="ccm-muted" style="font-size:0.75rem">${nextSwipeTotal}/${nextSwipeTotal}</span>
                         </div>
                     </div>
-                    <div class="mes_text">${renderMessageText(state.streamingText, state.activeChar.name, { streaming: true })}</div>
+                    <div class="mes_text">${renderMessageText(state.streamingText, macroCharName, { streaming: true })}</div>
                     ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
+                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>${esc(state.settings?.model || 'Generating')} · 0.0s…</span></span></div>
                 </div>
             `;
             frag.appendChild(draft);
@@ -695,10 +868,10 @@ function renderChatMessages() {
                <button class="mes_btn" data-swipe="1" title="Next swipe">▶</button>`
             : '';
         const regenBtn = isLastAssistant && !state.isGenerating
-            ? `<button class="mes_btn" data-action="regen" title="Redo / New Swipe">↻</button>`
+            ? `<button class="mes_btn" data-action="regen" title="Redo / New Swipe">${UI_ICONS.regen}</button>`
             : '';
         const ttsBtn = !isUser
-            ? `<button class="mes_btn" data-action="tts" title="Read aloud (TTS)">🔊</button>`
+            ? `<button class="mes_btn" data-action="tts" title="Read aloud (TTS)">${UI_ICONS.tts}</button>`
             : '';
         const attachments = Array.isArray(msg.extra?.attachments) ? msg.extra.attachments : [];
         const attachmentsHtml = attachments.length
@@ -713,7 +886,7 @@ function renderChatMessages() {
 
         row.innerHTML = `
             <div class="mesAvatarWrapper">
-                <div class="avatar"><img src="${isUser ? userAvatar : charAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
+                <div class="avatar"><img src="${msgAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
             </div>
             <div class="mes_block">
                 <div class="ch_name">
@@ -722,17 +895,17 @@ function renderChatMessages() {
                         ${swipeControls}
                         ${ttsBtn}
                         ${regenBtn}
-                        <button class="mes_btn" data-action="edit" title="Edit">✎</button>
-                        <button class="mes_btn" data-action="delete" title="Delete">✕</button>
+                        <button class="mes_btn" data-action="edit" title="Edit">${UI_ICONS.edit}</button>
+                        <button class="mes_btn" data-action="delete" title="Delete">${UI_ICONS.del}</button>
                     </div>
                 </div>
-                <div class="mes_text">${attachmentsHtml}${renderMessageText(msg.mes, state.activeChar.name)}</div>
+                <div class="mes_text">${attachmentsHtml}${renderMessageText(msg.mes, macroCharName)}</div>
                 ${renderMessageTraceHtml(msg)}
             </div>
         `;
 
         row.querySelector('.avatar').addEventListener('click', () => {
-            openZoomedAvatar(isUser ? userAvatar : charAvatar, substituteCardMacros(msg.name, state.activeChar.name));
+            openZoomedAvatar(msgAvatar, substituteCardMacros(msg.name, macroCharName));
         });
         row.querySelectorAll('img.rt-msg-media').forEach(img => {
             img.addEventListener('click', () => {
@@ -741,30 +914,25 @@ function renderChatMessages() {
         });
 
         row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
-            speakAssistantText(substituteCardMacros(msg.mes, state.activeChar.name));
+            speakAssistantText(substituteCardMacros(msg.mes, macroCharName));
         });
         row.querySelector('[data-action="regen"]')?.addEventListener('click', () => runGeneration(true));
 
         row.querySelectorAll('[data-swipe]').forEach(btn => {
             btn.addEventListener('click', async () => {
                 const dir = parseInt(btn.dataset.swipe, 10);
-                state.transcript = await invoke('switch_swipe', {
-                    characterFile: state.activeChar.file_name,
-                    chatFile: state.activeChatFile,
-                    index,
-                    direction: dir,
-                });
+                state.transcript = isGroup
+                    ? await invoke('switch_group_swipe', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index, direction: dir })
+                    : await invoke('switch_swipe', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index, direction: dir });
                 renderChatMessages();
                 refreshTokenCounter();
             });
         });
 
         row.querySelector('[data-action="delete"]').addEventListener('click', async () => {
-            state.transcript = await invoke('delete_message', {
-                characterFile: state.activeChar.file_name,
-                chatFile: state.activeChatFile,
-                index,
-            });
+            state.transcript = isGroup
+                ? await invoke('delete_group_message', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index })
+                : await invoke('delete_message', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index });
             renderChatMessages();
             refreshTokenCounter();
         });
@@ -788,12 +956,9 @@ function renderChatMessages() {
 
             actions.querySelector('[data-cancel]').addEventListener('click', renderChatMessages);
             actions.querySelector('[data-save]').addEventListener('click', async () => {
-                state.transcript = await invoke('edit_message', {
-                    characterFile: state.activeChar.file_name,
-                    chatFile: state.activeChatFile,
-                    index,
-                    newContent: textarea.value,
-                });
+                state.transcript = isGroup
+                    ? await invoke('edit_group_message', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index, newContent: textarea.value })
+                    : await invoke('edit_message', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index, newContent: textarea.value });
                 renderChatMessages();
                 refreshTokenCounter();
             });
@@ -806,17 +971,20 @@ function renderChatMessages() {
         const draft = document.createElement('div');
         draft.id = 'streaming-bubble';
         const isTyping = !state.streamingText;
-        draft.className = `mes ccm-generating ccm-mes-enter ${isTyping ? 'ccm-typing' : ''}`;
+        draft.className = `mes ccm-generating ${isTyping ? 'ccm-typing' : ''}`;
         draft.setAttribute('is_user', 'false');
-        draft.setAttribute('data-ccm-author', `${AUTHOR_TYPE.CHAR}|${state.activeChar.file_name}`);
+        if (defaultSpeaker.file_name) {
+            draft.setAttribute('data-ccm-author', `${AUTHOR_TYPE.CHAR}|${defaultSpeaker.file_name}`);
+        }
         draft.innerHTML = `
             <div class="mesAvatarWrapper">
-                <div class="avatar"><img src="${charAvatar}" alt="${esc(state.activeChar.name)}" loading="lazy" decoding="async" /></div>
+                <div class="avatar"><img src="${defaultSpeaker.avatar_data_url}" alt="${esc(defaultSpeaker.name)}" loading="lazy" decoding="async" /></div>
             </div>
             <div class="mes_block">
-                <div class="ch_name"><span class="name_text">${esc(state.activeChar.name)}</span></div>
-                <div class="mes_text">${renderMessageText(state.streamingText, state.activeChar.name, { streaming: true })}</div>
+                <div class="ch_name"><span class="name_text">${esc(defaultSpeaker.name)}</span></div>
+                <div class="mes_text">${renderMessageText(state.streamingText, defaultSpeaker.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
+                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>${esc(state.settings?.model || 'Generating')} · 0.0s…</span></span></div>
             </div>
         `;
         frag.appendChild(draft);
@@ -827,22 +995,30 @@ function renderChatMessages() {
     updateDialogueStyles();
 }
 
-async function runGeneration(asSwipe = false) {
-    if (!state.activeChar || !state.activeChatFile || state.isGenerating) return;
+async function runGeneration(asSwipe = false, speakerFile = null) {
+    if ((!state.activeChar && !state.activeGroup) || !state.activeChatFile || state.isGenerating) return;
+    const isGroup = Boolean(state.activeGroup);
     const msgs = state.transcript?.messages || [];
     const lastIsAssistant = Boolean(msgs.length && !msgs[msgs.length - 1].is_user);
     state.generatingAsSwipe = Boolean(asSwipe && lastIsAssistant);
     state.streamingText = '';
-    setGenerating(true, 'Generating…');
+    setGenerating(true, '0.0s');
     renderChatMessages();
 
     let succeeded = false;
     try {
-        state.transcript = await invoke('generate_reply', {
-            characterFile: state.activeChar.file_name,
-            chatFile: state.activeChatFile,
-            asSwipe,
-        });
+        state.transcript = isGroup
+            ? await invoke('generate_group_reply', {
+                groupId: state.activeGroup.id,
+                chatFile: state.activeChatFile,
+                speakerFile,
+                asSwipe,
+            })
+            : await invoke('generate_reply', {
+                characterFile: state.activeChar.file_name,
+                chatFile: state.activeChatFile,
+                asSwipe,
+            });
         succeeded = true;
     } catch (err) {
         showToast(String(err), true);
@@ -859,11 +1035,15 @@ async function runGeneration(asSwipe = false) {
         lastBot?.classList.add('ccm-mes-complete');
         setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 650);
         const lastMsg = state.transcript?.messages?.[state.transcript.messages.length - 1];
+        const prefs = getPrefs();
         notifyReplyReady({
-            charName: state.activeChar?.name || '',
+            charName: lastMsg?.name || state.activeChar?.name || state.activeGroup?.name || '',
             preview: lastMsg?.mes || '',
-            prefs: getPrefs(),
+            prefs,
         });
+        if (prefs.tts_auto_play && prefs.enable_tts !== false && lastMsg?.mes) {
+            speakAssistantText(substituteCardMacros(lastMsg.mes, lastMsg.name || state.activeChar?.name || ''));
+        }
     }
 }
 
@@ -924,7 +1104,10 @@ async function optimizeImageFile(file) {
 }
 
 async function attachComposerFiles(fileList) {
-    if (!state.activeChar) return;
+    const prefs = getPrefs();
+    if (prefs.enable_attach_image === false) return;
+    const targetCharFile = state.activeChar?.file_name || state.activeGroup?.members?.[0];
+    if (!targetCharFile) return;
     const files = [...(fileList || [])].filter(f => f && f.type.startsWith('image/'));
     if (!files.length) return;
     for (const file of files) {
@@ -935,7 +1118,7 @@ async function attachComposerFiles(fileList) {
         try {
             const { name, bytes } = await optimizeImageFile(file);
             const res = await invoke('upload_chat_image', {
-                characterFile: state.activeChar.file_name,
+                characterFile: targetCharFile,
                 imageName: name,
                 bytes,
             });
@@ -947,19 +1130,53 @@ async function attachComposerFiles(fileList) {
     renderComposerAttachments();
 }
 
-function speakAssistantText(rawText) {
+async function speakAssistantText(rawText) {
+    const prefs = getPrefs();
+    if (prefs.enable_tts === false) return;
     const plain = String(rawText || '')
         .replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>/gi, '')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
     if (!plain) return;
-    if (window.speechSynthesis) {
-        if (window.speechSynthesis.speaking) {
-            window.speechSynthesis.cancel();
+
+    if (state.activeTtsAudio) {
+        state.activeTtsAudio.pause();
+        state.activeTtsAudio = null;
+        return;
+    }
+    if (window.speechSynthesis?.speaking) {
+        window.speechSynthesis.cancel();
+        return;
+    }
+
+    if (prefs.tts_provider === 'api') {
+        try {
+            const dataUrl = await invoke('synthesize_chat_tts', {
+                text: plain,
+                voice: prefs.tts_voice || 'alloy',
+                ttsEndpoint: prefs.tts_endpoint || null,
+            });
+            const audio = new Audio(dataUrl);
+            audio.playbackRate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
+            state.activeTtsAudio = audio;
+            audio.onended = () => { state.activeTtsAudio = null; };
+            audio.onerror = () => { state.activeTtsAudio = null; };
+            await audio.play();
             return;
+        } catch (err) {
+            showToast(`API TTS fallback to System: ${err}`, true);
         }
+    }
+
+    if (window.speechSynthesis) {
         const utter = new SpeechSynthesisUtterance(plain);
+        utter.rate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
+        const wanted = String(prefs.tts_voice || '').trim().toLowerCase();
+        if (wanted) {
+            const match = window.speechSynthesis.getVoices().find(v => v.name.toLowerCase().includes(wanted));
+            if (match) utter.voice = match;
+        }
         window.speechSynthesis.speak(utter);
     }
 }
@@ -988,9 +1205,10 @@ async function sendMessage() {
     const composer = document.getElementById('send_textarea');
     const content = composer.value.trim();
     const hasAtt = state.pendingAttachments.length > 0;
-    if ((!content && !hasAtt) || !state.activeChar || !state.activeChatFile || state.isGenerating) return;
+    const isGroup = Boolean(state.activeGroup);
+    if ((!content && !hasAtt) || (!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
 
-    if (content.startsWith('/imagine ') && content.length > 9) {
+    if (!isGroup && content.startsWith('/imagine ') && content.length > 9 && getPrefs().enable_image_gen !== false) {
         const imgPrompt = content.slice(9).trim();
         composer.value = '';
         composer.style.height = 'auto';
@@ -1003,12 +1221,19 @@ async function sendMessage() {
     renderComposerAttachments();
     composer.value = '';
     composer.style.height = 'auto';
-    state.transcript = await invoke('append_user_message', {
-        characterFile: state.activeChar.file_name,
-        chatFile: state.activeChatFile,
-        content: content || '(attached image)',
-        attachments: attachments.length ? attachments : null,
-    });
+    state.transcript = isGroup
+        ? await invoke('append_group_user_message', {
+            groupId: state.activeGroup.id,
+            chatFile: state.activeChatFile,
+            content: content || '(attached image)',
+            attachments: attachments.length ? attachments : null,
+        })
+        : await invoke('append_user_message', {
+            characterFile: state.activeChar.file_name,
+            chatFile: state.activeChatFile,
+            content: content || '(attached image)',
+            attachments: attachments.length ? attachments : null,
+        });
     renderChatMessages();
     await runGeneration(false);
 }
@@ -1294,6 +1519,28 @@ function wireContainerEvents() {
         const card = e.target.closest('.ccm-card');
         if (!card) return;
 
+        if (state.gridMode === MODE.GROUPS) {
+            const gid = card.dataset.groupid;
+            const grp = state.groups.find(g => g.id === gid);
+            if (!grp) return;
+            if (e.target.closest('.ccm-card-quick-edit')) {
+                e.stopPropagation();
+                openGroupEditorModal(grp);
+                return;
+            }
+            if (e.target.closest('.ccm-card-quick-del')) {
+                e.stopPropagation();
+                await invoke('delete_group', { groupId: grp.id });
+                state.groups = await invoke('list_groups');
+                if (state.activeGroup?.id === grp.id) closeActiveChat();
+                showToast(`Deleted group "${grp.name}"`);
+                renderGrid();
+                return;
+            }
+            openGroupSession(grp);
+            return;
+        }
+
         if (state.gridMode === MODE.PERSONAS) {
             const pid = card.dataset.personaid;
             const useBtn = e.target.closest('.ccm-card-use');
@@ -1345,6 +1592,7 @@ function wireContainerEvents() {
     // Create & Import
     document.getElementById('ccm-btn-create').addEventListener('click', () => {
         if (state.gridMode === MODE.PERSONAS) showCreatePersonaDialog();
+        else if (state.gridMode === MODE.GROUPS) openGroupEditorModal(null);
         else showCreateCharacterDialog();
     });
     document.getElementById('ccm-btn-import').addEventListener('click', showImportDialog);
@@ -1568,8 +1816,8 @@ function switchGridMode(mode, rerender = true) {
     document.getElementById('ccm-filter-fav').style.display = mode === MODE.CHARS ? '' : 'none';
     document.getElementById('ccm-grid-select-btn').style.display = mode === MODE.CHARS ? '' : 'none';
     document.getElementById('ccm-btn-import').style.display = mode === MODE.CHARS ? '' : 'none';
-    document.getElementById('ccm-btn-create').style.display = mode === MODE.GROUPS ? 'none' : '';
-    document.getElementById('ccm-btn-create').textContent = isPersona ? '+ New Persona' : '+ New';
+    document.getElementById('ccm-btn-create').style.display = '';
+    document.getElementById('ccm-btn-create').textContent = isPersona ? '+ New Persona' : (mode === MODE.GROUPS ? '+ New Group' : '+ New');
     updateGridBulkBar();
     if (rerender) {
         renderTagbar();
@@ -1737,7 +1985,43 @@ function renderGrid() {
     const prefs = getPrefs();
 
     if (state.gridMode === MODE.GROUPS) {
-        grid.innerHTML = `<div class="ccm-empty"><p>Group Chats unavailable</p></div>`;
+        let groups = [...(state.groups || [])];
+        if (q) {
+            const lq = q.toLowerCase();
+            groups = groups.filter(g => g.name.toLowerCase().includes(lq) || g.scenario_override?.toLowerCase().includes(lq));
+        }
+        document.getElementById('ccm-grid-count').textContent = String(groups.length);
+        if (!groups.length) {
+            grid.innerHTML = `<div class="ccm-empty"><p>No Group Chats yet</p><p class="ccm-muted">Click <strong>+ New Group</strong> above to gather characters and personas into a scene.</p></div>`;
+            return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const grp of groups) {
+            const members = (grp.members || []).map(mf => state.characters.find(c => c.file_name === mf)).filter(Boolean);
+            const isActive = state.activeGroup?.id === grp.id;
+            const thumbs = members.slice(0, 4).map(m => `<img src="${m.avatar_data_url}" alt="${esc(m.name)}" loading="lazy" decoding="async" />`).join('');
+            const card = document.createElement('article');
+            card.className = 'ccm-card ccm-group-card' + (isActive ? ' ccm-card-active' : '');
+            card.tabIndex = 0;
+            card.dataset.groupid = grp.id;
+            card.innerHTML = `
+                <div class="ccm-card-img-w">
+                    <div class="ccm-group-stack">${thumbs || ''}</div>
+                    <div class="ccm-card-grad"></div>
+                    ${isActive ? '<span class="ccm-badge">Active</span>' : ''}
+                    <div class="ccm-card-actions">
+                        <button class="ccm-card-act ccm-card-quick-edit" title="Edit group">✎</button>
+                        <button class="ccm-card-act ccm-card-act-del ccm-card-quick-del" title="Delete group">🗑️</button>
+                    </div>
+                </div>
+                <div class="ccm-card-info">
+                    <h3 class="ccm-card-name">${esc(grp.name)}</h3>
+                    <p class="ccm-card-desc">${esc(members.map(m => m.name).join(', ') || 'No members')} · ${esc(grp.activation_strategy || 'natural')}</p>
+                </div>
+            `;
+            frag.appendChild(card);
+        }
+        grid.replaceChildren(frag);
         return;
     }
 
@@ -3264,6 +3548,90 @@ async function onNewChat(char) {
     });
 }
 
+function openGroupEditorModal(existing = null) {
+    const selectedSet = new Set(existing?.members || []);
+    const activePersona = getActivePersona();
+    showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left">
+            <h3 style="margin:0 0 10px">${existing ? '✎ Edit Group Chat' : '👥 Create Group Chat'}</h3>
+            <div class="ccm-create-form">
+                <label class="ccm-form-label">Group Name
+                    <input type="text" id="rt-grp-name" class="ccm-field-input" value="${esc(existing?.name || '')}" placeholder="Tavern Fellowship…" />
+                </label>
+                <div class="ccm-per-options-grid">
+                    <label class="ccm-form-label">Turn Strategy
+                        <select id="rt-grp-strategy" class="ccm-field-input">
+                            <option value="natural" ${(!existing || existing.activation_strategy === 'natural') ? 'selected' : ''}>Natural (Mention + Turn)</option>
+                            <option value="sequential" ${existing?.activation_strategy === 'sequential' ? 'selected' : ''}>Sequential Round-Robin</option>
+                            <option value="random" ${existing?.activation_strategy === 'random' ? 'selected' : ''}>Random</option>
+                        </select>
+                    </label>
+                    <label class="ccm-form-label">Starting Persona
+                        <select id="rt-grp-persona" class="ccm-field-input">
+                            ${(state.personas || []).map(p => `<option value="${esc(p.avatar_id)}" ${p.avatar_id === activePersona?.avatar_id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+                        </select>
+                    </label>
+                </div>
+                <label class="ccm-form-label">Select Characters (2+ recommended)
+                    <div class="ccm-group-pick-grid" id="rt-grp-members">
+                        ${state.characters.map(c => `
+                            <label class="ccm-group-pick-item">
+                                <input type="checkbox" value="${esc(c.file_name)}" ${selectedSet.has(c.file_name) ? 'checked' : ''} />
+                                <img src="${c.avatar_data_url}" alt="${esc(c.name)}" />
+                                <span>${esc(c.name)}</span>
+                            </label>
+                        `).join('')}
+                    </div>
+                </label>
+                <label class="ccm-form-label">Shared Group Scenario (optional)
+                    <textarea id="rt-grp-scenario" class="ccm-field-edit" rows="2" placeholder="Where are the characters gathered?">${esc(existing?.scenario_override || '')}</textarea>
+                </label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-grp-self" ${existing?.allow_self_responses ? 'checked' : ''} /><span>Allow same character to reply twice in a row</span></label>
+            </div>
+            <div class="ccm-dlg-actions">
+                <button type="button" id="rt-grp-save" class="ccm-btn-primary">${existing ? 'Save Group' : 'Create & Open Chat'}</button>
+                <button type="button" id="rt-grp-cancel" class="ccm-btn-secondary">Cancel</button>
+            </div>
+        </div>
+    `, true);
+
+    document.getElementById('rt-grp-cancel').addEventListener('click', closeDialog);
+    document.getElementById('rt-grp-save').addEventListener('click', async () => {
+        const members = [...document.querySelectorAll('#rt-grp-members input:checked')].map(el => el.value);
+        if (!members.length) {
+            showToast('Pick at least one character for the group', true);
+            return;
+        }
+        const chosenPersonaId = document.getElementById('rt-grp-persona')?.value;
+        if (chosenPersonaId) {
+            await invoke('set_active_persona', { avatarId: chosenPersonaId });
+            await refreshPersonasAndSettings();
+        }
+        const saved = await invoke('save_group', {
+            group: {
+                id: existing?.id || '',
+                name: document.getElementById('rt-grp-name').value.trim() || 'Group Chat',
+                members,
+                activation_strategy: document.getElementById('rt-grp-strategy').value || 'natural',
+                allow_self_responses: Boolean(document.getElementById('rt-grp-self')?.checked),
+                scenario_override: document.getElementById('rt-grp-scenario').value || '',
+                chat_file: existing?.chat_file || '',
+                created_ms: existing?.created_ms || 0,
+            },
+        });
+        state.groups = await invoke('list_groups');
+        closeDialog();
+        if (state.activeGroup?.id === saved.id) {
+            await openGroupSession(saved);
+        } else if (!existing) {
+            await openGroupSession(saved);
+        } else {
+            renderGrid();
+            showToast(`Saved "${saved.name}" ✓`);
+        }
+    });
+}
+
 function showRenameChatDialog(chatFile, char) {
     const clean = stripJsonl(chatFile);
     showDialog(`
@@ -3342,6 +3710,7 @@ async function reloadAllState({ resetChat = false } = {}) {
     state.characters = await invoke('list_characters');
     state.personas = await invoke('list_personas');
     state.worlds = await invoke('list_worlds');
+    state.groups = await invoke('list_groups');
     await ensureEmbeddedCardTags(true);
 
     if (state.activeChar && !state.characters.some(c => c.file_name === state.activeChar.file_name)) {
@@ -3363,6 +3732,10 @@ async function reloadAllState({ resetChat = false } = {}) {
     syncPanelsFromState();
     applyCols();
     applyUiReworkClasses();
+    applyBackgroundFilters();
+    applyFeatureVisibility();
+    syncTopbarPersonaSelector();
+    updateChatClock();
     await updateDialogueStyles();
     await applyActiveCharacterBackground();
     updateSidebarState();
@@ -3408,14 +3781,16 @@ async function bootstrap() {
     state.personas = personasRes;
 
     setBoot(72, 'Loading library & presets…');
-    const [charsRes, worldsRes, fmtRes] = await Promise.all([
+    const [charsRes, worldsRes, fmtRes, groupsRes] = await Promise.all([
         invoke('list_characters'),
         invoke('list_worlds'),
         invoke('get_formatting'),
+        invoke('list_groups'),
     ]);
     state.characters = charsRes;
     state.worlds = worldsRes;
     state.formatting = fmtRes;
+    state.groups = groupsRes;
     const hasMarkerLayout = Array.isArray(state.formatting.chat_prompts)
         && state.formatting.chat_prompts.some(p => p.marker);
     if (!Array.isArray(state.formatting.chat_prompts) || !state.formatting.chat_prompts.length || !hasMarkerLayout) {
@@ -3472,7 +3847,7 @@ async function bootstrap() {
     initStPanels({
         getSettings: () => state.settings,
         getFormatting: () => state.formatting,
-        getPreviewCharacterFile: () => state.activeChar?.file_name || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
+        getPreviewCharacterFile: () => state.activeChar?.file_name || state.activeGroup?.members?.[0] || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
         getActiveChatFile: () => state.activeChatFile,
         getPrefs,
         saveUiState: persistUiState,
@@ -3484,6 +3859,10 @@ async function bootstrap() {
         closeManager,
         updateSidebarState,
         applyUiReworkClasses,
+        applyBackgroundFilters,
+        applyFeatureVisibility,
+        updateChatClock,
+        speakAssistantText,
         updateDialogueStyles,
         applyCols,
         openColorPopover,
@@ -3495,6 +3874,7 @@ async function bootstrap() {
     initUiRework({
         getPrefs,
         getCharacters: () => state.characters,
+        getGroups: () => state.groups,
         getActivePersona,
         isOnWelcomeScreen: () => !state.activeChatFile,
         getGridMode: () => state.gridMode,
@@ -3506,6 +3886,8 @@ async function bootstrap() {
         openCharDetail: (char) => { openManager(MODE.CHARS); goToDetail(char); },
         openNewChatForChar: (char) => onNewChat(char),
         selectAndOpenChat: openChatSession,
+        openGroupSession,
+        openGroupEditor: openGroupEditorModal,
         showDialog,
         closeDialog,
         showToast,
@@ -3516,6 +3898,24 @@ async function bootstrap() {
     });
 
     // Chat stage wiring
+    document.getElementById('rt-chat-char-trigger')?.addEventListener('click', () => {
+        if (state.activeGroup) {
+            openGroupEditorModal(state.activeGroup);
+        } else if (state.activeChar) {
+            openManager(MODE.CHARS);
+            goToDetail(state.activeChar, { edit: false });
+        }
+    });
+    document.getElementById('rt-chat-persona-select')?.addEventListener('change', async (e) => {
+        const pid = e.target.value;
+        if (!pid) return;
+        await invoke('set_active_persona', { avatarId: pid });
+        await refreshPersonasAndSettings();
+        syncTopbarPersonaSelector();
+        renderChatMessages();
+        const active = getActivePersona();
+        showToast(`Persona: ${active?.name || 'Updated'} ✓`);
+    });
     document.getElementById('btn-send')?.addEventListener('click', sendMessage);
     document.getElementById('btn-stop')?.addEventListener('click', () => invoke('abort_generation'));
     const attachInput = document.getElementById('chat-attach-input');
@@ -3592,7 +3992,11 @@ async function bootstrap() {
         updateLastTokenUsage(event.payload);
     });
 
+    applyBackgroundFilters();
+    applyFeatureVisibility();
     syncChatShellVisibility();
+    updateChatClock();
+    setInterval(updateChatClock, 1000);
     await applyActiveCharacterBackground();
     await refreshTokenCounter();
     setBoot(100, 'Ready');
