@@ -3510,6 +3510,7 @@ dependencies = [
 name = "st-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "dirs-next",
  "reqwest 0.12.28",
  "serde",
@@ -3539,6 +3540,7 @@ dependencies = [
 name = "st-llm"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "reqwest 0.12.28",
  "serde",
@@ -3553,9 +3555,11 @@ name = "st-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "dirs-next",
  "serde",
  "serde_json",
  "st-domain",
+ "st-storage",
  "tokio",
  "tower",
  "tower-http",

@@ -2,6 +2,7 @@
 //! Context Templates, System Prompt presets, Reasoning, and Local LLM
 //! Sampler Profiles.
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::{MacroContext, MessageRole, PromptMessage, substitute_macros};
@@ -179,6 +180,76 @@ impl Default for SamplerProfile {
     }
 }
 
+/// A single prompt or marker block extracted from a SillyTavern Chat Completion preset (`openai/*.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatPromptEntry {
+    pub identifier: String,
+    pub name: String,
+    #[serde(default = "default_system_role")]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default = "default_true_flag")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub post_history: bool,
+    #[serde(default)]
+    pub marker: bool,
+    #[serde(default)]
+    pub injection_position: i32,
+    #[serde(default = "default_injection_depth")]
+    pub injection_depth: i32,
+}
+
+fn default_system_role() -> String {
+    "system".to_string()
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+fn default_injection_depth() -> i32 {
+    4
+}
+
+/// Chat Completion-specific behavior settings matching SillyTavern `openai/*.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatCompletionSettings {
+    pub unlocked_context: bool,
+    pub names_behavior: i32,
+    pub continue_postfix: String,
+    pub continue_prefill: bool,
+    pub squash_system_messages: bool,
+    pub request_model_reasoning: bool,
+    pub reasoning_effort: String,
+    pub impersonation_prompt: String,
+    pub new_chat_prompt: String,
+    pub continue_nudge_prompt: String,
+    pub group_nudge_prompt: String,
+    pub assistant_prefill: String,
+}
+
+impl Default for ChatCompletionSettings {
+    fn default() -> Self {
+        Self {
+            unlocked_context: false,
+            names_behavior: 0,
+            continue_postfix: " ".to_string(),
+            continue_prefill: false,
+            squash_system_messages: false,
+            request_model_reasoning: false,
+            reasoning_effort: "auto".to_string(),
+            impersonation_prompt: "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]".to_string(),
+            new_chat_prompt: "[Start a new Chat]".to_string(),
+            continue_nudge_prompt: "[Continue your last message without repeating its original content.]".to_string(),
+            group_nudge_prompt: "[Write the next reply only as {{char}}.]".to_string(),
+            assistant_prefill: String::new(),
+        }
+    }
+}
+
 /// Complete Advanced Text Formatting & Local LLM profile state for a user.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -204,8 +275,24 @@ pub struct AdvancedFormattingConfig {
     pub custom_stopping_strings_macro: bool,
     pub tokenizer: i32,
     pub token_padding: i32,
+    #[serde(default = "default_lore_depth")]
+    pub lorebook_scan_depth: usize,
+    #[serde(default = "default_lore_budget")]
+    pub lorebook_budget_tokens: usize,
+    #[serde(default = "default_true_flag")]
+    pub lorebook_recursive: bool,
+    #[serde(default)]
+    pub rag_enabled: bool,
+    #[serde(default = "default_rag_top_k")]
+    pub rag_top_k: usize,
+    #[serde(default = "default_rag_min_score")]
+    pub rag_min_score: f32,
     #[serde(default = "default_chat_preset")]
     pub chat_preset: String,
+    #[serde(default)]
+    pub chat_prompts: Vec<ChatPromptEntry>,
+    #[serde(default)]
+    pub chat_settings: ChatCompletionSettings,
     pub sampler_preset: String,
     pub sampler: SamplerProfile,
     /// When true, sends formatted Instruct / Context prompt to raw `/completions` endpoint
@@ -215,6 +302,22 @@ pub struct AdvancedFormattingConfig {
 
 fn default_chat_preset() -> String {
     "Default".to_string()
+}
+
+fn default_lore_depth() -> usize {
+    6
+}
+
+fn default_lore_budget() -> usize {
+    800
+}
+
+fn default_rag_top_k() -> usize {
+    3
+}
+
+fn default_rag_min_score() -> f32 {
+    0.15
 }
 
 impl Default for AdvancedFormattingConfig {
@@ -246,7 +349,15 @@ impl Default for AdvancedFormattingConfig {
             custom_stopping_strings_macro: true,
             tokenizer: 99,
             token_padding: 0,
+            lorebook_scan_depth: 6,
+            lorebook_budget_tokens: 800,
+            lorebook_recursive: true,
+            rag_enabled: false,
+            rag_top_k: 3,
+            rag_min_score: 0.15,
             chat_preset: "Default".to_string(),
+            chat_prompts: Vec::new(),
+            chat_settings: ChatCompletionSettings::default(),
             sampler_preset: "Default".to_string(),
             sampler: SamplerProfile::default(),
             use_text_completion: false,
@@ -544,10 +655,41 @@ pub fn collect_stop_strings(
     stops
 }
 
+/// Strips `<think>...</think>`, `<thought>...</thought>`, `<reasoning>...</reasoning>`,
+/// and optional custom reasoning delimiters from prompt history text.
+pub fn strip_reasoning_blocks(text: &str, custom_prefix: &str, custom_suffix: &str) -> String {
+    let mut out = text.to_string();
+    let mut pairs: Vec<(&str, &str)> = vec![
+        ("<think>", "</think>"),
+        ("<thought>", "</thought>"),
+        ("<reasoning>", "</reasoning>"),
+    ];
+    let cp = custom_prefix.trim();
+    let cs = custom_suffix.trim();
+    if !cp.is_empty() && !cs.is_empty() {
+        pairs.push((cp, cs));
+    }
+
+    for (open, close) in pairs {
+        let escaped_open = regex::escape(open);
+        let escaped_close = regex::escape(close);
+        if let Ok(re) = Regex::new(&format!("(?is){escaped_open}.*?{escaped_close}")) {
+            out = re.replace_all(&out, "").into_owned();
+        }
+    }
+
+    while out.contains("\n\n\n") {
+        out = out.replace("\n\n\n", "\n\n");
+    }
+    out.trim().to_string()
+}
+
 /// Applies SillyTavern output cleanup rules (single line, collapse newlines,
-/// trim spaces, and trim incomplete trailing sentences).
+/// trim spaces, and trim incomplete trailing sentences) while preserving any
+/// leading `<think>...</think>` reasoning block intact.
 pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
-    let mut text = raw.to_string();
+    let (reasoning_prefix, body_raw) = split_leading_reasoning(raw);
+    let mut text = body_raw.to_string();
 
     if fmt.instruct_enabled && !fmt.instruct.stop_sequence.is_empty()
         && let Some(pos) = text.find(&fmt.instruct.stop_sequence)
@@ -575,7 +717,30 @@ pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
         text = trim_incomplete_sentence(&text);
     }
 
-    text
+    match reasoning_prefix {
+        Some(rp) if !rp.trim().is_empty() && !text.is_empty() => format!("{rp}\n\n{text}"),
+        Some(rp) if !rp.trim().is_empty() => rp,
+        _ => text,
+    }
+}
+
+fn split_leading_reasoning(raw: &str) -> (Option<String>, &str) {
+    let trimmed = raw.trim_start();
+    for (open, close) in [
+        ("<think>", "</think>"),
+        ("<thought>", "</thought>"),
+        ("<reasoning>", "</reasoning>"),
+    ] {
+        if let Some(after_open) = trimmed.strip_prefix(open)
+            && let Some(end_idx) = after_open.find(close)
+        {
+            let total_block_len = open.len() + end_idx + close.len();
+            let block = trimmed[..total_block_len].to_string();
+            let rest = &trimmed[total_block_len..];
+            return (Some(block), rest);
+        }
+    }
+    (None, raw)
 }
 
 fn trim_incomplete_sentence(text: &str) -> String {
@@ -625,18 +790,22 @@ mod tests {
     fn formats_chatml_instruct_and_collects_stop_strings() {
         let card = CharacterCard::new("Seraphina", "Archivist", "Hi", CardSpec::V3).unwrap();
         let macro_ctx = MacroContext::from_card(&card, "Alex", "");
-        let mut fmt = AdvancedFormattingConfig::default();
-        fmt.instruct_enabled = true;
-        fmt.custom_stopping_strings = r#"["{{user}}:", "END"]"#.to_string();
+        let fmt = AdvancedFormattingConfig {
+            instruct_enabled: true,
+            custom_stopping_strings: r#"["{{user}}:", "END"]"#.to_string(),
+            ..Default::default()
+        };
 
         let msgs = vec![
             PromptMessage {
                 role: MessageRole::System,
                 content: "System block".to_string(),
+                images: Vec::new(),
             },
             PromptMessage {
                 role: MessageRole::User,
                 content: "Hello!".to_string(),
+                images: Vec::new(),
             },
         ];
 
@@ -652,10 +821,16 @@ mod tests {
 
     #[test]
     fn post_processes_incomplete_sentences_and_newlines() {
-        let mut fmt = AdvancedFormattingConfig::default();
-        fmt.collapse_newlines = true;
+        let mut fmt = AdvancedFormattingConfig {
+            collapse_newlines: true,
+            ..Default::default()
+        };
         fmt.context.trim_sentences = true;
         let cleaned = post_process_reply("Hello there!\n\n\nThis is cut off", &fmt);
         assert_eq!(cleaned, "Hello there!");
+
+        let with_think = post_process_reply("<think>\nPlan reply.\n</think>\n\nHello there!\n\n\nCut off", &fmt);
+        assert_eq!(with_think, "<think>\nPlan reply.\n</think>\n\nHello there!");
+        assert_eq!(strip_reasoning_blocks(&with_think, "", ""), "Hello there!");
     }
 }
