@@ -272,7 +272,11 @@ pub struct UiPrefs {
     pub character_backgrounds: BTreeMap<String, String>,
     pub global_background: String,
     #[serde(default)]
+    pub enabled_worlds: Vec<String>,
+    #[serde(default)]
     pub disabled_worlds: Vec<String>,
+    #[serde(default)]
+    pub fullscreen_mode: bool,
     #[serde(default = "default_notif_sound")]
     pub notification_sound: String,
     #[serde(default = "default_notif_vol")]
@@ -360,7 +364,9 @@ impl Default for UiPrefs {
             persona_dialogue_colors: BTreeMap::new(),
             character_backgrounds: BTreeMap::new(),
             global_background: String::new(),
+            enabled_worlds: Vec::new(),
             disabled_worlds: Vec::new(),
+            fullscreen_mode: false,
             notification_sound: default_notif_sound(),
             notification_volume: default_notif_vol(),
             notify_only_unfocused: true,
@@ -1001,19 +1007,22 @@ impl UserStore {
 
     /// Lists global lorebook JSON files in `worlds/` and parses them into `CharacterBook`s.
     pub fn load_all_worlds(&self) -> Result<Vec<CharacterBook>, StorageError> {
-        self.load_worlds_filtered(&[])
+        self.load_worlds_filtered(None)
     }
 
-    /// Lists globally enabled lorebook JSON files in `worlds/` (excluding `disabled_worlds` in `ui_state`).
+    /// Lists explicitly enabled global lorebook JSON files in `worlds/` (`enabled_worlds` in `ui_state`).
     pub fn load_active_worlds(&self) -> Result<Vec<CharacterBook>, StorageError> {
-        let disabled = self
+        let enabled = self
             .load_ui_state()
-            .map(|u| u.prefs.disabled_worlds)
+            .map(|u| u.prefs.enabled_worlds)
             .unwrap_or_default();
-        self.load_worlds_filtered(&disabled)
+        if enabled.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.load_worlds_filtered(Some(&enabled))
     }
 
-    fn load_worlds_filtered(&self, disabled: &[String]) -> Result<Vec<CharacterBook>, StorageError> {
+    fn load_worlds_filtered(&self, enabled_only: Option<&[String]>) -> Result<Vec<CharacterBook>, StorageError> {
         let mut books = Vec::new();
         for entry in fs::read_dir(self.worlds_dir())? {
             let entry = entry?;
@@ -1022,7 +1031,9 @@ impl UserStore {
                 continue;
             }
             let file_name = entry.file_name().to_string_lossy().into_owned();
-            if disabled.iter().any(|d| d == &file_name) {
+            if let Some(allowed) = enabled_only
+                && !allowed.iter().any(|w| w == &file_name)
+            {
                 continue;
             }
             let raw = fs::read_to_string(&path)?;
@@ -1041,9 +1052,9 @@ impl UserStore {
 
     /// Lists summary metadata for standalone World Info files in `worlds/`.
     pub fn list_worlds(&self) -> Result<Vec<WorldSummary>, StorageError> {
-        let disabled = self
+        let enabled = self
             .load_ui_state()
-            .map(|u| u.prefs.disabled_worlds)
+            .map(|u| u.prefs.enabled_worlds)
             .unwrap_or_default();
         let mut out = Vec::new();
         for entry in fs::read_dir(self.worlds_dir())? {
@@ -1076,7 +1087,7 @@ impl UserStore {
                     file_name: file_name.clone(),
                     name: world.name.unwrap_or_else(|| fallback_name.to_string()),
                     entry_count: world.entries.len(),
-                    enabled: !disabled.iter().any(|d| d == &file_name),
+                    enabled: enabled.iter().any(|w| w == &file_name),
                     active_entry_count,
                     constant_count,
                     token_estimate,
@@ -1111,7 +1122,7 @@ impl UserStore {
             .ok_or(StorageError::InvalidPath(safe))
     }
 
-    /// Imports a SillyTavern World Info JSON string into `worlds/` and enables it globally.
+    /// Imports a SillyTavern World Info JSON string into `worlds/` (kept disabled until explicitly toggled ON).
     pub fn import_world_json(
         &self,
         file_name: &str,
@@ -1127,12 +1138,15 @@ impl UserStore {
             .as_deref()
             .filter(|n| !n.trim().is_empty())
             .unwrap_or(stem);
-        let summary = self.save_world(target_base, &book)?;
-        self.toggle_world_global(&summary.file_name, true)?;
-        Ok(WorldSummary {
-            enabled: true,
-            ..summary
-        })
+        self.save_world(target_base, &book)
+    }
+
+    /// Disables all globally enabled lorebooks.
+    pub fn disable_all_worlds(&self) -> Result<(), StorageError> {
+        let mut ui = self.load_ui_state()?;
+        ui.prefs.enabled_worlds.clear();
+        self.save_ui_state(&ui)?;
+        Ok(())
     }
 
     /// Deletes a standalone World Info file from `worlds/`.
@@ -1142,7 +1156,7 @@ impl UserStore {
         if path.exists() {
             fs::remove_file(path)?;
         }
-        let _ = self.toggle_world_global(&safe, true);
+        let _ = self.toggle_world_global(&safe, false);
         Ok(())
     }
 
@@ -1150,10 +1164,13 @@ impl UserStore {
     pub fn toggle_world_global(&self, file_name: &str, enabled: bool) -> Result<(), StorageError> {
         let safe = sanitize_segment(file_name)?;
         let mut ui = self.load_ui_state()?;
+        ui.prefs.disabled_worlds.retain(|w| w != &safe);
         if enabled {
-            ui.prefs.disabled_worlds.retain(|w| w != &safe);
-        } else if !ui.prefs.disabled_worlds.iter().any(|w| w == &safe) {
-            ui.prefs.disabled_worlds.push(safe);
+            if !ui.prefs.enabled_worlds.iter().any(|w| w == &safe) {
+                ui.prefs.enabled_worlds.push(safe);
+            }
+        } else {
+            ui.prefs.enabled_worlds.retain(|w| w != &safe);
         }
         self.save_ui_state(&ui)?;
         Ok(())
@@ -1215,11 +1232,23 @@ impl UserStore {
                 card.data
                     .extensions
                     .insert("world".to_string(), Value::String(book_name));
+                let _ = self.toggle_world_global(&world_file, true);
             }
         } else {
             card.data
                 .extensions
                 .insert("world".to_string(), Value::String(String::new()));
+            if let Some(book) = &card.data.character_book {
+                let book_name = book
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("{}'s Lorebook", card.data.name));
+                let world_file = format!("{}.json", sanitize_stem(&book_name));
+                let _ = self.toggle_world_global(&world_file, false);
+            }
         }
         self.save_character(file_name, &card)
     }
@@ -2198,6 +2227,15 @@ mod tests {
         assert_eq!(renamed, "Renamed_Chat.jsonl");
         store.delete_chat(&summary.file_name, &renamed).unwrap();
         assert!(store.list_chats(&summary.file_name).unwrap().is_empty());
+
+        let world_json = r#"{"entries":{"0":{"uid":0,"key":["tavern"],"content":"A warm hearth."}}}"#;
+        let w = store.import_world_json("TestWorld.json", world_json).unwrap();
+        assert!(!w.enabled);
+        assert!(store.load_active_worlds().unwrap().is_empty());
+        store.toggle_world_global(&w.file_name, true).unwrap();
+        assert_eq!(store.load_active_worlds().unwrap().len(), 1);
+        store.disable_all_worlds().unwrap();
+        assert!(store.load_active_worlds().unwrap().is_empty());
 
         store.delete_character(&dup.file_name, true).unwrap();
         let _ = fs::remove_dir_all(temp_root);

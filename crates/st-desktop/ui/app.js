@@ -621,6 +621,7 @@ function syncChatShellVisibility() {
     document.getElementById('rt-chat-topbar').classList.toggle('hidden', !inChat);
     document.getElementById('form_sheld').classList.toggle('hidden', !inChat);
     if (!inChat) {
+        document.getElementById('rt-scroll-bottom')?.classList.add('hidden');
         renderMainMenu();
     } else {
         document.getElementById('ccm-main-menu')?.remove();
@@ -629,6 +630,29 @@ function syncChatShellVisibility() {
         updateChatClock();
     }
     updateSidebarState();
+}
+
+function updateScrollBottomPill() {
+    const chatEl = document.getElementById('chat');
+    const pill = document.getElementById('rt-scroll-bottom');
+    if (!chatEl || !pill) return;
+    const inChat = Boolean((state.activeChar || state.activeGroup) && state.activeChatFile);
+    if (!inChat) {
+        pill.classList.add('hidden');
+        return;
+    }
+    const distFromBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight;
+    pill.classList.toggle('hidden', distFromBottom < 200);
+}
+
+async function toggleFullscreenMode() {
+    try {
+        const next = await invoke('toggle_window_fullscreen');
+        getPrefs().fullscreen_mode = Boolean(next);
+        const chk = document.getElementById('rt-opt-fullscreen');
+        if (chk) chk.checked = Boolean(next);
+        await persistUiState();
+    } catch { /* ignore in browser mode */ }
 }
 
 async function openChatSession(characterFile, chatFile) {
@@ -993,6 +1017,7 @@ function renderChatMessages() {
     chatEl.replaceChildren(frag);
     chatEl.scrollTop = chatEl.scrollHeight;
     updateDialogueStyles();
+    updateScrollBottomPill();
 }
 
 async function runGeneration(asSwipe = false, speakerFile = null) {
@@ -1726,6 +1751,11 @@ function navigateBackOneStep() {
 }
 
 function onKeyDown(e) {
+    if (e.key === 'F11') {
+        e.preventDefault();
+        toggleFullscreenMode();
+        return;
+    }
     const lb = document.getElementById('ccm-lightbox');
     if (lb && !lb.classList.contains('ccm-dialog-hidden')) {
         if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); }
@@ -3895,6 +3925,21 @@ async function bootstrap() {
         truncate,
         formatDate,
         substituteMacros: substituteCardMacros,
+    });
+
+    if (!document.body.dataset.rtGlobalKeysBound) {
+        document.body.dataset.rtGlobalKeysBound = '1';
+        document.addEventListener('keydown', onKeyDown, true);
+    }
+    if (getPrefs().fullscreen_mode) {
+        invoke('set_window_fullscreen', { fullscreen: true }).catch(() => {});
+    }
+    const chatScrollEl = document.getElementById('chat');
+    chatScrollEl?.addEventListener('scroll', updateScrollBottomPill, { passive: true });
+    document.getElementById('rt-scroll-bottom')?.addEventListener('click', () => {
+        if (chatScrollEl) {
+            chatScrollEl.scrollTo({ top: chatScrollEl.scrollHeight, behavior: 'smooth' });
+        }
     });
 
     // Chat stage wiring

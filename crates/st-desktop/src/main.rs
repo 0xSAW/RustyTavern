@@ -1018,10 +1018,38 @@ fn delete_background(state: State<AppState>, file_name: String) -> Result<(), St
 }
 
 #[tauri::command]
+fn disable_all_worlds(state: State<AppState>) -> Result<(), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    store.disable_all_worlds().map_err(map_err)
+}
+
+#[tauri::command]
 fn is_window_focused(app: AppHandle) -> bool {
     app.get_webview_window("main")
         .and_then(|w| w.is_focused().ok())
         .unwrap_or(true)
+}
+
+#[tauri::command]
+fn get_window_fullscreen(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_fullscreen().ok())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_window_fullscreen(app: AppHandle, fullscreen: bool) -> Result<bool, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window not found".to_string())?;
+    win.set_fullscreen(fullscreen).map_err(map_err)?;
+    Ok(fullscreen)
+}
+
+#[tauri::command]
+fn toggle_window_fullscreen(app: AppHandle) -> Result<bool, String> {
+    let next = !get_window_fullscreen(app.clone());
+    set_window_fullscreen(app, next)
 }
 
 #[tauri::command]
@@ -2169,6 +2197,7 @@ fn main() {
             import_world_json,
             delete_world,
             toggle_world_global,
+            disable_all_worlds,
             list_chats,
             list_all_recent_chats,
             create_chat,
@@ -2217,6 +2246,9 @@ fn main() {
             switch_group_swipe,
             generate_group_reply,
             is_window_focused,
+            get_window_fullscreen,
+            set_window_fullscreen,
+            toggle_window_fullscreen,
             notify_reply_ready,
             get_server_config,
             save_server_config,

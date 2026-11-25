@@ -639,6 +639,7 @@
           <div class="rt-section-title">
             <span>Global Activation &amp; Scan Settings</span>
             <div style="display:flex;gap:6px">
+              <button type="button" id="wi-disable-all-btn" class="ccm-btn-xs" title="Turn off all global lorebooks">Disable All</button>
               <button type="button" id="wi-new-btn" class="ccm-btn-xs">＋ New</button>
               <button type="button" id="wi-import-btn" class="ccm-btn-xs">📥 Import JSON</button>
               <input type="file" id="wi-import-file" accept=".json" hidden />
@@ -714,6 +715,10 @@
           <div class="ccm-ext-row">
             <label for="ccm-opt-autohide-sidebar">Auto-Hide Navigation Sidebar</label>
             <label class="rt-switch"><input type="checkbox" id="ccm-opt-autohide-sidebar" /><span class="rt-switch-track"></span></label>
+          </div>
+          <div class="ccm-ext-row">
+            <label for="rt-opt-fullscreen">Fullscreen Window (F11)</label>
+            <label class="rt-switch"><input type="checkbox" id="rt-opt-fullscreen" /><span class="rt-switch-track"></span></label>
           </div>
           <div class="ccm-ext-row">
             <label for="rt-opt-show-clock">Show Chat Top-Bar Clock</label>
@@ -933,6 +938,10 @@
     </header>
 
     <div id="chat"></div>
+
+    <button type="button" id="rt-scroll-bottom" class="rt-scroll-bottom hidden" title="Jump to latest messages">
+      <span>↓ Jump to Latest</span>
+    </button>
 
     <div id="form_sheld" class="hidden">
       <div id="send_form" class="rt-send-col">

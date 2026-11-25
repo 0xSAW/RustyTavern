@@ -839,6 +839,7 @@ export function syncPanelsFromState() {
     if (prefs) {
         setVal('ccm-opt-sidebar-pos', prefs.sidebar_position || 'left');
         setChk('ccm-opt-autohide-sidebar', prefs.auto_hide_sidebar);
+        setChk('rt-opt-fullscreen', Boolean(prefs.fullscreen_mode));
         setChk('rt-opt-show-clock', prefs.show_clock !== false);
         setChk('rt-opt-clock-24h', Boolean(prefs.clock_24h));
         setChk('ccm-opt-desc', prefs.show_desc);
@@ -1302,6 +1303,13 @@ export function initStPanels(depObj) {
             await refreshWorldInfoDrawer();
             openWorldEditorModal(summary.file_name);
         });
+    });
+
+    document.getElementById('wi-disable-all-btn')?.addEventListener('click', async () => {
+        await invoke('disable_all_worlds');
+        await refreshWorldInfoDrawer();
+        await refreshTokenCounter();
+        deps.showToast('All global lorebooks disabled');
     });
 
     const wiImportFile = document.getElementById('wi-import-file');
@@ -1916,6 +1924,14 @@ export function initStPanels(depObj) {
     };
     document.getElementById('ccm-opt-sidebar-pos')?.addEventListener('change', (e) => { deps.getPrefs().sidebar_position = e.target.value; saveAndApply(); });
     document.getElementById('ccm-opt-autohide-sidebar')?.addEventListener('change', (e) => { deps.getPrefs().auto_hide_sidebar = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-fullscreen')?.addEventListener('change', async (e) => {
+        const next = Boolean(e.target.checked);
+        deps.getPrefs().fullscreen_mode = next;
+        try {
+            await invoke('set_window_fullscreen', { fullscreen: next });
+        } catch { /* ignore on web server */ }
+        await deps.saveUiState();
+    });
     document.getElementById('rt-opt-show-clock')?.addEventListener('change', (e) => { deps.getPrefs().show_clock = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-clock-24h')?.addEventListener('change', (e) => { deps.getPrefs().clock_24h = e.target.checked; saveAndApply(); });
     document.getElementById('ccm-opt-columns')?.addEventListener('change', (e) => { deps.getPrefs().columns = Number(e.target.value) || 4; deps.saveUiState(); deps.applyCols?.(); });
