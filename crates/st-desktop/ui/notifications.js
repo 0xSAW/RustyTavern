@@ -1,17 +1,17 @@
 /**
- * ST-Copilot-ported completion notification sounds + unfocused desktop notification.
+ * Completion notification sounds + unfocused desktop notification.
  */
 
 const { invoke } = window.__TAURI__.core;
 
 export const NOTIFICATION_SOUNDS = [
     { id: 'none', label: 'None (Muted)' },
-    { id: 'chime', label: 'Chime (ST-Copilot)' },
-    { id: 'bell', label: 'Bell (ST-Copilot)' },
-    { id: 'soft', label: 'Soft Ping (ST-Copilot)' },
-    { id: 'digital', label: 'Digital Blip (ST-Copilot)' },
-    { id: 'pop', label: 'Pop (ST-Copilot)' },
-    { id: 'st_message', label: 'SillyTavern Message' },
+    { id: 'chime', label: 'Chime' },
+    { id: 'bell', label: 'Bell' },
+    { id: 'soft', label: 'Soft Ping' },
+    { id: 'digital', label: 'Digital Blip' },
+    { id: 'pop', label: 'Pop' },
+    { id: 'st_message', label: 'Message Alert' },
 ];
 
 const CUSTOM_SOUND_KEY = 'rt_custom_notification_sound_v1';

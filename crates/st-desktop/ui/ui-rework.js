@@ -37,9 +37,11 @@ export function applyUiReworkClasses() {
 
     const useSidebar = prefs.instagram_sidebar !== false;
     const useAutoSidebar = useSidebar && Boolean(prefs.auto_hide_sidebar);
+    const isRight = prefs.sidebar_position === 'right';
 
     document.body.classList.toggle('ccm-sidebar-nav', useSidebar);
     document.body.classList.toggle('ccm-sidebar-autohide', useAutoSidebar);
+    document.body.classList.toggle('ccm-sidebar-right', isRight);
     document.body.classList.add('ccm-rework-menu', 'ccm-clean-ui');
 
     if (useSidebar) {
@@ -121,7 +123,7 @@ function buildInstagramSidebar() {
                 <span class="ccm-sb-label">Characters</span>
             </button>
 
-            <button type="button" class="ccm-sb-btn" id="ccm-sb-groups" title="Groups (Placeholder)">
+            <button type="button" class="ccm-sb-btn" id="ccm-sb-groups" title="Groups">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
                     <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
@@ -208,8 +210,12 @@ function buildInstagramSidebar() {
     if (!document.body.dataset.ccmLeftProximity) {
         document.body.dataset.ccmLeftProximity = '1';
         document.addEventListener('mousemove', (e) => {
-            if (!deps.getPrefs?.()?.auto_hide_sidebar) return;
-            if (e.clientX <= 10) revealSidebar();
+            const prefs = deps.getPrefs?.();
+            if (!prefs?.auto_hide_sidebar) return;
+            const isRight = prefs.sidebar_position === 'right';
+            if (isRight ? e.clientX >= window.innerWidth - 10 : e.clientX <= 10) {
+                revealSidebar();
+            }
         }, { passive: true });
     }
 
@@ -344,8 +350,9 @@ export async function renderMainMenu() {
             if (g.character_name.toLowerCase().includes(lq)) return true;
             return g.chats.some(ch => ch.file_name.toLowerCase().includes(lq) || ch.preview.toLowerCase().includes(lq));
         });
+        const groupsList = (deps.getGroups?.() || []).filter(g => !lq || g.name.toLowerCase().includes(lq));
 
-        if (!filtered.length) {
+        if (!filtered.length && !groupsList.length) {
             const quickCards = !grouped.length && characters.length
                 ? `<div class="rt-mm-quickstart">
                     ${characters.slice(0, 6).map(ch => `
@@ -379,6 +386,36 @@ export async function renderMainMenu() {
         }
 
         const hubsFrag = document.createDocumentFragment();
+        for (const grp of groupsList) {
+            const members = (grp.members || []).map(mf => characters.find(c => c.file_name === mf)).filter(Boolean);
+            const gCard = document.createElement('div');
+            gCard.className = 'ccm-mm-hub';
+            gCard.innerHTML = `
+                <div class="ccm-mm-hub-head" role="button" tabindex="0">
+                    <div class="ccm-mm-hub-portrait">
+                        <div class="ccm-group-stack">${members.slice(0, 4).map(m => `<img src="${m.avatar_data_url}" alt="${deps.esc(m.name)}" loading="lazy" decoding="async" />`).join('')}</div>
+                    </div>
+                    <div class="ccm-mm-hub-meta">
+                        <div class="ccm-mm-hub-top">
+                            <strong class="ccm-mm-hub-name">${deps.esc(grp.name)}</strong>
+                        </div>
+                        <div class="ccm-mm-hub-submeta">
+                            <span class="ccm-pill">Group · ${members.length}</span>
+                            <span class="ccm-mm-hub-date">${deps.esc(grp.activation_strategy || 'natural')}</span>
+                        </div>
+                        <p class="ccm-mm-hub-preview">${deps.esc(members.map(m => m.name).join(', ') || 'Group Chat')}</p>
+                        <div class="ccm-mm-hub-head-actions">
+                            <button type="button" class="ccm-btn-sm ccm-btn-continue rt-mm-grp-open">Continue Group</button>
+                            <button type="button" class="ccm-btn-sm rt-mm-grp-edit">Edit</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            gCard.querySelector('.rt-mm-grp-open')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupSession?.(grp); });
+            gCard.querySelector('.rt-mm-grp-edit')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupEditor?.(grp); });
+            gCard.querySelector('.ccm-mm-hub-head')?.addEventListener('click', () => deps.openGroupSession?.(grp));
+            hubsFrag.appendChild(gCard);
+        }
         for (const entry of filtered) {
             const isExpanded = expandedCharFile === entry.character_file;
             const chats = entry.chats;

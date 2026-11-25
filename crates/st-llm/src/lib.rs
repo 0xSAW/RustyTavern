@@ -120,6 +120,8 @@ pub struct GenerationRequest {
     pub raw_prompt: Option<String>,
     pub sampler: Option<SamplerProfile>,
     pub stop_strings: Vec<String>,
+    pub request_reasoning: bool,
+    pub reasoning_effort: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -819,6 +821,16 @@ async fn send_openai_request(
         body.insert("messages".to_string(), Value::Array(messages));
     }
 
+    if !is_deepseek_reasoner
+        && !text_completion
+        && req.request_reasoning
+    {
+        let effort = req.reasoning_effort.trim().to_ascii_lowercase();
+        if !effort.is_empty() && effort != "auto" {
+            body.insert("reasoning_effort".to_string(), json!(effort));
+        }
+    }
+
     if !is_deepseek_reasoner && let Some(sampler) = &req.sampler {
         body.insert("top_p".to_string(), json!(sampler.top_p));
         body.insert("frequency_penalty".to_string(), json!(sampler.freq_pen));
@@ -1069,6 +1081,18 @@ async fn send_anthropic_request(
         "max_tokens": req.max_tokens,
         "stream": true,
     });
+    if req.request_reasoning {
+        let budget = match req.reasoning_effort.trim().to_ascii_lowercase().as_str() {
+            "low" => 2048,
+            "medium" => 6000,
+            "high" => 12000,
+            "xhigh" => 24000,
+            _ => 8192,
+        };
+        let capped = budget.min(req.max_tokens.saturating_sub(256).max(1024));
+        payload["temperature"] = json!(1.0);
+        payload["thinking"] = json!({ "type": "enabled", "budget_tokens": capped });
+    }
     if !req.stop_strings.is_empty() {
         payload["stop_sequences"] = json!(req.stop_strings);
     }
@@ -1137,6 +1161,18 @@ async fn send_gemini_request(
     }
     if !req.stop_strings.is_empty() {
         gen_cfg["stopSequences"] = json!(req.stop_strings);
+    }
+    if req.request_reasoning {
+        let budget = match req.reasoning_effort.trim().to_ascii_lowercase().as_str() {
+            "low" => 2048,
+            "medium" => 8192,
+            "high" => 16384,
+            "xhigh" => 24576,
+            _ => 8192,
+        };
+        if req.reasoning_effort.trim() != "auto" {
+            gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": budget });
+        }
     }
 
     let mut payload = json!({
