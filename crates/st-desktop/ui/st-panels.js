@@ -2171,6 +2171,8 @@ export function initStPanels(depObj) {
             deps.showToast(`Server launch failed: ${err}`, true);
         }
     });
+
+    initDraggableModals();
 }
 
 function openSillyTavernImportModal() {
@@ -2349,5 +2351,107 @@ function openPurgeAllDataModal() {
         } catch (err) {
             deps.showToast(`Purge failed: ${err}`, true);
         }
+    });
+}
+
+/**
+ * Initializes draggable modal behavior on `.rt-floating-modal` elements.
+ */
+function initDraggableModals() {
+    document.querySelectorAll('.rt-floating-modal').forEach((modal) => {
+        const handle = modal.querySelector('.rt-drag-handle') || modal.querySelector('.rt-drawer-head');
+        if (!handle) return;
+
+        const resetBtn = modal.querySelector('.rt-drawer-reset-pos');
+        const resetPos = () => {
+            modal.classList.remove('rt-is-dragged');
+            modal.style.left = '';
+            modal.style.top = '';
+            modal.style.right = '';
+            modal.style.bottom = '';
+            modal.style.margin = '';
+            try {
+                localStorage.removeItem(`rt_pos_${modal.id}`);
+            } catch { /* ignore */ }
+        };
+        resetBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            resetPos();
+        });
+
+        // Restore saved position if valid
+        try {
+            const raw = localStorage.getItem(`rt_pos_${modal.id}`);
+            if (raw) {
+                const pos = JSON.parse(raw);
+                if (typeof pos.x === 'number' && typeof pos.y === 'number') {
+                    const maxX = Math.max(10, window.innerWidth - 80);
+                    const maxY = Math.max(10, window.innerHeight - 60);
+                    const clampedX = Math.min(Math.max(10, pos.x), maxX);
+                    const clampedY = Math.min(Math.max(10, pos.y), maxY);
+                    modal.classList.add('rt-is-dragged');
+                    modal.style.left = `${clampedX}px`;
+                    modal.style.top = `${clampedY}px`;
+                }
+            }
+        } catch { /* ignore */ }
+
+        let isDragging = false;
+        let startX = 0;
+        let startY = 0;
+        let initialLeft = 0;
+        let initialTop = 0;
+
+        const onPointerDown = (e) => {
+            if (e.button !== 0) return;
+            // Ignore clicks directly on interactive buttons/inputs inside handle
+            if (e.target.closest('button, input, select, textarea, a, .ccm-pill')) return;
+            isDragging = true;
+            modal.classList.add('rt-is-dragged');
+
+            const rect = modal.getBoundingClientRect();
+            initialLeft = rect.left;
+            initialTop = rect.top;
+            startX = e.clientX;
+            startY = e.clientY;
+
+            modal.style.left = `${initialLeft}px`;
+            modal.style.top = `${initialTop}px`;
+
+            window.addEventListener('pointermove', onPointerMove, { passive: false });
+            window.addEventListener('pointerup', onPointerUp);
+            e.preventDefault();
+        };
+
+        const onPointerMove = (e) => {
+            if (!isDragging) return;
+            e.preventDefault();
+            const dx = e.clientX - startX;
+            const dy = e.clientY - startY;
+
+            const modalW = modal.offsetWidth || 400;
+            const maxX = Math.max(10, window.innerWidth - modalW - 10);
+            const maxY = Math.max(10, window.innerHeight - 80);
+
+            const nextX = Math.min(Math.max(10, initialLeft + dx), Math.max(10, window.innerWidth - 100));
+            const nextY = Math.min(Math.max(10, initialTop + dy), maxY);
+
+            modal.style.left = `${nextX}px`;
+            modal.style.top = `${nextY}px`;
+        };
+
+        const onPointerUp = () => {
+            if (!isDragging) return;
+            isDragging = false;
+            window.removeEventListener('pointermove', onPointerMove);
+            window.removeEventListener('pointerup', onPointerUp);
+
+            const rect = modal.getBoundingClientRect();
+            try {
+                localStorage.setItem(`rt_pos_${modal.id}`, JSON.stringify({ x: Math.round(rect.left), y: Math.round(rect.top) }));
+            } catch { /* ignore */ }
+        };
+
+        handle.addEventListener('pointerdown', onPointerDown);
     });
 }
