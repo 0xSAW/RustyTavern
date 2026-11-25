@@ -1,0 +1,17 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Runtime / user data (never commit chats, keys, or cards)
+/data/
+/public/
+secrets.json
+config.yaml
+*.jsonl
+*.env
