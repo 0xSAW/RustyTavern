@@ -265,7 +265,18 @@ export async function updateDialogueStyles() {
         }
     }
 
-    styleEl.textContent = rules.join('\n');
+    rules.push(`
+        #chat .mes .mes_text .rt-inline-color,
+        #chat .mes .mes_text .rt-inline-color q,
+        #chat .mes .mes_text .rt-inline-color em,
+        #chat .mes .mes_text .rt-inline-color strong {
+            color: var(--rt-inline-c) !important;
+        }
+    `);
+    const nextCss = rules.join('\n');
+    if (styleEl.textContent !== nextCss) {
+        styleEl.textContent = nextCss;
+    }
 }
 
 export function initDialogueColorizer({ getCfg, getActiveContext }) {
@@ -274,7 +285,15 @@ export function initDialogueColorizer({ getCfg, getActiveContext }) {
 
     const chatRoot = document.getElementById('chat');
     if (chatRoot && !chatObserver) {
-        chatObserver = new MutationObserver(() => updateDialogueStyles());
+        let rafPending = false;
+        chatObserver = new MutationObserver(() => {
+            if (rafPending) return;
+            rafPending = true;
+            requestAnimationFrame(() => {
+                rafPending = false;
+                updateDialogueStyles();
+            });
+        });
         chatObserver.observe(chatRoot, { childList: true });
     }
     updateDialogueStyles();

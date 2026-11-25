@@ -6,9 +6,11 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+dirs-next.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 st-domain = { path = "../st-domain" }
+st-storage = { path = "../st-storage" }
 tokio.workspace = true
 tower-http.workspace = true
 tracing.workspace = true

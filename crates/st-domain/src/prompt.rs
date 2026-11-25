@@ -1,18 +1,30 @@
 //! Prompt assembly pipeline combining system instructions, World Info,
 //! character definition, chat history, and post-history instructions.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
-    MessageRole, StoryStringParts, render_story_string, scan_lorebooks, substitute_macros,
+    MemoryDocument, MessageRole, StoryStringParts, count_tokens_for, render_story_string,
+    retrieve_relevant_memories, scan_lorebooks, strip_reasoning_blocks, substitute_macros,
 };
+
+/// Base64 image attachment carried alongside a prompt message for Vision LLMs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptImage {
+    pub mime_type: String,
+    pub base64_data: String,
+}
 
 /// A single role-tagged message ready for Chat Completion LLM connectors.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptMessage {
     pub role: MessageRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<PromptImage>,
 }
 
 /// Parameters controlling prompt assembly and context window budgeting.
@@ -21,6 +33,7 @@ pub struct PromptAssemblyConfig {
     pub system_prompt: String,
     pub user_name: String,
     pub persona_description: String,
+    pub model_name: String,
     pub max_context_tokens: usize,
     pub max_response_tokens: usize,
     pub lorebook_budget_tokens: usize,
@@ -35,6 +48,7 @@ impl Default for PromptAssemblyConfig {
             system_prompt: "Write the next reply in this roleplay chat.".to_string(),
             user_name: "User".to_string(),
             persona_description: String::new(),
+            model_name: String::new(),
             max_context_tokens: 4096,
             max_response_tokens: 512,
             lorebook_budget_tokens: 800,
@@ -63,8 +77,21 @@ pub fn assemble_prompt(
     transcript: &ChatTranscript,
     cfg: &PromptAssemblyConfig,
 ) -> Vec<PromptMessage> {
+    assemble_prompt_with_stats(card, extra_books, transcript, cfg).0
+}
+
+/// Returns the assembled prompt plus per-identifier token counts for UI prompt tables.
+pub fn assemble_prompt_with_stats(
+    card: &CharacterCard,
+    extra_books: &[&CharacterBook],
+    transcript: &ChatTranscript,
+    cfg: &PromptAssemblyConfig,
+) -> (Vec<PromptMessage>, BTreeMap<String, usize>) {
     let macro_ctx = MacroContext::from_card(card, &cfg.user_name, &cfg.persona_description);
     let expand = |raw: &str| substitute_macros(raw, &macro_ctx);
+    let mut entry_tokens: BTreeMap<String, usize> = BTreeMap::new();
+    let tokenizer_code = cfg.formatting.as_ref().map(|f| f.tokenizer).unwrap_or(99);
+    let count_tok = |s: &str| count_tokens_for(s, tokenizer_code, &cfg.model_name);
 
     let mut books: Vec<&CharacterBook> = Vec::new();
     if let Some(book) = &card.data.character_book {
@@ -88,17 +115,7 @@ pub fn assemble_prompt(
         cfg.lorebook_recursive,
     );
 
-    let active_sys_raw = if !card.data.system_prompt.trim().is_empty() {
-        card.data.system_prompt.as_str()
-    } else if let Some(fmt) = &cfg.formatting
-        && fmt.sysprompt_enabled
-        && !fmt.sysprompt.content.trim().is_empty()
-    {
-        fmt.sysprompt.content.as_str()
-    } else {
-        cfg.system_prompt.as_str()
-    };
-    let effective_sys = expand(active_sys_raw);
+    let is_text_completion = cfg.formatting.as_ref().is_some_and(|f| f.use_text_completion);
 
     let wi_before = lore
         .before_char
@@ -118,70 +135,263 @@ pub fn assemble_prompt(
     let persona_desc = expand(&cfg.persona_description);
     let mes_examples = expand(&card.data.mes_example);
 
-    let system_content = if let Some(fmt) = &cfg.formatting {
-        let rendered = render_story_string(
-            &fmt.context.story_string,
-            &StoryStringParts {
-                system: effective_sys.trim(),
-                wi_before: wi_before.trim(),
-                description: desc.trim(),
-                personality: pers.trim(),
-                scenario: scen.trim(),
-                wi_after: wi_after.trim(),
-                persona: persona_desc.trim(),
-                mes_examples: mes_examples.trim(),
-                char_name: &card.data.name,
-                user_name: &cfg.user_name,
-                ..Default::default()
-            },
-        );
-        if !mes_examples.trim().is_empty()
-            && !fmt.context.story_string.contains("{{mesExamples")
-            && !fmt.instruct.skip_examples
-        {
-            format!("{rendered}\n\n[Example Dialogue]\n{mes_examples}")
-        } else {
-            rendered
+    let resolve_marker_text = |id: &str| -> String {
+        match id {
+            "worldInfoBefore" => wi_before.clone(),
+            "worldInfoAfter" => wi_after.clone(),
+            "charDescription" => {
+                if desc.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}'s Description]\n{}", card.data.name, desc)
+                }
+            }
+            "charPersonality" => {
+                if pers.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}'s Personality]\n{}", card.data.name, pers)
+                }
+            }
+            "scenario" => {
+                if scen.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("[Scenario]\n{}", scen)
+                }
+            }
+            "personaDescription" => {
+                if persona_desc.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("[{}'s Persona]\n{}", cfg.user_name, persona_desc)
+                }
+            }
+            "dialogueExamples" => {
+                if mes_examples.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("[Example Dialogue]\n{}", mes_examples)
+                }
+            }
+            _ => String::new(),
         }
-    } else {
-        let mut system_sections: Vec<String> = Vec::new();
-        if !effective_sys.trim().is_empty() {
-            system_sections.push(effective_sys);
-        }
-        if !wi_before.trim().is_empty() {
-            system_sections.push(wi_before);
-        }
-        if !desc.trim().is_empty() {
-            system_sections.push(format!("[{}'s Description]\n{}", card.data.name, desc));
-        }
-        if !pers.trim().is_empty() {
-            system_sections.push(format!("[{}'s Personality]\n{}", card.data.name, pers));
-        }
-        if !scen.trim().is_empty() {
-            system_sections.push(format!("[Scenario]\n{}", scen));
-        }
-        if !wi_after.trim().is_empty() {
-            system_sections.push(wi_after);
-        }
-        if !persona_desc.trim().is_empty() {
-            system_sections.push(format!("[{}'s Persona]\n{}", cfg.user_name, persona_desc));
-        }
-        if !mes_examples.trim().is_empty() {
-            system_sections.push(format!("[Example Dialogue]\n{}", mes_examples));
-        }
-        system_sections.join("\n\n")
     };
 
-    let post_history_raw = if !card.data.post_history_instructions.trim().is_empty() {
-        card.data.post_history_instructions.as_str()
-    } else if let Some(fmt) = &cfg.formatting
-        && fmt.sysprompt_enabled
-    {
-        fmt.sysprompt.post_history.as_str()
-    } else {
-        ""
+    let parse_role = |r: &str| -> MessageRole {
+        match r.trim().to_ascii_lowercase().as_str() {
+            "user" => MessageRole::User,
+            "assistant" => MessageRole::Assistant,
+            _ => MessageRole::System,
+        }
     };
-    let post_history = expand(post_history_raw);
+
+    let has_marker_layout = cfg
+        .formatting
+        .as_ref()
+        .is_some_and(|f| !is_text_completion && f.chat_prompts.iter().any(|p| p.marker));
+
+    let mut pre_history_msgs: Vec<PromptMessage> = Vec::new();
+    let mut post_history_msgs: Vec<PromptMessage> = Vec::new();
+    let mut in_chat_injections: Vec<(usize, PromptMessage)> = Vec::new();
+    let mut marker_history_enabled = true;
+
+    if has_marker_layout && let Some(fmt) = &cfg.formatting {
+        for p in &fmt.chat_prompts {
+            if p.identifier == "chatHistory" {
+                marker_history_enabled = p.enabled;
+                continue;
+            }
+            let resolved = if p.marker {
+                resolve_marker_text(&p.identifier)
+            } else if p.identifier == "main" && !card.data.system_prompt.trim().is_empty() {
+                expand(&card.data.system_prompt)
+            } else if p.identifier == "jailbreak"
+                && !card.data.post_history_instructions.trim().is_empty()
+            {
+                expand(&card.data.post_history_instructions)
+            } else {
+                expand(&p.content)
+            };
+            let tok = if p.enabled && !resolved.trim().is_empty() {
+                count_tok(&resolved)
+            } else {
+                0
+            };
+            entry_tokens.insert(p.identifier.clone(), tok);
+
+            if !p.enabled || resolved.trim().is_empty() {
+                continue;
+            }
+            let msg = PromptMessage {
+                role: parse_role(&p.role),
+                content: resolved,
+                images: Vec::new(),
+            };
+            if p.injection_position == 1 {
+                in_chat_injections.push((p.injection_depth.max(0) as usize, msg));
+            } else if p.post_history {
+                post_history_msgs.push(msg);
+            } else {
+                pre_history_msgs.push(msg);
+            }
+        }
+    } else {
+        let chat_pre_prompts = cfg
+            .formatting
+            .as_ref()
+            .filter(|f| !f.use_text_completion)
+            .map(|f| {
+                f.chat_prompts
+                    .iter()
+                    .filter(|p| p.enabled && !p.post_history && !p.content.trim().is_empty())
+                    .map(|p| {
+                        let expanded = expand(p.content.trim());
+                        entry_tokens.insert(p.identifier.clone(), count_tok(&expanded));
+                        expanded
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default();
+
+        let chat_post_prompts = cfg
+            .formatting
+            .as_ref()
+            .filter(|f| !f.use_text_completion)
+            .map(|f| {
+                f.chat_prompts
+                    .iter()
+                    .filter(|p| p.enabled && p.post_history && !p.content.trim().is_empty())
+                    .map(|p| {
+                        let expanded = expand(p.content.trim());
+                        entry_tokens.insert(p.identifier.clone(), count_tok(&expanded));
+                        expanded
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            })
+            .unwrap_or_default();
+
+        let active_sys_raw = if !card.data.system_prompt.trim().is_empty() {
+            card.data.system_prompt.as_str()
+        } else if !is_text_completion && !chat_pre_prompts.trim().is_empty() {
+            chat_pre_prompts.as_str()
+        } else if let Some(fmt) = &cfg.formatting
+            && is_text_completion
+            && fmt.sysprompt_enabled
+            && !fmt.sysprompt.content.trim().is_empty()
+        {
+            fmt.sysprompt.content.as_str()
+        } else {
+            cfg.system_prompt.as_str()
+        };
+        let effective_sys = expand(active_sys_raw);
+
+        let system_content = if let Some(fmt) = &cfg.formatting
+            && fmt.use_text_completion
+        {
+            let rendered = render_story_string(
+                &fmt.context.story_string,
+                &StoryStringParts {
+                    system: effective_sys.trim(),
+                    wi_before: wi_before.trim(),
+                    description: desc.trim(),
+                    personality: pers.trim(),
+                    scenario: scen.trim(),
+                    wi_after: wi_after.trim(),
+                    persona: persona_desc.trim(),
+                    mes_examples: mes_examples.trim(),
+                    char_name: &card.data.name,
+                    user_name: &cfg.user_name,
+                    ..Default::default()
+                },
+            );
+            if !mes_examples.trim().is_empty()
+                && !fmt.context.story_string.contains("{{mesExamples")
+                && !fmt.instruct.skip_examples
+            {
+                format!("{rendered}\n\n[Example Dialogue]\n{mes_examples}")
+            } else {
+                rendered
+            }
+        } else {
+            let mut system_sections: Vec<String> = Vec::new();
+            if !effective_sys.trim().is_empty() {
+                system_sections.push(effective_sys);
+            }
+            for marker_id in [
+                "worldInfoBefore",
+                "charDescription",
+                "charPersonality",
+                "scenario",
+                "worldInfoAfter",
+                "personaDescription",
+                "dialogueExamples",
+            ] {
+                let txt = resolve_marker_text(marker_id);
+                if !txt.trim().is_empty() {
+                    system_sections.push(txt);
+                }
+            }
+            system_sections.join("\n\n")
+        };
+
+        if !system_content.trim().is_empty() {
+            if let Some(fmt) = &cfg.formatting
+                && fmt.use_text_completion
+                && fmt.context.story_string_position == 1
+            {
+                let role = match fmt.context.story_string_role {
+                    1 => MessageRole::User,
+                    2 => MessageRole::Assistant,
+                    _ => MessageRole::System,
+                };
+                in_chat_injections.push((
+                    fmt.context.story_string_depth.max(0) as usize,
+                    PromptMessage {
+                        role,
+                        content: system_content,
+                        images: Vec::new(),
+                    },
+                ));
+            } else {
+                pre_history_msgs.push(PromptMessage {
+                    role: MessageRole::System,
+                    content: system_content,
+                    images: Vec::new(),
+                });
+            }
+        }
+
+        let post_history_raw = if !card.data.post_history_instructions.trim().is_empty() {
+            card.data.post_history_instructions.as_str()
+        } else if !is_text_completion && !chat_post_prompts.trim().is_empty() {
+            chat_post_prompts.as_str()
+        } else if let Some(fmt) = &cfg.formatting
+            && is_text_completion
+            && fmt.sysprompt_enabled
+        {
+            fmt.sysprompt.post_history.as_str()
+        } else {
+            ""
+        };
+        let post_history = expand(post_history_raw);
+        if !post_history.trim().is_empty() {
+            post_history_msgs.push(PromptMessage {
+                role: MessageRole::System,
+                content: post_history,
+                images: Vec::new(),
+            });
+        }
+    }
+
+    let fixed_tokens: usize = pre_history_msgs
+        .iter()
+        .chain(post_history_msgs.iter())
+        .chain(in_chat_injections.iter().map(|(_, m)| m))
+        .map(|m| count_tok(&m.content))
+        .sum();
 
     let token_pad = cfg
         .formatting
@@ -193,46 +403,152 @@ pub fn assemble_prompt(
         .max_context_tokens
         .saturating_sub(cfg.max_response_tokens)
         .saturating_sub(token_pad)
-        .saturating_sub(estimate_tokens(&system_content))
-        .saturating_sub(if post_history.trim().is_empty() {
-            0
-        } else {
-            estimate_tokens(&post_history)
-        });
+        .saturating_sub(fixed_tokens);
 
     let mut history_msgs: Vec<PromptMessage> = Vec::new();
+    let mut overflow_docs: Vec<MemoryDocument> = Vec::new();
     let mut used_history_tokens = 0usize;
 
-    for msg in transcript.messages.iter().rev() {
-        let content = expand(&msg.mes);
-        let cost = estimate_tokens(&content);
-        if used_history_tokens + cost > available_budget && !history_msgs.is_empty() {
-            break;
+    let include_reasoning = cfg
+        .formatting
+        .as_ref()
+        .is_some_and(|f| f.reasoning_add_to_prompts);
+    let rsn_pre = cfg
+        .formatting
+        .as_ref()
+        .map(|f| f.reasoning.prefix.as_str())
+        .unwrap_or("");
+    let rsn_suf = cfg
+        .formatting
+        .as_ref()
+        .map(|f| f.reasoning.suffix.as_str())
+        .unwrap_or("");
+
+    if marker_history_enabled {
+        for (rev_idx, msg) in transcript.messages.iter().rev().enumerate() {
+            let mut content = expand(&msg.mes);
+            if msg.role() == MessageRole::Assistant && !include_reasoning {
+                content = strip_reasoning_blocks(&content, rsn_pre, rsn_suf);
+            }
+            let cost = count_tok(&content);
+            if used_history_tokens + cost > available_budget && !history_msgs.is_empty() {
+                if !content.trim().is_empty() {
+                    overflow_docs.push(MemoryDocument {
+                        id: format!("hist_{rev_idx}"),
+                        label: msg.name.clone(),
+                        text: format!("{}: {}", msg.name, content),
+                    });
+                }
+                continue;
+            }
+            used_history_tokens += cost;
+            let images = extract_message_images(msg);
+            history_msgs.push(PromptMessage {
+                role: msg.role(),
+                content,
+                images,
+            });
         }
-        used_history_tokens += cost;
-        history_msgs.push(PromptMessage {
-            role: msg.role(),
-            content,
-        });
+        history_msgs.reverse();
     }
-    history_msgs.reverse();
+    entry_tokens.insert("chatHistory".to_string(), used_history_tokens);
 
-    let mut prompt = Vec::with_capacity(history_msgs.len() + 2);
-    if !system_content.trim().is_empty() {
-        prompt.push(PromptMessage {
-            role: MessageRole::System,
-            content: system_content,
-        });
+    if cfg.formatting.as_ref().is_some_and(|f| f.rag_enabled) {
+        let mut rag_corpus = overflow_docs;
+        for book in &books {
+            for (ei, entry) in book.entries.iter().enumerate() {
+                if entry.enabled && !entry.content.trim().is_empty() {
+                    rag_corpus.push(MemoryDocument {
+                        id: format!("lore_{ei}"),
+                        label: entry.comment.clone().unwrap_or_else(|| "Lore".into()),
+                        text: expand(&entry.content),
+                    });
+                }
+            }
+        }
+        let rag_query: String = transcript
+            .messages
+            .iter()
+            .rev()
+            .take(2)
+            .map(|m| m.mes.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let fmt_ref = cfg.formatting.as_ref();
+        let top_k = fmt_ref.map(|f| f.rag_top_k).unwrap_or(3);
+        let min_score = fmt_ref.map(|f| f.rag_min_score).unwrap_or(0.15);
+        let hits = retrieve_relevant_memories(&rag_corpus, &rag_query, top_k, min_score);
+        if !hits.is_empty() {
+            let recalled = hits
+                .into_iter()
+                .map(|h| format!("- [{}] {}", h.label, h.text))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let rag_msg = PromptMessage {
+                role: MessageRole::System,
+                content: format!("[Recalled Memory]\n{recalled}"),
+                images: Vec::new(),
+            };
+            entry_tokens.insert("ragMemory".to_string(), count_tok(&rag_msg.content));
+            pre_history_msgs.push(rag_msg);
+        }
     }
+
+    for (depth, msg) in in_chat_injections {
+        let insert_idx = history_msgs.len().saturating_sub(depth);
+        history_msgs.insert(insert_idx, msg);
+    }
+
+    let mut prompt = Vec::with_capacity(pre_history_msgs.len() + history_msgs.len() + post_history_msgs.len());
+    prompt.extend(pre_history_msgs);
     prompt.extend(history_msgs);
-    if !post_history.trim().is_empty() {
-        prompt.push(PromptMessage {
-            role: MessageRole::System,
-            content: post_history,
-        });
+    prompt.extend(post_history_msgs);
+
+    let should_squash = cfg
+        .formatting
+        .as_ref()
+        .is_some_and(|f| !is_text_completion && f.chat_settings.squash_system_messages);
+    if should_squash && prompt.len() > 1 {
+        let mut squashed: Vec<PromptMessage> = Vec::with_capacity(prompt.len());
+        for m in prompt {
+            if m.role == MessageRole::System
+                && let Some(prev) = squashed.last_mut()
+                && prev.role == MessageRole::System
+            {
+                if !prev.content.is_empty() && !m.content.is_empty() {
+                    prev.content.push_str("\n\n");
+                }
+                prev.content.push_str(&m.content);
+                continue;
+            }
+            squashed.push(m);
+        }
+        prompt = squashed;
     }
 
-    prompt
+    (prompt, entry_tokens)
+}
+
+fn extract_message_images(msg: &crate::ChatMessage) -> Vec<PromptImage> {
+    let mut out = Vec::new();
+    let Some(arr) = msg.extra.get("attachments").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for att in arr {
+        let Some(data_url) = att.get("data_url").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if let Some(rest) = data_url.strip_prefix("data:")
+            && let Some((meta, b64)) = rest.split_once(";base64,")
+            && meta.starts_with("image/")
+        {
+            out.push(PromptImage {
+                mime_type: meta.to_string(),
+                base64_data: b64.to_string(),
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -279,5 +595,101 @@ mod tests {
         assert_eq!(prompt[1].role, MessageRole::User);
         assert_eq!(prompt[1].content, "Open the vault.");
         assert_eq!(prompt[2].content, "Stay in character as Seraphina.");
+    }
+
+    #[test]
+    fn strips_assistant_reasoning_blocks_unless_enabled() {
+        let card = CharacterCard::new("Michika", "Helpful", "Hi", CardSpec::V3).unwrap();
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::Assistant,
+            "Michika",
+            "<think>\nInternal thoughts.\n</think>\n\nVisible reply.",
+        ));
+        let cfg = PromptAssemblyConfig::default();
+        let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
+        assert!(prompt.iter().any(|m| m.content == "Visible reply."));
+        assert!(!prompt.iter().any(|m| m.content.contains("Internal thoughts")));
+    }
+
+    #[test]
+    fn assembles_chat_prompts_with_markers_and_squashes_system() {
+        use crate::AdvancedFormattingConfig;
+        use crate::formatting::ChatPromptEntry;
+
+        let card = CharacterCard::new("Seraphina", "Archivist of brass astrolabes.", "Hi", CardSpec::V3)
+            .unwrap();
+        let mut transcript = ChatTranscript::default();
+        transcript
+            .messages
+            .push(ChatMessage::new(MessageRole::User, "Alex", "Hello!"));
+
+        let mut fmt = AdvancedFormattingConfig {
+            use_text_completion: false,
+            chat_prompts: vec![
+                ChatPromptEntry {
+                    identifier: "main".into(),
+                    name: "Main Prompt".into(),
+                    role: "system".into(),
+                    content: "Stay in character as {{char}}.".into(),
+                    enabled: true,
+                    post_history: false,
+                    marker: false,
+                    injection_position: 0,
+                    injection_depth: 4,
+                },
+                ChatPromptEntry {
+                    identifier: "charDescription".into(),
+                    name: "Char Description".into(),
+                    role: "system".into(),
+                    content: String::new(),
+                    enabled: true,
+                    post_history: false,
+                    marker: true,
+                    injection_position: 0,
+                    injection_depth: 4,
+                },
+                ChatPromptEntry {
+                    identifier: "chatHistory".into(),
+                    name: "Chat History".into(),
+                    role: "system".into(),
+                    content: String::new(),
+                    enabled: true,
+                    post_history: false,
+                    marker: true,
+                    injection_position: 0,
+                    injection_depth: 4,
+                },
+                ChatPromptEntry {
+                    identifier: "jailbreak".into(),
+                    name: "Post-History".into(),
+                    role: "system".into(),
+                    content: "End note.".into(),
+                    enabled: true,
+                    post_history: true,
+                    marker: false,
+                    injection_position: 0,
+                    injection_depth: 4,
+                },
+            ],
+            ..Default::default()
+        };
+        fmt.chat_settings.squash_system_messages = true;
+
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            formatting: Some(fmt),
+            ..Default::default()
+        };
+
+        let (prompt, entry_tokens) = assemble_prompt_with_stats(&card, &[], &transcript, &cfg);
+        // Consecutive pre-history system prompts were squashed into 1 system message + user + post-history
+        assert_eq!(prompt.len(), 3);
+        assert!(prompt[0].content.contains("Stay in character as Seraphina."));
+        assert!(prompt[0].content.contains("Archivist of brass astrolabes."));
+        assert_eq!(prompt[1].role, MessageRole::User);
+        assert_eq!(prompt[2].content, "End note.");
+        assert!(entry_tokens.get("charDescription").copied().unwrap_or(0) > 0);
+        assert!(entry_tokens.get("chatHistory").copied().unwrap_or(0) > 0);
     }
 }

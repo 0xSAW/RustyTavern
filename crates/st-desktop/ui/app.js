@@ -33,6 +33,10 @@ import {
     refreshPresetDropdowns,
     closeAllDrawers,
     toggleDrawer,
+    extractChatPromptsFromPreset,
+    applyChatPresetSettings,
+    refreshTokenCounter,
+    updateLastTokenUsage,
 } from './st-panels.js';
 import {
     initUiRework,
@@ -41,6 +45,10 @@ import {
     updateSidebarState,
     openZoomedAvatar,
 } from './ui-rework.js';
+import {
+    initNotificationAudioUnlock,
+    notifyReplyReady,
+} from './notifications.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -61,7 +69,10 @@ const state = {
     activeChar: null,
     activeChatFile: null,
     transcript: null,
+    pendingAttachments: [],
+    activeTtsAudio: null,
     isGenerating: false,
+    generatingAsSwipe: false,
     streamingText: '',
     // Fullscreen manager state
     currentView: VIEW.GRID,
@@ -118,13 +129,191 @@ function tagHue(tag) {
     return Math.abs(h) % 360;
 }
 
-function renderMessageText(text) {
-    const escaped = esc(text);
-    const withQuotes = escaped.replace(/(&quot;(?:(?!&quot;)[^\n])+?&quot;|“[^”\n]+?”)/g, '<q>$1</q>');
-    return withQuotes
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>')
-        .replace(/`([^`]+)`/g, '<code>$1</code>');
+function substituteCardMacros(text, charName = '') {
+    const raw = String(text ?? '');
+    if (!raw) return '';
+    const charVal = charName || state.activeChar?.name || state.selectedChar?.name || 'Character';
+    const userVal = getActivePersona()?.name || state.settings?.user_name || 'User';
+    return raw
+        .replace(/\{\{\s*char\s*\}\}|<(?:bot|char)>/gi, charVal)
+        .replace(/\{\{\s*user\s*\}\}|<user>/gi, userVal);
+}
+
+function cleanCardPreview(text) {
+    return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+function classifyMediaUrl(rawUrl) {
+    const clean = String(rawUrl || '').trim();
+    if (/^data:image\/[a-zA-Z0-9.+-]+;base64,/i.test(clean)) return 'image';
+    if (!/^https?:\/\//i.test(clean)) return 'none';
+    const noQuery = clean.split(/[?#]/)[0].toLowerCase();
+    if (/\.(mp4|webm|mov|m4v)$/.test(noQuery)) return 'video';
+    if (
+        /\.(png|jpe?g|gif|webp|avif|bmp|svg|apng)$/.test(noQuery)
+        || /^https?:\/\/(?:media\d*\.giphy\.com\/media\/|media\.tenor\.com\/|i\.imgur\.com\/)/i.test(clean)
+    ) {
+        return 'image';
+    }
+    return 'link';
+}
+
+function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false) {
+    const body = String(thoughtRaw || '').trim();
+    const autoExpand = Boolean(state.formatting?.reasoning_auto_expand);
+    const words = body ? body.split(/\s+/).filter(Boolean).length : 0;
+    const label = isStreamingBlock ? 'Thinking…' : 'Thought Process';
+    const meta = isStreamingBlock ? 'streaming' : `${words} word${words === 1 ? '' : 's'}`;
+    return `<details class="rt-think-box" ${(isStreamingBlock || autoExpand) ? 'open' : ''}>
+        <summary class="rt-think-summary">
+            <span>💭</span>
+            <span>${label}</span>
+            <span class="rt-think-meta">${meta}</span>
+            <span class="rt-think-chev">▸</span>
+        </summary>
+        <div class="rt-think-body">${esc(body || '…')}</div>
+    </details>`;
+}
+
+function sanitizeInlineColor(raw) {
+    const clean = String(raw || '').trim();
+    if (/^(?:#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*[\d.]+)?\s*\)|hsla?\(\s*\d{1,3}\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%(?:\s*,\s*[\d.]+)?\s*\))$/.test(clean)) {
+        return clean;
+    }
+    return null;
+}
+
+function formatRichTextSegment(rawText, { streaming = false, allowDetails = true } = {}) {
+    const mediaHtml = [];
+    const stash = (html) => {
+        const idx = mediaHtml.length;
+        mediaHtml.push(html);
+        return `@@RTMEDIA${idx}@@`;
+    };
+    const buildMediaTag = (url, altText = '') => {
+        const kind = classifyMediaUrl(url);
+        if (kind === 'video') {
+            return `<div class="rt-msg-media-wrap"><video class="rt-msg-media" src="${esc(url)}" controls autoplay loop muted playsinline></video></div>`;
+        }
+        if (kind === 'image') {
+            return `<div class="rt-msg-media-wrap"><img class="rt-msg-media" src="${esc(url)}" alt="${esc(altText || 'Image')}" loading="lazy" /></div>`;
+        }
+        return `<a class="rt-msg-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(altText || url)}</a>`;
+    };
+
+    let prepared = String(rawText ?? '');
+
+    if (allowDetails) {
+        // 0) Collapsible Reasoning / Think blocks (if Auto-Parse enabled)
+        if (state.formatting?.reasoning_auto_parse !== false) {
+            prepared = prepared.replace(/<(think|thought|reasoning)>([\s\S]*?)<\/\1>\s*/gi, (_, _tag, inner) => {
+                return `${stash(buildReasoningPanelHtml(inner, false))}\n`;
+            });
+            const rPre = state.formatting?.reasoning?.prefix?.trim();
+            const rSuf = state.formatting?.reasoning?.suffix?.trim();
+            if (rPre && rSuf && !/^<(think|thought|reasoning)>$/i.test(rPre)) {
+                const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const customRe = new RegExp(`${escRx(rPre)}([\\s\\S]*?)${escRx(rSuf)}\\s*`, 'g');
+                prepared = prepared.replace(customRe, (_, inner) => `${stash(buildReasoningPanelHtml(inner, false))}\n`);
+            }
+            if (streaming) {
+                prepared = prepared.replace(/<(think|thought|reasoning)>([\s\S]*)$/i, (_, _tag, inner) => {
+                    return stash(buildReasoningPanelHtml(inner, true));
+                });
+            }
+        }
+
+        // 0b) Deployable <details><summary>...</summary>...</details> blocks
+        const buildDetailsHtml = (attrs, summaryRaw, bodyRaw, forceOpen = false) => {
+            const isOpen = forceOpen || /\bopen\b/i.test(attrs || '');
+            const sumHtml = formatRichTextSegment(String(summaryRaw || '').trim(), { streaming: false, allowDetails: false });
+            const bodyHtml = formatRichTextSegment(String(bodyRaw || '').trim(), { streaming: false, allowDetails: false });
+            return `<details class="rt-msg-details" ${isOpen ? 'open' : ''}>
+                <summary class="rt-msg-summary"><span>${sumHtml || 'Details'}</span><span class="rt-think-chev">▸</span></summary>
+                <div class="rt-msg-details-body">${bodyHtml}</div>
+            </details>`;
+        };
+        prepared = prepared.replace(
+            /<details(\b[^>]*)>\s*<summary[^>]*>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>\s*/gi,
+            (_, attrs, summary, body) => `${stash(buildDetailsHtml(attrs, summary, body, false))}\n`,
+        );
+        if (streaming) {
+            prepared = prepared.replace(
+                /<details(\b[^>]*)>\s*<summary[^>]*>([\s\S]*?)<\/summary>([\s\S]*)$/i,
+                (_, attrs, summary, body) => stash(buildDetailsHtml(attrs, summary, body, true)),
+            );
+        }
+    }
+
+    // 1) Fenced code blocks & inline backtick code BEFORE quote/italic regexes
+    prepared = prepared.replace(/```[^\n`]*\n([\s\S]*?)```/g, (_, code) => {
+        return stash(`<pre class="rt-code-block"><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
+    });
+    prepared = prepared.replace(/`([^`\n]+)`/g, (_, code) => {
+        return stash(`<code class="rt-inline-code">${esc(code)}</code>`);
+    });
+
+    // 2) Markdown images (HTTPS + embedded data URLs), links & bare HTTP/HTTPS URLs
+    prepared = prepared.replace(/!\[([^\]]*)\]\(((?:https?:\/\/|data:image\/[a-zA-Z0-9.+-]+;base64,)[^\s)]+)\)/gi, (_, alt, url) => {
+        const kind = classifyMediaUrl(url);
+        if (kind === 'video') return stash(`<div class="rt-msg-media-wrap"><video class="rt-msg-media" src="${esc(url)}" controls autoplay loop muted playsinline></video></div>`);
+        return stash(`<div class="rt-msg-media-wrap"><img class="rt-msg-media" src="${esc(url)}" alt="${esc(alt || 'Image')}" loading="lazy" /></div>`);
+    });
+    prepared = prepared.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_, label, url) => {
+        const kind = classifyMediaUrl(url);
+        if (kind === 'image' || kind === 'video') return stash(buildMediaTag(url, label));
+        return stash(`<a class="rt-msg-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`);
+    });
+    prepared = prepared.replace(/(^|[\s(>])(https?:\/\/[^\s<>"')\]}]+)/gi, (match, prefix, rawUrl) => {
+        let url = rawUrl;
+        let suffix = '';
+        while (/[.,!?;:]$/.test(url)) {
+            suffix = url.slice(-1) + suffix;
+            url = url.slice(0, -1);
+        }
+        if (!/^https?:\/\/.+/.test(url)) return match;
+        return `${prefix}${stash(buildMediaTag(url, url))}${suffix}`;
+    });
+
+    // 3) Inline HTML color overrides (<font color="..."> / <span style="color:...">) overriding Dialogue Colorizer
+    const applyInlineMarkup = (str) => {
+        const escaped = esc(str);
+        const withQuotes = escaped.replace(/(&quot;(?:(?!&quot;)[^\n])+?&quot;|“[^”\n]+?”)/g, '<q>$1</q>');
+        return withQuotes
+            .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+            .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+            .replace(/\*(.+?)\*/g, '<em>$1</em>')
+            .replace(/~~(.+?)~~/g, '<del>$1</del>');
+    };
+
+    const wrapColorSpan = (rawColor, inner) => {
+        const safe = sanitizeInlineColor(rawColor);
+        if (!safe) return inner;
+        return stash(`<span class="rt-inline-color" style="color:${esc(safe)} !important;--rt-inline-c:${esc(safe)}">${applyInlineMarkup(inner)}</span>`);
+    };
+
+    prepared = prepared.replace(
+        /<font\b[^>]*\bcolor\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*?)<\/font>/gi,
+        (_, c1, c2, c3, inner) => wrapColorSpan(c1 || c2 || c3, inner),
+    );
+    prepared = prepared.replace(
+        /<span\b[^>]*\bstyle\s*=\s*(?:"[^"]*\bcolor\s*:\s*([^;"']+)[^"]*"|'[^']*\bcolor\s*:\s*([^;"']+)[^']*')[^>]*>([\s\S]*?)<\/span>/gi,
+        (_, c1, c2, inner) => wrapColorSpan(c1 || c2, inner),
+    );
+    if (streaming) {
+        prepared = prepared.replace(
+            /<font\b[^>]*\bcolor\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))[^>]*>([\s\S]*)$/i,
+            (_, c1, c2, c3, inner) => wrapColorSpan(c1 || c2 || c3, inner),
+        );
+    }
+
+    const formatted = applyInlineMarkup(prepared);
+    return formatted.replace(/@@RTMEDIA(\d+)@@/g, (_, idx) => mediaHtml[Number(idx)] ?? '');
+}
+
+function renderMessageText(text, charName = '', { streaming = false } = {}) {
+    const macroText = substituteCardMacros(text, charName);
+    return formatRichTextSegment(macroText, { streaming, allowDetails: true });
 }
 
 async function fileToPngBytes(file) {
@@ -176,6 +365,44 @@ function getActivePersona() {
 }
 
 // ─── Tag Helpers ─────────────────────────────────────────────────
+
+async function ensureEmbeddedCardTags(saveIfChanged = false) {
+    if (!Array.isArray(state.characters) || !state.uiState) return;
+    if (!Array.isArray(state.uiState.tags)) state.uiState.tags = [];
+    if (!state.uiState.tag_map || typeof state.uiState.tag_map !== 'object') state.uiState.tag_map = {};
+    let changed = false;
+
+    for (const ch of state.characters) {
+        if (!Array.isArray(ch.tags) || !ch.tags.length) continue;
+        if (!Array.isArray(state.uiState.tag_map[ch.file_name])) {
+            state.uiState.tag_map[ch.file_name] = [];
+        }
+        const mapped = state.uiState.tag_map[ch.file_name];
+        for (const raw of ch.tags) {
+            const name = String(raw || '').trim();
+            if (!name) continue;
+            let tagObj = state.uiState.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
+            if (!tagObj) {
+                tagObj = {
+                    id: `tag_card_${tagHue(name)}_${name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 't'}`,
+                    name,
+                    filter_state: TAG_STATE.UNDEFINED,
+                    create_date: Date.now(),
+                };
+                state.uiState.tags.push(tagObj);
+                changed = true;
+            }
+            if (!mapped.includes(tagObj.id)) {
+                mapped.push(tagObj.id);
+                changed = true;
+            }
+        }
+    }
+
+    if (changed && saveIfChanged) {
+        await persistUiState();
+    }
+}
 
 function buildTagLookup() {
     const map = new Map();
@@ -332,16 +559,20 @@ async function openChatSession(characterFile, chatFile) {
 
     state.activeChar = char;
     state.activeChatFile = chatFile;
+    state.pendingAttachments = [];
+    renderComposerAttachments();
     state.transcript = await invoke('load_chat', { characterFile, chatFile });
 
     document.getElementById('rt-chat-avatar').src = char.avatar_data_url;
     document.getElementById('rt-chat-char-name').textContent = char.name;
-    document.getElementById('rt-chat-file-name').textContent = stripJsonl(chatFile);
+    document.getElementById('rt-chat-char-name').title = stripJsonl(chatFile);
+    document.getElementById('rt-chat-file-name').textContent = '';
 
     syncChatShellVisibility();
     renderChatMessages();
     await applyActiveCharacterBackground();
     await updateDialogueStyles();
+    await refreshTokenCounter();
     closeManager();
 }
 
@@ -349,39 +580,129 @@ function closeActiveChat() {
     state.activeChar = null;
     state.activeChatFile = null;
     state.transcript = null;
+    state.pendingAttachments = [];
+    renderComposerAttachments();
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (state.activeTtsAudio) { state.activeTtsAudio.pause(); state.activeTtsAudio = null; }
     applyActiveCharacterBackground();
     syncChatShellVisibility();
+    refreshTokenCounter();
 }
 
 function setGenerating(active, statusText = '') {
     state.isGenerating = active;
-    document.getElementById('btn-send').classList.toggle('hidden', active);
-    document.getElementById('btn-stop').classList.toggle('hidden', !active);
-    document.getElementById('rt-btn-regen').disabled = active;
-    document.getElementById('rt-gen-status').textContent = statusText;
+    if (!active && streamRenderRaf) {
+        cancelAnimationFrame(streamRenderRaf);
+        streamRenderRaf = 0;
+    }
+    document.getElementById('btn-send')?.classList.toggle('hidden', active);
+    document.getElementById('btn-stop')?.classList.toggle('hidden', !active);
+    const statusEl = document.getElementById('rt-gen-status');
+    if (statusEl) statusEl.textContent = statusText;
+}
+
+let streamRenderRaf = 0;
+function scheduleStreamRender() {
+    if (streamRenderRaf) return;
+    streamRenderRaf = requestAnimationFrame(() => {
+        streamRenderRaf = 0;
+        if (!state.isGenerating) return;
+        const draft = document.getElementById('streaming-bubble');
+        if (!draft) return;
+        draft.classList.remove('ccm-typing');
+        draft.querySelector('.ccm-typing-dots')?.remove();
+        const textEl = draft.querySelector('.mes_text');
+        if (textEl) {
+            textEl.innerHTML = renderMessageText(state.streamingText, state.activeChar?.name, { streaming: true });
+        }
+        const chatEl = document.getElementById('chat');
+        if (chatEl && (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 180) {
+            chatEl.scrollTop = chatEl.scrollHeight;
+        }
+    });
+}
+
+const TRACE_CHIP_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6 1v3M10 1v3M6 12v3M10 12v3M1 6h3M1 10h3M12 6h3M12 10h3"/></svg>`;
+
+function renderMessageTraceHtml(msg) {
+    const ex = msg?.extra || {};
+    if (ex.model) {
+        const estPrefix = ex.estimated ? '~' : '';
+        const promptTok = Number(ex.prompt_tokens ?? 0);
+        const compTok = Number(ex.completion_tokens ?? 0);
+        const totalTok = Number(ex.total_tokens ?? (promptTok + compTok));
+        const prov = ex.provider ? ` (${ex.provider})` : '';
+        const title = `Model: ${ex.model}${prov}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
+        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${TRACE_CHIP_SVG}<span>${esc(ex.model)} · ${estPrefix}${totalTok} tok</span></span></div>`;
+    }
+    const textLen = String(msg?.mes || '').length;
+    const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
+    const title = `Estimated message tokens: ~${estTok}`;
+    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${TRACE_CHIP_SVG}<span>~${estTok} tok</span></span></div>`;
 }
 
 function renderChatMessages() {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || !state.activeChar) return;
-    chatEl.innerHTML = '';
 
     const persona = getActivePersona();
     const charAvatar = state.activeChar.avatar_data_url;
     const userAvatar = persona?.avatar_data_url || charAvatar;
+    const msgTotal = state.transcript.messages.length;
+    const frag = document.createDocumentFragment();
 
     state.transcript.messages.forEach((msg, index) => {
         const isUser = Boolean(msg.is_user);
+        const isLastAssistant = !isUser && index === msgTotal - 1;
+        const isInPlaceRegen = isLastAssistant && state.isGenerating && state.generatingAsSwipe;
         const authorUid = isUser
             ? (persona ? `${AUTHOR_TYPE.PERSONA}|${persona.avatar_id}` : '')
             : `${AUTHOR_TYPE.CHAR}|${state.activeChar.file_name}`;
 
         const swipes = msg.swipes || [];
         const swipeId = msg.swipe_id ?? 0;
+
+        if (isInPlaceRegen) {
+            const nextSwipeTotal = Math.max(1, swipes.length) + 1;
+            const isTyping = !state.streamingText;
+            const draft = document.createElement('div');
+            draft.id = 'streaming-bubble';
+            draft.className = `mes ccm-generating ccm-mes-enter ${isTyping ? 'ccm-typing' : ''}`;
+            draft.setAttribute('is_user', 'false');
+            if (authorUid) draft.setAttribute('data-ccm-author', authorUid);
+            draft.innerHTML = `
+                <div class="mesAvatarWrapper">
+                    <div class="avatar"><img src="${charAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
+                </div>
+                <div class="mes_block">
+                    <div class="ch_name">
+                        <span class="name_text">${esc(msg.name)}</span>
+                        <div class="mes_buttons" style="opacity:0.75">
+                            <span class="ccm-muted" style="font-size:0.75rem">${nextSwipeTotal}/${nextSwipeTotal}</span>
+                        </div>
+                    </div>
+                    <div class="mes_text">${renderMessageText(state.streamingText, state.activeChar.name, { streaming: true })}</div>
+                    ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
+                </div>
+            `;
+            frag.appendChild(draft);
+            return;
+        }
+
         const swipeControls = !isUser && swipes.length > 1
             ? `<button class="mes_btn" data-swipe="-1" title="Previous swipe">◀</button>
                <span class="ccm-muted" style="font-size:0.75rem">${swipeId + 1}/${swipes.length}</span>
                <button class="mes_btn" data-swipe="1" title="Next swipe">▶</button>`
+            : '';
+        const regenBtn = isLastAssistant && !state.isGenerating
+            ? `<button class="mes_btn" data-action="regen" title="Redo / New Swipe">↻</button>`
+            : '';
+        const ttsBtn = !isUser
+            ? `<button class="mes_btn" data-action="tts" title="Read aloud (TTS)">🔊</button>`
+            : '';
+        const attachments = Array.isArray(msg.extra?.attachments) ? msg.extra.attachments : [];
+        const attachmentsHtml = attachments.length
+            ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
             : '';
 
         const row = document.createElement('div');
@@ -392,24 +713,37 @@ function renderChatMessages() {
 
         row.innerHTML = `
             <div class="mesAvatarWrapper">
-                <div class="avatar"><img src="${isUser ? userAvatar : charAvatar}" alt="${esc(msg.name)}" /></div>
+                <div class="avatar"><img src="${isUser ? userAvatar : charAvatar}" alt="${esc(msg.name)}" loading="lazy" decoding="async" /></div>
             </div>
             <div class="mes_block">
                 <div class="ch_name">
                     <span class="name_text">${esc(msg.name)}</span>
                     <div class="mes_buttons">
                         ${swipeControls}
+                        ${ttsBtn}
+                        ${regenBtn}
                         <button class="mes_btn" data-action="edit" title="Edit">✎</button>
                         <button class="mes_btn" data-action="delete" title="Delete">✕</button>
                     </div>
                 </div>
-                <div class="mes_text">${renderMessageText(msg.mes)}</div>
+                <div class="mes_text">${attachmentsHtml}${renderMessageText(msg.mes, state.activeChar.name)}</div>
+                ${renderMessageTraceHtml(msg)}
             </div>
         `;
 
         row.querySelector('.avatar').addEventListener('click', () => {
-            openZoomedAvatar(isUser ? userAvatar : charAvatar, msg.name);
+            openZoomedAvatar(isUser ? userAvatar : charAvatar, substituteCardMacros(msg.name, state.activeChar.name));
         });
+        row.querySelectorAll('img.rt-msg-media').forEach(img => {
+            img.addEventListener('click', () => {
+                openLightbox([{ src: img.src, title: img.alt || 'Media', is_video: false }], 0);
+            });
+        });
+
+        row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
+            speakAssistantText(substituteCardMacros(msg.mes, state.activeChar.name));
+        });
+        row.querySelector('[data-action="regen"]')?.addEventListener('click', () => runGeneration(true));
 
         row.querySelectorAll('[data-swipe]').forEach(btn => {
             btn.addEventListener('click', async () => {
@@ -421,6 +755,7 @@ function renderChatMessages() {
                     direction: dir,
                 });
                 renderChatMessages();
+                refreshTokenCounter();
             });
         });
 
@@ -431,6 +766,7 @@ function renderChatMessages() {
                 index,
             });
             renderChatMessages();
+            refreshTokenCounter();
         });
 
         row.querySelector('[data-action="edit"]').addEventListener('click', () => {
@@ -459,13 +795,14 @@ function renderChatMessages() {
                     newContent: textarea.value,
                 });
                 renderChatMessages();
+                refreshTokenCounter();
             });
         });
 
-        chatEl.appendChild(row);
+        frag.appendChild(row);
     });
 
-    if (state.isGenerating) {
+    if (state.isGenerating && !state.generatingAsSwipe) {
         const draft = document.createElement('div');
         draft.id = 'streaming-bubble';
         const isTyping = !state.streamingText;
@@ -474,23 +811,27 @@ function renderChatMessages() {
         draft.setAttribute('data-ccm-author', `${AUTHOR_TYPE.CHAR}|${state.activeChar.file_name}`);
         draft.innerHTML = `
             <div class="mesAvatarWrapper">
-                <div class="avatar"><img src="${charAvatar}" alt="${esc(state.activeChar.name)}" /></div>
+                <div class="avatar"><img src="${charAvatar}" alt="${esc(state.activeChar.name)}" loading="lazy" decoding="async" /></div>
             </div>
             <div class="mes_block">
                 <div class="ch_name"><span class="name_text">${esc(state.activeChar.name)}</span></div>
-                <div class="mes_text">${renderMessageText(state.streamingText)}</div>
+                <div class="mes_text">${renderMessageText(state.streamingText, state.activeChar.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
             </div>
         `;
-        chatEl.appendChild(draft);
+        frag.appendChild(draft);
     }
 
+    chatEl.replaceChildren(frag);
     chatEl.scrollTop = chatEl.scrollHeight;
     updateDialogueStyles();
 }
 
 async function runGeneration(asSwipe = false) {
     if (!state.activeChar || !state.activeChatFile || state.isGenerating) return;
+    const msgs = state.transcript?.messages || [];
+    const lastIsAssistant = Boolean(msgs.length && !msgs[msgs.length - 1].is_user);
+    state.generatingAsSwipe = Boolean(asSwipe && lastIsAssistant);
     state.streamingText = '';
     setGenerating(true, 'Generating…');
     renderChatMessages();
@@ -502,32 +843,171 @@ async function runGeneration(asSwipe = false) {
             chatFile: state.activeChatFile,
             asSwipe,
         });
-        setGenerating(false, '');
         succeeded = true;
     } catch (err) {
-        setGenerating(false, String(err));
         showToast(String(err), true);
+    } finally {
+        state.generatingAsSwipe = false;
+        state.streamingText = '';
+        setGenerating(false, '');
     }
 
-    state.streamingText = '';
     renderChatMessages();
+    await refreshTokenCounter();
     if (succeeded) {
         const lastBot = document.querySelector('#chat .mes[is_user="false"]:last-of-type');
         lastBot?.classList.add('ccm-mes-complete');
         setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 650);
+        const lastMsg = state.transcript?.messages?.[state.transcript.messages.length - 1];
+        notifyReplyReady({
+            charName: state.activeChar?.name || '',
+            preview: lastMsg?.mes || '',
+            prefs: getPrefs(),
+        });
+    }
+}
+
+function renderComposerAttachments() {
+    const strip = document.getElementById('rt-composer-attachments');
+    if (!strip) return;
+    if (!state.pendingAttachments.length) {
+        strip.classList.add('hidden');
+        strip.innerHTML = '';
+        return;
+    }
+    strip.classList.remove('hidden');
+    strip.innerHTML = state.pendingAttachments.map((att, idx) => `
+        <div class="rt-att-chip" title="${esc(att.name)}">
+            <img src="${esc(att.data_url)}" alt="${esc(att.name)}" />
+            <button type="button" class="rt-att-del" data-idx="${idx}" title="Remove">✕</button>
+        </div>
+    `).join('');
+    strip.querySelectorAll('.rt-att-del').forEach(btn => {
+        btn.addEventListener('click', () => {
+            state.pendingAttachments.splice(Number(btn.dataset.idx), 1);
+            renderComposerAttachments();
+        });
+    });
+}
+
+async function optimizeImageFile(file) {
+    if (!file || file.type === 'image/gif' || file.size <= 600 * 1024) {
+        return { name: file.name || `image_${Date.now()}.png`, bytes: [...new Uint8Array(await file.arrayBuffer())] };
+    }
+    try {
+        const bmp = await createImageBitmap(file);
+        const maxDim = 1600;
+        const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+        if (scale === 1 && file.size <= 1.2 * 1024 * 1024) {
+            bmp.close();
+            return { name: file.name, bytes: [...new Uint8Array(await file.arrayBuffer())] };
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bmp.width * scale));
+        canvas.height = Math.max(1, Math.round(bmp.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+        bmp.close();
+        const blob = await new Promise(res => canvas.toBlob(res, 'image/webp', 0.88))
+            || await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.88));
+        if (!blob) {
+            return { name: file.name, bytes: [...new Uint8Array(await file.arrayBuffer())] };
+        }
+        const stem = (file.name || 'image').replace(/\.[^.]+$/, '');
+        return {
+            name: `${stem}.webp`,
+            bytes: [...new Uint8Array(await blob.arrayBuffer())],
+        };
+    } catch {
+        return { name: file.name || `image_${Date.now()}.png`, bytes: [...new Uint8Array(await file.arrayBuffer())] };
+    }
+}
+
+async function attachComposerFiles(fileList) {
+    if (!state.activeChar) return;
+    const files = [...(fileList || [])].filter(f => f && f.type.startsWith('image/'));
+    if (!files.length) return;
+    for (const file of files) {
+        if (file.size > 20 * 1024 * 1024) {
+            showToast(`"${file.name}" exceeds 20 MB limit`, true);
+            continue;
+        }
+        try {
+            const { name, bytes } = await optimizeImageFile(file);
+            const res = await invoke('upload_chat_image', {
+                characterFile: state.activeChar.file_name,
+                imageName: name,
+                bytes,
+            });
+            state.pendingAttachments.push({ name: res.name, data_url: res.data_url });
+        } catch (err) {
+            showToast(`Attach failed: ${err}`, true);
+        }
+    }
+    renderComposerAttachments();
+}
+
+function speakAssistantText(rawText) {
+    const plain = String(rawText || '')
+        .replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>/gi, '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!plain) return;
+    if (window.speechSynthesis) {
+        if (window.speechSynthesis.speaking) {
+            window.speechSynthesis.cancel();
+            return;
+        }
+        const utter = new SpeechSynthesisUtterance(plain);
+        window.speechSynthesis.speak(utter);
+    }
+}
+
+async function runImagineGeneration(prompt) {
+    if (!state.activeChar || !state.activeChatFile || state.isGenerating) return;
+    setGenerating(true, 'Generating image…');
+    try {
+        state.transcript = await invoke('generate_chat_image', {
+            characterFile: state.activeChar.file_name,
+            chatFile: state.activeChatFile,
+            prompt,
+            imageEndpoint: null,
+            imageModel: null,
+        });
+        renderChatMessages();
+        await refreshTokenCounter();
+    } catch (err) {
+        showToast(`Image generation failed: ${err}`, true);
+    } finally {
+        setGenerating(false, '');
     }
 }
 
 async function sendMessage() {
     const composer = document.getElementById('send_textarea');
     const content = composer.value.trim();
-    if (!content || !state.activeChar || !state.activeChatFile || state.isGenerating) return;
+    const hasAtt = state.pendingAttachments.length > 0;
+    if ((!content && !hasAtt) || !state.activeChar || !state.activeChatFile || state.isGenerating) return;
+
+    if (content.startsWith('/imagine ') && content.length > 9) {
+        const imgPrompt = content.slice(9).trim();
+        composer.value = '';
+        composer.style.height = 'auto';
+        await runImagineGeneration(imgPrompt);
+        return;
+    }
+
+    const attachments = state.pendingAttachments.slice();
+    state.pendingAttachments = [];
+    renderComposerAttachments();
     composer.value = '';
     composer.style.height = 'auto';
     state.transcript = await invoke('append_user_message', {
         characterFile: state.activeChar.file_name,
         chatFile: state.activeChatFile,
-        content,
+        content: content || '(attached image)',
+        attachments: attachments.length ? attachments : null,
     });
     renderChatMessages();
     await runGeneration(false);
@@ -937,37 +1417,47 @@ function wireContainerEvents() {
     document.getElementById('ccm-lb-next').addEventListener('click', () => stepLightbox(1));
 
     document.addEventListener('keydown', onKeyDown, true);
+    const handleMouseBack = (e) => {
+        if (e.button === 3) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.type === 'mouseup') navigateBackOneStep();
+        }
+    };
+    window.addEventListener('mousedown', handleMouseBack, true);
+    window.addEventListener('mouseup', handleMouseBack, true);
+    window.addEventListener('auxclick', handleMouseBack, true);
 }
 
-function onKeyDown(e) {
+function navigateBackOneStep() {
+    if (document.getElementById('rt-color-popover')) {
+        closeColorPopover();
+        return true;
+    }
     const lb = document.getElementById('ccm-lightbox');
     if (lb && !lb.classList.contains('ccm-dialog-hidden')) {
-        if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); }
-        else if (e.key === 'ArrowLeft') stepLightbox(-1);
-        else if (e.key === 'ArrowRight') stepLightbox(1);
-        return;
+        closeLightbox();
+        return true;
     }
     const dlg = document.getElementById('ccm-dialog');
     if (dlg && !dlg.classList.contains('ccm-dialog-hidden')) {
-        if (e.key === 'Escape') { e.preventDefault(); closeDialog(); }
-        return;
+        closeDialog();
+        return true;
+    }
+    if (document.querySelector('#top-settings-holder .drawer-content.openDrawer')) {
+        closeAllDrawers(null);
+        updateSidebarState();
+        return true;
     }
     const fs = document.getElementById('ccm-fs');
-    if (!fs?.classList.contains('ccm-open')) {
-        if (e.key === 'Escape' && document.querySelector('#top-settings-holder .drawer-content.openDrawer')) {
-            e.preventDefault();
-            closeAllDrawers(null);
-            updateSidebarState();
-        }
-        return;
-    }
-    if (e.key === 'Escape') {
-        e.preventDefault();
+    if (fs?.classList.contains('ccm-open')) {
         if (state.currentView === VIEW.DETAIL) {
             if (state.editMode) {
                 state.editMode = false;
                 renderDetailView();
-            } else goToGrid();
+            } else {
+                goToGrid();
+            }
         } else if (state.currentView === VIEW.PERSONA_DETAIL) {
             goToGrid();
         } else if (state.gridSelectMode) {
@@ -978,7 +1468,32 @@ function onKeyDown(e) {
         } else {
             closeManager();
         }
-    } else if (e.key === '/' && state.currentView === VIEW.GRID && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
+        return true;
+    }
+    if (state.activeChatFile) {
+        closeActiveChat();
+        return true;
+    }
+    return false;
+}
+
+function onKeyDown(e) {
+    const lb = document.getElementById('ccm-lightbox');
+    if (lb && !lb.classList.contains('ccm-dialog-hidden')) {
+        if (e.key === 'Escape') { e.preventDefault(); closeLightbox(); }
+        else if (e.key === 'ArrowLeft') stepLightbox(-1);
+        else if (e.key === 'ArrowRight') stepLightbox(1);
+        return;
+    }
+    if (e.key === 'Escape') {
+        if (navigateBackOneStep()) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+        return;
+    }
+    const fs = document.getElementById('ccm-fs');
+    if (fs?.classList.contains('ccm-open') && e.key === '/' && state.currentView === VIEW.GRID && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) {
         e.preventDefault();
         document.getElementById('ccm-search')?.focus();
     }
@@ -1027,6 +1542,7 @@ function openManager(initialMode = null) {
 }
 
 function closeManager() {
+    closeColorPopover();
     document.getElementById('ccm-fs')?.classList.remove('ccm-open');
     state.editMode = false;
     state.tagEditorOpen = false;
@@ -1211,10 +1727,6 @@ function renderTagbar() {
         frag.appendChild(b);
     }
 
-    const hintEl = document.createElement('span');
-    hintEl.className = 'ccm-tagbar-hint';
-    hintEl.textContent = 'Click: ✓ Only → ✕ Hide → Off · Right-click: Hide';
-    frag.appendChild(hintEl);
     bar.replaceChildren(frag);
 }
 
@@ -1225,7 +1737,7 @@ function renderGrid() {
     const prefs = getPrefs();
 
     if (state.gridMode === MODE.GROUPS) {
-        grid.innerHTML = `<div class="ccm-empty"><p>Group Chats (SillyTavern Placeholder)</p><p class="ccm-muted">Multi-character group chats will be supported in a future phase. Switch back to Characters to browse your cards.</p></div>`;
+        grid.innerHTML = `<div class="ccm-empty"><p>Group Chats unavailable</p></div>`;
         return;
     }
 
@@ -1237,7 +1749,7 @@ function renderGrid() {
         }
         document.getElementById('ccm-persona-count').textContent = String(list.length);
         if (!list.length) {
-            grid.innerHTML = `<div class="ccm-empty"><p>No personas found</p><p class="ccm-muted">Click "+ New Persona" to create one.</p></div>`;
+            grid.innerHTML = `<div class="ccm-empty"><p>No personas</p></div>`;
             return;
         }
         const compact = (prefs.columns || 4) >= 10;
@@ -1276,17 +1788,21 @@ function renderGrid() {
     document.getElementById('ccm-grid-count').textContent = chars.length !== total ? `${chars.length} / ${total}` : `${chars.length}`;
 
     if (!chars.length) {
-        grid.innerHTML = `<div class="ccm-empty"><p>No characters match your filters</p><p class="ccm-muted">Try clearing your search or tag filters, or drop/import a PNG/JSON card.</p></div>`;
+        grid.innerHTML = `<div class="ccm-empty"><p>No matches</p></div>`;
         return;
     }
 
-    const compactMeta = (prefs.columns || 4) >= 10;
+        const compactMeta = (prefs.columns || 4) >= 10;
     const frag = document.createDocumentFragment();
     for (const char of chars) {
         const isActive = state.activeChar?.file_name === char.file_name;
         const isSel = state.gridSelectMode && state.gridSelectedChars.has(char.file_name);
         const tags = compactMeta ? [] : getCharTags(char, tagById).slice(0, 3);
-        const desc = (!compactMeta && prefs.show_desc) ? truncate(char.description, 100) : '';
+        const rawDesc = char.description || char.personality || char.first_mes || '';
+        const showDesc = prefs.show_desc !== false;
+        const desc = (!compactMeta && showDesc)
+            ? truncate(cleanCardPreview(substituteCardMacros(rawDesc, char.name)), 105)
+            : '';
         const card = document.createElement('article');
         card.className = 'ccm-card'
             + (isActive ? ' ccm-card-active' : '')
@@ -1296,7 +1812,7 @@ function renderGrid() {
         card.dataset.file = char.file_name;
         card.innerHTML = `
             <div class="ccm-card-img-w">
-                <img class="ccm-card-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" loading="lazy" draggable="false" />
+                <img class="ccm-card-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" loading="lazy" decoding="async" draggable="false" />
                 <div class="ccm-card-grad"></div>
                 ${isActive ? '<span class="ccm-badge">Active</span>' : ''}
                 ${(char.has_lorebook || char.linked_world) ? '<span class="ccm-badge-lore" title="Has Lorebook">📖</span>' : ''}
@@ -1600,7 +2116,7 @@ function renderChatsTab(panel) {
     if (state.charChats === null) {
         chatsHtml = '<div class="ccm-loading">Loading chat history…</div>';
     } else if (!state.charChats.length) {
-        chatsHtml = `<div class="ccm-empty-box"><p>No saved chats yet with <strong>${esc(char.name)}</strong>.</p><p class="ccm-muted">Click "+ New Chat" to start your first conversation.</p></div>`;
+        chatsHtml = `<div class="ccm-empty-box"><p>No saved chats</p></div>`;
     } else {
         chatsHtml = `<div class="ccm-chat-list">
             ${state.charChats.map(chat => {
@@ -1618,7 +2134,7 @@ function renderChatsTab(panel) {
                             <span class="ccm-chat-date">${formatDate(chat.last_mes)}</span>
                             <span class="ccm-muted">· ${chat.message_count} msgs</span>
                         </div>
-                        <p class="ccm-chat-preview">${esc(truncate(chat.preview || 'No messages yet', 140))}</p>
+                        <p class="ccm-chat-preview">${esc(truncate(substituteCardMacros(chat.preview || 'No messages yet', char.name), 140))}</p>
                     </div>
                     ${!state.detailChatSelectMode ? `
                     <div class="ccm-chat-actions">
@@ -1758,7 +2274,7 @@ function renderInfoTab(panel) {
     panel.innerHTML = `
         ${state.editMode ? `
         <div class="ccm-edit-banner">
-            <span>✎ <strong>Edit Mode</strong> — Modify any character fields or greetings below, then save to PNG card.</span>
+            <span>✎ <strong>Edit Mode</strong></span>
             <div class="ccm-edit-banner-btns">
                 <button id="ccm-save-btn" class="ccm-btn-primary">Save Changes</button>
                 <button id="ccm-cancel-btn" class="ccm-btn-secondary">Cancel</button>
@@ -1771,7 +2287,7 @@ function renderInfoTab(panel) {
                 <div class="ccm-field-body">
                     ${state.editMode
                         ? (f.single ? `<input type="text" class="ccm-field-input" value="${esc(f.val)}" />` : `<textarea class="ccm-field-edit">${esc(f.val)}</textarea>`)
-                        : `<p class="ccm-field-text">${esc(f.val)}</p>`}
+                        : `<p class="ccm-field-text">${esc(substituteCardMacros(f.val, state.selectedChar.name))}</p>`}
                 </div>
             </div>`).join('')}
         </div>
@@ -1788,7 +2304,7 @@ function renderInfoTab(panel) {
                                 <span class="ccm-alt-num">Greeting #${i + 1}</span>
                                 ${state.editMode ? `<button class="ccm-btn-sm ccm-btn-delete ccm-alt-del">✕</button>` : ''}
                             </div>
-                            ${state.editMode ? `<textarea class="ccm-field-edit ccm-alt-textarea">${esc(g)}</textarea>` : `<p class="ccm-field-text">${esc(g)}</p>`}
+                            ${state.editMode ? `<textarea class="ccm-field-edit ccm-alt-textarea">${esc(g)}</textarea>` : `<p class="ccm-field-text">${esc(substituteCardMacros(g, state.selectedChar.name))}</p>`}
                         </div>`).join('')
                     : '<p class="ccm-muted">No alternate greetings defined.</p>'}
             </div>
@@ -1840,20 +2356,69 @@ function renderGalleryTab(panel) {
         panel.innerHTML = '<div class="ccm-loading">Checking character gallery…</div>';
         return;
     }
-    if (!state.charGallery.length) {
-        panel.innerHTML = `<div class="ccm-empty-box"><p>No gallery images found for <strong>${esc(state.selectedChar.name)}</strong>.</p><p class="ccm-muted">Place images in <code>data/default-user/images/${esc(state.selectedChar.name)}/</code> to view them here.</p></div>`;
-        return;
-    }
+    const items = state.charGallery || [];
     panel.innerHTML = `
-        <div class="ccm-section-header"><h3>Character Gallery (${state.charGallery.length})</h3></div>
+        <div class="ccm-gallery-head">
+            <h3 style="margin:0">Character Gallery (${items.length})</h3>
+            <div>
+                <button type="button" id="ccm-gal-upload" class="ccm-btn-sm">+ Upload Image</button>
+                <input type="file" id="ccm-gal-file" accept="image/*" multiple hidden />
+            </div>
+        </div>
+        ${items.length ? `
         <div class="ccm-gallery-grid">
-            ${state.charGallery.map((item, i) => `
+            ${items.map((item, i) => `
                 <div class="ccm-gallery-item" data-idx="${i}" title="${esc(item.title)}">
+                    <button type="button" class="ccm-gal-del" data-title="${esc(item.title)}" title="Delete image">✕</button>
                     ${item.is_video ? `<video src="${esc(item.src)}" muted preload="metadata"></video><span class="ccm-gal-vid-badge">▶</span>` : `<img src="${esc(item.src)}" alt="${esc(item.title)}" loading="lazy" />`}
                 </div>
             `).join('')}
-        </div>
+        </div>` : '<div class="ccm-empty-box"><p>No gallery images yet — upload images above.</p></div>'}
     `;
+
+    const fileInput = document.getElementById('ccm-gal-file');
+    document.getElementById('ccm-gal-upload')?.addEventListener('click', () => fileInput?.click());
+    fileInput?.addEventListener('change', async (e) => {
+        const files = [...(e.target.files || [])];
+        e.target.value = '';
+        if (!files.length || !state.selectedChar) return;
+        for (const f of files) {
+            try {
+                const bytes = [...new Uint8Array(await f.arrayBuffer())];
+                await invoke('upload_character_gallery_image', {
+                    fileName: state.selectedChar.file_name,
+                    imageName: f.name,
+                    bytes,
+                });
+            } catch (err) {
+                showToast(`Upload failed: ${err}`, true);
+            }
+        }
+        state.charGallery = await invoke('get_character_gallery', { fileName: state.selectedChar.file_name });
+        renderDetailTabs();
+        renderGalleryTab(panel);
+        showToast('Gallery updated ✓');
+    });
+
+    panel.querySelectorAll('.ccm-gal-del').forEach(btn => {
+        btn.addEventListener('click', async (e) => {
+            e.stopPropagation();
+            if (!state.selectedChar) return;
+            try {
+                await invoke('delete_character_gallery_image', {
+                    fileName: state.selectedChar.file_name,
+                    imageName: btn.dataset.title,
+                });
+                state.charGallery = await invoke('get_character_gallery', { fileName: state.selectedChar.file_name });
+                renderDetailTabs();
+                renderGalleryTab(panel);
+                showToast('Image deleted');
+            } catch (err) {
+                showToast(`Delete failed: ${err}`, true);
+            }
+        });
+    });
+
     panel.querySelectorAll('.ccm-gallery-item').forEach(el => {
         el.addEventListener('click', () => openLightbox(state.charGallery, Number(el.dataset.idx)));
     });
@@ -2246,7 +2811,7 @@ function showImportDialog() {
         <div class="ccm-dlg-content">
             <span class="ccm-dlg-icon">📥</span>
             <h3>Import Character Card</h3>
-            <p>Select one or more SillyTavern <code>.png</code> or V1/V2/V3 <code>.json</code> cards, or drag &amp; drop them directly onto the Characters grid.</p>
+            <p class="ccm-muted"><code>.png</code> / <code>.json</code></p>
             <div style="margin:14px 0">
                 <button id="ccm-imp-file-btn" class="ccm-btn-primary" style="width:100%">Choose File(s) from Disk</button>
             </div>
@@ -2497,7 +3062,7 @@ function showTagManagerDialog(onCloseRefresh = null) {
         const tags = (state.uiState.tags || []).filter(t => !lq || t.name.toLowerCase().includes(lq));
         showDialog(`
             <div class="ccm-dlg-content ccm-dlg-left ccm-tm-dialog">
-                <div><h3 style="margin:0 0 4px">🏷️ Tag Manager</h3><p class="ccm-muted" style="margin:0">Create tags and customize their background, font, and border colors.</p></div>
+                <div><h3 style="margin:0">🏷️ Tag Manager</h3></div>
                 <div class="ccm-tm-create">
                     <input type="text" id="ccm-tm-new-name" class="ccm-field-input" placeholder="New tag name…" />
                     <button type="button" id="ccm-tm-new-bg" class="ccm-tm-color-btn" data-hex="#2e3452"><span class="ccm-tm-dot" style="background:#2e3452"></span><span>BG</span></button>
@@ -2765,6 +3330,7 @@ async function loadUiStateOnly() {
 }
 async function refreshCharacters() {
     state.characters = await invoke('list_characters');
+    await ensureEmbeddedCardTags(false);
 }
 async function reloadAllState({ resetChat = false } = {}) {
     if (resetChat && state.activeChatFile) {
@@ -2776,18 +3342,21 @@ async function reloadAllState({ resetChat = false } = {}) {
     state.characters = await invoke('list_characters');
     state.personas = await invoke('list_personas');
     state.worlds = await invoke('list_worlds');
+    await ensureEmbeddedCardTags(true);
 
     if (state.activeChar && !state.characters.some(c => c.file_name === state.activeChar.file_name)) {
         if (state.activeChatFile) closeActiveChat();
     }
     if (state.selectedChar && !state.characters.some(c => c.file_name === state.selectedChar.file_name)) {
         state.selectedChar = null;
-        state.view = VIEW.GRID;
+        state.currentView = VIEW.GRID;
     }
 
     const apiKey = await invoke('get_api_key', { provider: state.settings.api_provider });
     const apiKeyEl = document.getElementById('api-key');
     if (apiKeyEl) apiKeyEl.value = apiKey || '';
+
+    initNotificationAudioUnlock();
 
     clearAvatarColorCache();
     await refreshPresetDropdowns();
@@ -2798,9 +3367,13 @@ async function reloadAllState({ resetChat = false } = {}) {
     await applyActiveCharacterBackground();
     updateSidebarState();
 
-    if (!document.getElementById('ccm-fs')?.classList.contains('ccm-fs-hidden')) {
-        if (state.view === VIEW.GRID) renderGrid();
-        else if (state.gridMode === MODE.PERSONAS) renderPersonasView();
+    if (document.getElementById('ccm-fs')?.classList.contains('ccm-open')) {
+        if (state.currentView === VIEW.GRID) {
+            renderTagbar();
+            renderGrid();
+        } else if (!state.selectedChar) {
+            goToGrid();
+        }
     }
     if (!state.activeChatFile) {
         renderMainMenu();
@@ -2815,16 +3388,64 @@ async function refreshPersonasAndSettings() {
 }
 
 async function bootstrap() {
+    const bootEl = document.getElementById('rt-boot-screen');
+    const bootStatus = document.getElementById('rt-boot-status');
+    const bootBar = document.getElementById('rt-boot-bar');
+    const setBoot = (pct, msg) => {
+        if (bootStatus) bootStatus.textContent = msg;
+        if (bootBar) bootBar.style.width = `${pct}%`;
+    };
+
+    setBoot(22, 'Loading settings…');
     state.settings = await invoke('get_settings');
-    state.uiState = await invoke('get_ui_state');
-    state.formatting = await invoke('get_formatting');
-    state.characters = await invoke('list_characters');
-    state.personas = await invoke('list_personas');
-    state.worlds = await invoke('list_worlds');
+
+    setBoot(48, 'Loading personas…');
+    const [uiRes, personasRes] = await Promise.all([
+        invoke('get_ui_state'),
+        invoke('list_personas'),
+    ]);
+    state.uiState = uiRes;
+    state.personas = personasRes;
+
+    setBoot(72, 'Loading library & presets…');
+    const [charsRes, worldsRes, fmtRes] = await Promise.all([
+        invoke('list_characters'),
+        invoke('list_worlds'),
+        invoke('get_formatting'),
+    ]);
+    state.characters = charsRes;
+    state.worlds = worldsRes;
+    state.formatting = fmtRes;
+    const hasMarkerLayout = Array.isArray(state.formatting.chat_prompts)
+        && state.formatting.chat_prompts.some(p => p.marker);
+    if (!Array.isArray(state.formatting.chat_prompts) || !state.formatting.chat_prompts.length || !hasMarkerLayout) {
+        try {
+            const chatPresetPayload = await invoke('get_preset', {
+                category: 'openai',
+                name: state.formatting.chat_preset || 'Default',
+            });
+            const extracted = extractChatPromptsFromPreset(chatPresetPayload);
+            if (extracted.length) {
+                const existingById = new Map((state.formatting.chat_prompts || []).map(p => [p.identifier, p]));
+                state.formatting.chat_prompts = extracted.map(item => {
+                    const prev = existingById.get(item.identifier);
+                    return prev && !item.marker
+                        ? { ...item, content: prev.content, enabled: prev.enabled }
+                        : item;
+                });
+                applyChatPresetSettings(state.formatting, chatPresetPayload);
+                await invoke('save_formatting', { formatting: state.formatting });
+            }
+        } catch { /* ignore if preset missing */ }
+    }
+    await ensureEmbeddedCardTags(true);
+    setBoot(90, 'Preparing UI…');
 
     const apiKey = await invoke('get_api_key', { provider: state.settings.api_provider });
     const apiKeyEl = document.getElementById('api-key');
     if (apiKeyEl) apiKeyEl.value = apiKey || '';
+
+    initNotificationAudioUnlock();
 
     initDialogueColorizer({
         getCfg: getPrefs,
@@ -2891,20 +3512,65 @@ async function bootstrap() {
         esc,
         truncate,
         formatDate,
+        substituteMacros: substituteCardMacros,
     });
 
     // Chat stage wiring
-    document.getElementById('btn-send').addEventListener('click', sendMessage);
-    document.getElementById('btn-stop').addEventListener('click', () => invoke('abort_generation'));
-    document.getElementById('rt-btn-regen').addEventListener('click', () => runGeneration(true));
-    document.getElementById('rt-btn-close-chat').addEventListener('click', closeActiveChat);
-    document.getElementById('rt-btn-char-card').addEventListener('click', () => {
-        if (state.activeChar) { openManager(MODE.CHARS); goToDetail(state.activeChar); }
+    document.getElementById('btn-send')?.addEventListener('click', sendMessage);
+    document.getElementById('btn-stop')?.addEventListener('click', () => invoke('abort_generation'));
+    const attachInput = document.getElementById('chat-attach-input');
+    document.getElementById('btn-attach-img')?.addEventListener('click', () => attachInput?.click());
+    attachInput?.addEventListener('change', async (e) => {
+        await attachComposerFiles(e.target.files);
+        e.target.value = '';
     });
-    document.getElementById('rt-chat-avatar').addEventListener('click', () => {
+    document.getElementById('btn-imagine-img')?.addEventListener('click', () => {
+        const comp = document.getElementById('send_textarea');
+        const cur = comp?.value.trim();
+        if (cur && !cur.startsWith('/imagine')) {
+            comp.value = `/imagine ${cur}`;
+            sendMessage();
+            return;
+        }
+        showDialog(`
+            <div class="ccm-dlg-content">
+                <h3>🎨 Generate Image</h3>
+                <input type="text" id="rt-imagine-prompt" class="ccm-field-input" placeholder="Describe the image to generate…" style="margin:12px 0" />
+                <div class="ccm-dlg-actions">
+                    <button type="button" id="rt-imagine-ok" class="ccm-btn-primary">Generate</button>
+                    <button type="button" id="rt-imagine-no" class="ccm-btn-secondary">Cancel</button>
+                </div>
+            </div>
+        `);
+        const inp = document.getElementById('rt-imagine-prompt');
+        inp?.focus();
+        document.getElementById('rt-imagine-no')?.addEventListener('click', closeDialog);
+        document.getElementById('rt-imagine-ok')?.addEventListener('click', () => {
+            const prompt = inp?.value.trim();
+            closeDialog();
+            if (prompt) runImagineGeneration(prompt);
+        });
+    });
+    document.getElementById('rt-chat-avatar')?.addEventListener('click', () => {
         if (state.activeChar) openZoomedAvatar(state.activeChar.avatar_data_url, state.activeChar.name);
     });
+    const sendFormEl = document.getElementById('send_form');
+    sendFormEl?.addEventListener('dragover', (e) => { e.preventDefault(); });
+    sendFormEl?.addEventListener('drop', async (e) => {
+        if (e.dataTransfer?.files?.length) {
+            e.preventDefault();
+            await attachComposerFiles(e.dataTransfer.files);
+        }
+    });
     const composer = document.getElementById('send_textarea');
+    composer.addEventListener('paste', async (e) => {
+        const items = [...(e.clipboardData?.items || [])];
+        const imgFiles = items.filter(it => it.type.startsWith('image/')).map(it => it.getAsFile()).filter(Boolean);
+        if (imgFiles.length) {
+            e.preventDefault();
+            await attachComposerFiles(imgFiles);
+        }
+    });
     composer.addEventListener('input', () => {
         composer.style.height = 'auto';
         composer.style.height = `${Math.min(180, composer.scrollHeight)}px`;
@@ -2919,21 +3585,23 @@ async function bootstrap() {
     await listen('llm-delta', (event) => {
         if (!state.isGenerating) return;
         state.streamingText += event.payload.delta;
-        const draft = document.getElementById('streaming-bubble');
-        if (draft) {
-            draft.classList.remove('ccm-typing');
-            draft.querySelector('.ccm-typing-dots')?.remove();
-            draft.querySelector('.mes_text').innerHTML = renderMessageText(state.streamingText);
-            const chatEl = document.getElementById('chat');
-            chatEl.scrollTop = chatEl.scrollHeight;
-        }
+        scheduleStreamRender();
+    });
+
+    await listen('llm-usage', (event) => {
+        updateLastTokenUsage(event.payload);
     });
 
     syncChatShellVisibility();
     await applyActiveCharacterBackground();
+    await refreshTokenCounter();
+    setBoot(100, 'Ready');
+    bootEl?.classList.add('rt-boot-done');
+    setTimeout(() => bootEl?.remove(), 300);
 }
 
 bootstrap().catch((err) => {
     console.error('Bootstrap failed:', err);
+    document.getElementById('rt-boot-screen')?.classList.add('rt-boot-done');
     showToast(`Startup error: ${err}`, true);
 });

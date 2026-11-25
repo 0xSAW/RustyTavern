@@ -40,9 +40,7 @@ export function applyUiReworkClasses() {
 
     document.body.classList.toggle('ccm-sidebar-nav', useSidebar);
     document.body.classList.toggle('ccm-sidebar-autohide', useAutoSidebar);
-    document.body.classList.toggle('ccm-hide-assistant', Boolean(prefs.hide_assistant_suggestions));
     document.body.classList.add('ccm-rework-menu', 'ccm-clean-ui');
-    document.body.classList.toggle('ccm-fullscreen-st', Boolean(prefs.fullscreen_layout));
 
     if (useSidebar) {
         buildInstagramSidebar();
@@ -54,7 +52,7 @@ export function applyUiReworkClasses() {
         if (!useAutoSidebar) document.body.classList.remove('ccm-sidebar-open');
     }
 
-    if (deps.isOnWelcomeScreen?.()) {
+    if (deps.isOnWelcomeScreen?.() && !document.getElementById('ccm-main-menu')) {
         renderMainMenu();
     }
 }
@@ -284,7 +282,6 @@ export async function renderMainMenu() {
     }
 
     const prevSearch = document.getElementById('ccm-mm-search')?.value || '';
-    const persona = deps.getActivePersona?.();
 
     root.innerHTML = `
         <header class="ccm-mm-header">
@@ -294,14 +291,6 @@ export async function renderMainMenu() {
                     <span class="ccm-muted">${grouped.length} character${grouped.length === 1 ? '' : 's'} with saved chats</span>
                 </div>
                 <div class="ccm-mm-bulkbar">
-                    <button type="button" id="ccm-mm-persona-pill" class="ccm-mm-persona-pill" title="Manage Personas">
-                        <img src="${persona?.avatar_data_url || ''}" alt="" />
-                        <div class="ccm-mm-persona-meta">
-                            <span class="ccm-mm-eyebrow">Playing As</span>
-                            <strong>${deps.esc(persona?.name || 'User')}</strong>
-                        </div>
-                    </button>
-                    <button type="button" id="ccm-mm-browse-chars" class="ccm-mm-qbtn ccm-mm-qbtn-accent">📚 Characters</button>
                     <button type="button" id="ccm-mm-select-toggle" class="ccm-toggle-pill ${selectMode ? 'ccm-toggle-on' : ''}">
                         ${selectMode ? '✕ Cancel Select' : 'Select Chats'}
                     </button>
@@ -331,9 +320,6 @@ export async function renderMainMenu() {
 
         <div id="ccm-mm-hubs" class="ccm-mm-hubs ${selectMode ? 'ccm-mm-selecting' : ''}"></div>
     `;
-
-    document.getElementById('ccm-mm-persona-pill')?.addEventListener('click', () => deps.openManager('personas'));
-    document.getElementById('ccm-mm-browse-chars')?.addEventListener('click', () => deps.openManager('chars'));
 
     const updateBulkControls = () => {
         const delBtn = document.getElementById('ccm-mm-bulk-del');
@@ -370,15 +356,14 @@ export async function renderMainMenu() {
                             </div>
                             <div class="ccm-card-info">
                                 <h3 class="ccm-card-name">${deps.esc(ch.name)}</h3>
-                                <p class="ccm-card-desc">${deps.esc(deps.truncate(ch.description, 80))}</p>
+                                <p class="ccm-card-desc">${deps.esc(deps.truncate(deps.substituteMacros?.(ch.description || ch.personality || ch.first_mes, ch.name) || '', 80))}</p>
                             </div>
                         </article>`).join('')}
                    </div>`
                 : '';
             hubsEl.innerHTML = `
                 <div class="ccm-empty-box" style="grid-column:1/-1">
-                    <p>${grouped.length ? 'No characters match your filter' : 'No recent chats yet — Pick a Character to Begin'}</p>
-                    <p class="ccm-muted" style="margin-bottom:12px">Click any character below to start, or open the Fullscreen Character Manager.</p>
+                    <p>${grouped.length ? 'No matches' : 'No recent chats'}</p>
                     <button type="button" id="ccm-mm-empty-chars" class="ccm-btn-primary">Open Character Manager</button>
                     ${quickCards}
                 </div>
@@ -393,12 +378,13 @@ export async function renderMainMenu() {
             return;
         }
 
-        hubsEl.innerHTML = '';
+        const hubsFrag = document.createDocumentFragment();
         for (const entry of filtered) {
             const isExpanded = expandedCharFile === entry.character_file;
             const chats = entry.chats;
             const latest = chats[0];
             const charObj = characters.find(c => c.file_name === entry.character_file);
+            const avatarSrc = charObj?.avatar_data_url || entry.avatar_data_url || '';
 
             const selectedInGroup = chats.filter(ch => selectedChats.has(keyFor(entry.character_file, ch.file_name))).length;
             const allGroupSelected = chats.length > 0 && selectedInGroup === chats.length;
@@ -414,7 +400,7 @@ export async function renderMainMenu() {
                         </span>
                     ` : ''}
                     <div class="ccm-mm-hub-portrait">
-                        <img class="ccm-mm-hub-avatar" src="${entry.avatar_data_url}" alt="${deps.esc(entry.character_name)}" loading="lazy" />
+                        <img class="ccm-mm-hub-avatar" src="${avatarSrc}" alt="${deps.esc(entry.character_name)}" loading="lazy" decoding="async" />
                     </div>
                     <div class="ccm-mm-hub-meta">
                         <div class="ccm-mm-hub-top">
@@ -424,7 +410,7 @@ export async function renderMainMenu() {
                             <span class="ccm-pill">${chats.length} chat${chats.length === 1 ? '' : 's'}</span>
                             <span class="ccm-mm-hub-date">${deps.formatDate(latest?.last_mes)}</span>
                         </div>
-                        <p class="ccm-mm-hub-preview">${deps.esc(deps.truncate(latest?.preview || 'Click to view chats', 105))}</p>
+                        <p class="ccm-mm-hub-preview">${deps.esc(deps.truncate(deps.substituteMacros?.(latest?.preview || 'Click to view chats', entry.character_name) || '', 105))}</p>
                         <div class="ccm-mm-hub-head-actions">
                             ${!selectMode ? `
                                 <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-newchat">+ New Chat</button>
@@ -454,7 +440,7 @@ export async function renderMainMenu() {
                                             <span class="ccm-muted" style="font-size:0.75rem">${deps.formatDate(ch.last_mes)}</span>
                                             <span class="ccm-muted" style="font-size:0.75rem">· ${ch.message_count} msgs</span>
                                         </div>
-                                        <p class="ccm-mm-chat-prev">${deps.esc(deps.truncate(ch.preview || 'No messages yet', 120))}</p>
+                                        <p class="ccm-mm-chat-prev">${deps.esc(deps.truncate(deps.substituteMacros?.(ch.preview || 'No messages yet', entry.character_name) || '', 120))}</p>
                                     </div>
                                     ${!selectMode ? `
                                         <div class="ccm-mm-chat-btns">
@@ -553,12 +539,17 @@ export async function renderMainMenu() {
                 }
             });
 
-            hubsEl.appendChild(card);
+            hubsFrag.appendChild(card);
         }
+        hubsEl.replaceChildren(hubsFrag);
     };
 
     const searchInp = document.getElementById('ccm-mm-search');
-    searchInp.addEventListener('input', () => renderHubs(searchInp.value));
+    let searchTimer = null;
+    searchInp.addEventListener('input', () => {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => renderHubs(searchInp.value), 80);
+    });
 
     document.getElementById('ccm-mm-select-toggle').addEventListener('click', () => {
         selectMode = !selectMode;

@@ -4,6 +4,9 @@
 //! Anthropic Claude (`/v1/messages`), and Google Gemini (`streamGenerateContent?alt=sse`)
 //! via `reqwest` SSE streams with local LLM sampler parameters and stop strings.
 
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -16,12 +19,24 @@ use tokio::sync::watch;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
+    /// Local / generic OpenAI-compatible servers (Ollama, llama.cpp, KoboldCpp, LM Studio, oobabooga, Tabby, vLLM, Aphrodite).
     OpenaiCompatible,
     Openai,
     #[serde(rename = "deepseek")]
     DeepSeek,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    #[serde(rename = "xai")]
+    Xai,
+    Groq,
+    #[serde(rename = "mistralai")]
+    MistralAi,
+    Cohere,
     Anthropic,
     Gemini,
+    AzureOpenAi,
+    /// Hosted OpenAI-compatible cloud providers (Fireworks, Together, Chutes, ElectronHub, SiliconFlow, Moonshot, MiniMax, Z.AI, AI21, AIMLAPI, NanoGPT, Perplexity, Pollinations, CometAPI, Workers AI, Featherless, InfermaticAI, Mancer, DreamGen, HuggingFace).
+    CloudOpenAi,
 }
 
 impl ProviderKind {
@@ -29,26 +44,548 @@ impl ProviderKind {
         match raw.trim().to_ascii_lowercase().as_str() {
             "openai" => Self::Openai,
             "deepseek" => Self::DeepSeek,
+            "openrouter" => Self::OpenRouter,
+            "xai" => Self::Xai,
+            "groq" => Self::Groq,
+            "mistralai" | "mistral" => Self::MistralAi,
+            "cohere" => Self::Cohere,
             "anthropic" | "claude" => Self::Anthropic,
-            "gemini" | "google" => Self::Gemini,
+            "gemini" | "google" | "makersuite" | "vertexai" => Self::Gemini,
+            "azure_openai" | "azure-openai" | "azure" => Self::AzureOpenAi,
+            "fireworks" | "togetherai" | "chutes" | "electronhub" | "siliconflow"
+            | "siliconflow_cn" | "moonshot" | "minimax" | "minimax_cn" | "zai"
+            | "zai_coding" | "ai21" | "aimlapi" | "nanogpt" | "perplexity"
+            | "pollinations" | "cometapi" | "workers_ai" | "featherless"
+            | "infermaticai" | "mancer" | "dreamgen" | "huggingface" => Self::CloudOpenAi,
             _ => Self::OpenaiCompatible,
         }
     }
+
+    pub fn supports_text_completion(self) -> bool {
+        matches!(self, Self::OpenaiCompatible | Self::OpenRouter | Self::CloudOpenAi)
+    }
+
+    fn is_openai_dialect(self) -> bool {
+        matches!(
+            self,
+            Self::OpenaiCompatible
+                | Self::Openai
+                | Self::DeepSeek
+                | Self::OpenRouter
+                | Self::Xai
+                | Self::Groq
+                | Self::MistralAi
+                | Self::AzureOpenAi
+                | Self::CloudOpenAi
+        )
+    }
+}
+
+/// Returns `true` if a raw SillyTavern/RustyTavern provider ID supports Text Completion (`/completions`).
+pub fn provider_supports_text_completion(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "openai-compatible"
+            | "custom"
+            | "ollama"
+            | "llamacpp"
+            | "lmstudio"
+            | "koboldcpp"
+            | "ooba"
+            | "vllm"
+            | "aphrodite"
+            | "tabby"
+            | "openrouter"
+            | "togetherai"
+            | "featherless"
+            | "infermaticai"
+            | "mancer"
+            | "dreamgen"
+            | "huggingface"
+    )
 }
 
 /// Request configuration for generating an assistant completion.
 #[derive(Debug, Clone)]
 pub struct GenerationRequest {
     pub provider: ProviderKind,
+    pub raw_provider_id: String,
     pub endpoint: String,
     pub api_key: String,
     pub model: String,
     pub temperature: f32,
     pub max_tokens: u32,
+    pub max_context_tokens: usize,
     pub messages: Vec<PromptMessage>,
     pub raw_prompt: Option<String>,
     pub sampler: Option<SamplerProfile>,
     pub stop_strings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextDialect {
+    OpenAiCompletions,
+    KoboldNative,
+    LlamaCppNative,
+}
+
+fn detect_text_dialect(raw_provider_id: &str, endpoint: &str) -> TextDialect {
+    let lower_prov = raw_provider_id.trim().to_ascii_lowercase();
+    let lower_ep = endpoint.trim().trim_end_matches('/').to_ascii_lowercase();
+    if lower_ep.contains("/api/extra/generate") || lower_ep.contains("/api/v1") {
+        return TextDialect::KoboldNative;
+    }
+    if lower_prov == "koboldcpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+        return TextDialect::KoboldNative;
+    }
+    if lower_ep.ends_with("/completion") && !lower_ep.ends_with("/chat/completions") {
+        return TextDialect::LlamaCppNative;
+    }
+    if lower_prov == "llamacpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+        return TextDialect::LlamaCppNative;
+    }
+    TextDialect::OpenAiCompletions
+}
+
+/// Diagnostic output returned by `test_connection`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConnectionTestResult {
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub latency_ms: u64,
+    pub endpoint_tested: String,
+    pub key_hint: String,
+    pub message: String,
+    pub models: Vec<String>,
+}
+
+/// Strips accidental whitespace, quotes, or `"Bearer "` prefix from an API key.
+pub fn clean_api_key(raw: &str) -> String {
+    let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if let Some(rest) = s
+        .strip_prefix("Bearer ")
+        .or_else(|| s.strip_prefix("bearer "))
+    {
+        s = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    }
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Formats a non-sensitive key hint (`****abcd (len N)`) for diagnostics.
+pub fn mask_key_hint(raw: &str) -> String {
+    let clean = clean_api_key(raw);
+    if clean.is_empty() {
+        return "none".to_string();
+    }
+    let len = clean.chars().count();
+    let tail: String = clean
+        .chars()
+        .rev()
+        .take(4)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if len <= 4 {
+        format!("**** (len {len})")
+    } else {
+        format!("****{tail} (len {len})")
+    }
+}
+
+fn apply_provider_auth_headers(
+    mut builder: reqwest::RequestBuilder,
+    provider: ProviderKind,
+    endpoint: &str,
+    clean_key: &str,
+) -> reqwest::RequestBuilder {
+    let lower_ep = endpoint.to_ascii_lowercase();
+    if provider == ProviderKind::OpenRouter
+        || lower_ep.contains("openrouter.ai")
+        || lower_ep.contains("aimlapi.com")
+        || lower_ep.contains("featherless.ai")
+    {
+        builder = builder
+            .header("HTTP-Referer", "https://sillytavern.app")
+            .header("X-Title", "RustyTavern");
+    }
+
+    match provider {
+        ProviderKind::Anthropic => {
+            if !clean_key.is_empty() {
+                builder = builder
+                    .header("x-api-key", clean_key)
+                    .header("anthropic-version", "2023-06-01");
+            }
+        }
+        ProviderKind::AzureOpenAi => {
+            if !clean_key.is_empty() {
+                builder = builder.header("api-key", clean_key);
+            }
+        }
+        ProviderKind::Gemini => {
+            if clean_key.starts_with("ya29.") {
+                builder = builder.bearer_auth(clean_key);
+            }
+        }
+        _ => {
+            if !clean_key.is_empty() {
+                builder = builder.bearer_auth(clean_key);
+            }
+        }
+    }
+    builder
+}
+
+fn append_azure_api_version(url: &str) -> String {
+    if url.contains("api-version=") {
+        url.to_string()
+    } else if url.contains('?') {
+        format!("{url}&api-version=2024-10-21")
+    } else {
+        format!("{url}?api-version=2024-10-21")
+    }
+}
+
+fn build_models_url(provider: ProviderKind, endpoint: &str, api_key: &str) -> String {
+    let base = endpoint.trim().trim_end_matches('/');
+    let lower = base.to_ascii_lowercase();
+    match provider {
+        ProviderKind::Gemini => {
+            if api_key.is_empty() || api_key.starts_with("ya29.") {
+                format!("{base}/models")
+            } else {
+                format!("{base}/models?key={api_key}")
+            }
+        }
+        ProviderKind::Anthropic => {
+            let root = base.trim_end_matches("/messages");
+            format!("{root}/models")
+        }
+        ProviderKind::Cohere => {
+            let root = base
+                .trim_end_matches("/chat")
+                .trim_end_matches("/v2");
+            if root == base && base.ends_with("/v1") {
+                format!("{base}/models")
+            } else if root.ends_with("/v1") {
+                format!("{root}/models")
+            } else {
+                format!("{root}/v1/models")
+            }
+        }
+        ProviderKind::AzureOpenAi => {
+            let url = if lower.contains("/openai/deployments/") {
+                let prefix = base
+                    .split("/openai/deployments/")
+                    .next()
+                    .unwrap_or(base)
+                    .trim_end_matches('/');
+                format!("{prefix}/openai/models")
+            } else {
+                format!("{base}/models")
+            };
+            append_azure_api_version(&url)
+        }
+        _ => {
+            if lower.contains("api.cloudflare.com/client/v4/accounts") && lower.ends_with("/ai/v1") {
+                let account_root = base.trim_end_matches("/ai/v1").trim_end_matches("/ai/V1");
+                return format!("{account_root}/ai/models/search?task=Text+Generation&per_page=1000");
+            }
+            if lower.contains("pollinations.ai") && lower.ends_with("/v1") {
+                return format!("{}/models", base.trim_end_matches("/v1"));
+            }
+            if lower.ends_with("/api/v1") || lower.contains("/api/extra/generate") {
+                let root = base
+                    .split("/api/")
+                    .next()
+                    .unwrap_or(base)
+                    .trim_end_matches('/');
+                return format!("{root}/api/v1/model");
+            }
+            let root = base
+                .trim_end_matches("/chat/completions")
+                .trim_end_matches("/completions")
+                .trim_end_matches("/completion");
+            format!("{root}/models")
+        }
+    }
+}
+
+/// Tests API connectivity, credentials, and available models for the selected provider.
+pub async fn test_connection(
+    client: &Client,
+    provider: ProviderKind,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+) -> ConnectionTestResult {
+    let base = endpoint.trim().trim_end_matches('/');
+    let clean_key = clean_api_key(api_key);
+    let key_hint = mask_key_hint(&clean_key);
+    let started = Instant::now();
+
+    if !base.starts_with("http://") && !base.starts_with("https://") {
+        return ConnectionTestResult {
+            ok: false,
+            status: None,
+            latency_ms: 0,
+            endpoint_tested: base.to_string(),
+            key_hint,
+            message: "Endpoint URL must start with http:// or https://".to_string(),
+            models: Vec::new(),
+        };
+    }
+
+    let is_pollinations = base.to_ascii_lowercase().contains("pollinations.ai");
+    let requires_key = matches!(
+        provider,
+        ProviderKind::DeepSeek
+            | ProviderKind::Openai
+            | ProviderKind::Anthropic
+            | ProviderKind::Gemini
+            | ProviderKind::OpenRouter
+            | ProviderKind::Xai
+            | ProviderKind::Groq
+            | ProviderKind::MistralAi
+            | ProviderKind::Cohere
+            | ProviderKind::AzureOpenAi
+    ) || (provider == ProviderKind::CloudOpenAi && !is_pollinations);
+
+    if requires_key && clean_key.is_empty() {
+        return ConnectionTestResult {
+            ok: false,
+            status: None,
+            latency_ms: 0,
+            endpoint_tested: base.to_string(),
+            key_hint,
+            message: "API key is empty.".to_string(),
+            models: Vec::new(),
+        };
+    }
+
+    let models_url = build_models_url(provider, base, &clean_key);
+    let req_builder = apply_provider_auth_headers(
+        client.get(&models_url).timeout(Duration::from_secs(12)),
+        provider,
+        base,
+        &clean_key,
+    );
+
+    match req_builder.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let body = resp.text().await.unwrap_or_default();
+
+            if (200..300).contains(&status) {
+                let models = extract_model_ids(provider, &body);
+                return ConnectionTestResult {
+                    ok: true,
+                    status: Some(status),
+                    latency_ms,
+                    endpoint_tested: redact_url_key(&models_url),
+                    key_hint,
+                    message: format!("Connected ({latency_ms} ms) — {} model(s).", models.len()),
+                    models,
+                };
+            }
+
+            // Endpoints that do not expose GET /models (e.g. Perplexity, KoboldCpp, TabbyAPI).
+            if matches!(status, 404 | 405 | 501)
+                && matches!(provider, ProviderKind::OpenaiCompatible | ProviderKind::CloudOpenAi)
+            {
+                return probe_minimal_completion(client, provider, base, &clean_key, model, started)
+                    .await;
+            }
+
+            let detail = extract_api_error(&body);
+            let key_note = if provider == ProviderKind::DeepSeek
+                && clean_key.len() == 32
+                && !clean_key.starts_with("sk-")
+            {
+                " (missing sk- prefix?)"
+            } else {
+                ""
+            };
+            let message = format!("HTTP {status} ({key_hint}): {detail}{key_note}");
+            ConnectionTestResult {
+                ok: false,
+                status: Some(status),
+                latency_ms,
+                endpoint_tested: redact_url_key(&models_url),
+                key_hint,
+                message,
+                models: Vec::new(),
+            }
+        }
+        Err(err) => ConnectionTestResult {
+            ok: false,
+            status: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+            endpoint_tested: redact_url_key(&models_url),
+            key_hint,
+            message: format!("Network error reaching endpoint: {err}"),
+            models: Vec::new(),
+        },
+    }
+}
+
+async fn probe_minimal_completion(
+    client: &Client,
+    provider: ProviderKind,
+    base: &str,
+    clean_key: &str,
+    model: &str,
+    started: Instant,
+) -> ConnectionTestResult {
+    let url = if base.ends_with("/chat/completions") {
+        base.to_string()
+    } else {
+        format!("{base}/chat/completions")
+    };
+    let probe_model = if model.trim().is_empty() {
+        "local-model"
+    } else {
+        model.trim()
+    };
+    let payload = json!({
+        "model": probe_model,
+        "messages": [{"role": "user", "content": "Hi"}],
+        "max_tokens": 1,
+        "stream": false,
+    });
+    let builder = apply_provider_auth_headers(
+        client.post(&url).timeout(Duration::from_secs(12)).json(&payload),
+        provider,
+        base,
+        clean_key,
+    );
+    let key_hint = mask_key_hint(clean_key);
+    match builder.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let latency_ms = started.elapsed().as_millis() as u64;
+            let body = resp.text().await.unwrap_or_default();
+            if (200..300).contains(&status) {
+                ConnectionTestResult {
+                    ok: true,
+                    status: Some(status),
+                    latency_ms,
+                    endpoint_tested: url,
+                    key_hint,
+                    message: format!("Connected via chat/completions probe in {latency_ms} ms ({provider:?})."),
+                    models: Vec::new(),
+                }
+            } else {
+                ConnectionTestResult {
+                    ok: false,
+                    status: Some(status),
+                    latency_ms,
+                    endpoint_tested: url,
+                    key_hint,
+                    message: format!("HTTP {status}: {}", extract_api_error(&body)),
+                    models: Vec::new(),
+                }
+            }
+        }
+        Err(err) => ConnectionTestResult {
+            ok: false,
+            status: None,
+            latency_ms: started.elapsed().as_millis() as u64,
+            endpoint_tested: url,
+            key_hint,
+            message: format!("Connection failed: {err}"),
+            models: Vec::new(),
+        },
+    }
+}
+
+fn redact_url_key(url: &str) -> String {
+    if let Some((left, _)) = url.split_once("key=") {
+        format!("{left}key=****")
+    } else {
+        url.to_string()
+    }
+}
+
+fn extract_api_error(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body)
+        && let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(|m| m.as_str())
+    {
+        return msg.to_string();
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        "Empty response body".to_string()
+    } else {
+        trimmed.chars().take(240).collect()
+    }
+}
+
+fn push_model_entries(ids: &mut Vec<String>, provider: ProviderKind, arr: &[Value]) {
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            ids.push(s.to_string());
+            continue;
+        }
+        if let Some(name) = item
+            .get("id")
+            .or_else(|| item.get("name"))
+            .or_else(|| item.get("model"))
+            .and_then(|n| n.as_str())
+        {
+            let cleaned = if provider == ProviderKind::Gemini {
+                name.strip_prefix("models/").unwrap_or(name)
+            } else {
+                name
+            };
+            if !cleaned.is_empty() {
+                ids.push(cleaned.to_string());
+            }
+        }
+    }
+}
+
+fn extract_model_ids(provider: ProviderKind, body: &str) -> Vec<String> {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    if let Some(arr) = v.as_array() {
+        push_model_entries(&mut ids, provider, arr);
+    }
+    for key in ["data", "models", "result"] {
+        if let Some(arr) = v.get(key).and_then(|m| m.as_array()) {
+            push_model_entries(&mut ids, provider, arr);
+        } else if key == "result"
+            && let Some(single) = v.get(key).and_then(|m| m.as_str())
+            && !single.is_empty()
+        {
+            ids.push(single.to_string());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Fetches the live model IDs exposed by the selected provider endpoint.
+pub async fn fetch_models(
+    client: &Client,
+    provider: ProviderKind,
+    endpoint: &str,
+    api_key: &str,
+) -> Result<Vec<String>, String> {
+    let res = test_connection(client, provider, endpoint, api_key, "").await;
+    if res.ok {
+        Ok(res.models)
+    } else {
+        Err(res.message)
+    }
 }
 
 /// Errors returned by LLM connectors.
@@ -64,31 +601,55 @@ pub enum LlmError {
     Aborted,
 }
 
+/// Token usage reported by an LLM provider during streaming.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TokenUsage {
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub total_tokens: Option<u32>,
+}
+
+/// Completed stream text plus optional API-reported token usage.
+#[derive(Debug, Clone, Default)]
+pub struct CompletionOutput {
+    pub text: String,
+    pub usage: TokenUsage,
+}
+
 /// Streams tokens for `req`, invoking `on_delta` for each incremental text chunk,
-/// and returns the complete assembled assistant response.
+/// and returns the complete assembled assistant response and token usage.
 pub async fn stream_completion<F>(
     client: &Client,
     req: &GenerationRequest,
     mut abort_rx: watch::Receiver<bool>,
     mut on_delta: F,
-) -> Result<String, LlmError>
+) -> Result<CompletionOutput, LlmError>
 where
     F: FnMut(&str) + Send,
 {
-    let is_text_completion =
-        req.provider == ProviderKind::OpenaiCompatible && req.raw_prompt.is_some();
+    let is_text_completion = req.provider.supports_text_completion() && req.raw_prompt.is_some();
 
-    let response = match req.provider {
-        ProviderKind::OpenaiCompatible | ProviderKind::Openai | ProviderKind::DeepSeek => {
-            send_openai_request(client, req, is_text_completion).await?
+    let response = if is_text_completion {
+        match detect_text_dialect(&req.raw_provider_id, &req.endpoint) {
+            TextDialect::KoboldNative => send_kobold_request(client, req).await?,
+            TextDialect::LlamaCppNative => send_llamacpp_request(client, req).await?,
+            TextDialect::OpenAiCompletions => send_openai_request(client, req, true).await?,
         }
-        ProviderKind::Anthropic => send_anthropic_request(client, req).await?,
-        ProviderKind::Gemini => send_gemini_request(client, req).await?,
+    } else if req.provider.is_openai_dialect() {
+        send_openai_request(client, req, false).await?
+    } else {
+        match req.provider {
+            ProviderKind::Anthropic => send_anthropic_request(client, req).await?,
+            ProviderKind::Gemini => send_gemini_request(client, req).await?,
+            ProviderKind::Cohere => send_cohere_request(client, req).await?,
+            _ => send_openai_request(client, req, false).await?,
+        }
     };
 
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
+        eprintln!("[LLM ERROR] status={} body={}", status.as_u16(), body.chars().take(300).collect::<String>());
         return Err(LlmError::ApiStatus {
             status: status.as_u16(),
             body,
@@ -99,6 +660,7 @@ where
     let mut buffer = String::new();
     let mut full_text = String::new();
     let mut in_thinking = false;
+    let mut usage = TokenUsage::default();
 
     let mut emit_chunk = |chunk: &str| {
         if !chunk.is_empty() {
@@ -126,6 +688,15 @@ where
                     buffer.drain(..=newline_pos);
 
                     let delta = parse_sse_delta(req.provider, &line);
+                    if delta.usage.prompt_tokens.is_some() {
+                        usage.prompt_tokens = delta.usage.prompt_tokens;
+                    }
+                    if delta.usage.completion_tokens.is_some() {
+                        usage.completion_tokens = delta.usage.completion_tokens;
+                    }
+                    if delta.usage.total_tokens.is_some() {
+                        usage.total_tokens = delta.usage.total_tokens;
+                    }
                     if let Some(reason) = delta.reasoning
                         && !reason.is_empty()
                     {
@@ -153,7 +724,16 @@ where
         emit_chunk("\n</think>\n");
     }
 
-    Ok(full_text)
+    if usage.total_tokens.is_none()
+        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
+    {
+        usage.total_tokens = Some(p + c);
+    }
+
+    Ok(CompletionOutput {
+        text: full_text,
+        usage,
+    })
 }
 
 async fn send_openai_request(
@@ -161,8 +741,8 @@ async fn send_openai_request(
     req: &GenerationRequest,
     text_completion: bool,
 ) -> Result<reqwest::Response, LlmError> {
-    let base = req.endpoint.trim_end_matches('/');
-    let url = if text_completion {
+    let base = req.endpoint.trim().trim_end_matches('/');
+    let mut url = if text_completion && req.provider != ProviderKind::OpenRouter {
         if base.ends_with("/completions") && !base.ends_with("/chat/completions") {
             base.to_string()
         } else if base.ends_with("/chat/completions") {
@@ -175,17 +755,29 @@ async fn send_openai_request(
     } else {
         format!("{base}/chat/completions")
     };
+    if req.provider == ProviderKind::AzureOpenAi {
+        url = append_azure_api_version(&url);
+    }
 
     let is_deepseek_reasoner = req.provider == ProviderKind::DeepSeek
         && req.model.trim().to_ascii_lowercase().contains("reasoner");
 
+    let max_tokens = if req.provider == ProviderKind::DeepSeek && !is_deepseek_reasoner {
+        req.max_tokens.clamp(1, 8192)
+    } else {
+        req.max_tokens
+    };
+
     let mut body = Map::new();
-    body.insert("model".to_string(), json!(req.model));
+    body.insert("model".to_string(), json!(req.model.trim()));
     if !is_deepseek_reasoner {
         body.insert("temperature".to_string(), json!(req.temperature));
     }
-    body.insert("max_tokens".to_string(), json!(req.max_tokens));
+    body.insert("max_tokens".to_string(), json!(max_tokens));
     body.insert("stream".to_string(), json!(true));
+    if !text_completion && req.provider != ProviderKind::OpenaiCompatible {
+        body.insert("stream_options".to_string(), json!({ "include_usage": true }));
+    }
 
     if text_completion {
         body.insert(
@@ -197,14 +789,31 @@ async fn send_openai_request(
             .messages
             .iter()
             .map(|m| {
-                json!({
-                    "role": match m.role {
-                        MessageRole::System => "system",
-                        MessageRole::User => "user",
-                        MessageRole::Assistant => "assistant",
-                    },
-                    "content": m.content,
-                })
+                let role_str = match m.role {
+                    MessageRole::System => "system",
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                };
+                if m.images.is_empty() {
+                    json!({
+                        "role": role_str,
+                        "content": m.content,
+                    })
+                } else {
+                    let mut parts = vec![json!({ "type": "text", "text": m.content })];
+                    for img in &m.images {
+                        parts.push(json!({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": format!("data:{};base64,{}", img.mime_type, img.base64_data)
+                            }
+                        }));
+                    }
+                    json!({
+                        "role": role_str,
+                        "content": parts,
+                    })
+                }
             })
             .collect();
         body.insert("messages".to_string(), Value::Array(messages));
@@ -214,7 +823,10 @@ async fn send_openai_request(
         body.insert("top_p".to_string(), json!(sampler.top_p));
         body.insert("frequency_penalty".to_string(), json!(sampler.freq_pen));
         body.insert("presence_penalty".to_string(), json!(sampler.presence_pen));
-        if req.provider == ProviderKind::OpenaiCompatible {
+        if matches!(
+            req.provider,
+            ProviderKind::OpenaiCompatible | ProviderKind::OpenRouter | ProviderKind::CloudOpenAi
+        ) {
             if sampler.top_k > 0 {
                 body.insert("top_k".to_string(), json!(sampler.top_k));
             }
@@ -224,18 +836,185 @@ async fn send_openai_request(
             if (sampler.rep_pen - 1.0).abs() > 0.001 {
                 body.insert("repetition_penalty".to_string(), json!(sampler.rep_pen));
             }
+            if text_completion && req.provider == ProviderKind::OpenaiCompatible {
+                if (sampler.typical_p - 1.0).abs() > 0.001 {
+                    body.insert("typical_p".to_string(), json!(sampler.typical_p));
+                }
+                if sampler.rep_pen_range > 0 {
+                    body.insert("repeat_last_n".to_string(), json!(sampler.rep_pen_range));
+                }
+                if sampler.mirostat_mode > 0 {
+                    body.insert("mirostat".to_string(), json!(sampler.mirostat_mode));
+                    body.insert("mirostat_tau".to_string(), json!(sampler.mirostat_tau));
+                    body.insert("mirostat_eta".to_string(), json!(sampler.mirostat_eta));
+                }
+            }
         }
     }
 
-    if !req.stop_strings.is_empty() {
-        body.insert("stop".to_string(), json!(req.stop_strings));
+    eprintln!(
+        "[LLM HTTP] POST {} model={} mode={} temp={} max_tokens={}",
+        url,
+        req.model.trim(),
+        if text_completion { "text/completions" } else { "chat/completions" },
+        req.temperature,
+        max_tokens
+    );
+
+    let mut stops: Vec<&str> = req
+        .stop_strings
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    match req.provider {
+        ProviderKind::Openai | ProviderKind::AzureOpenAi => stops.truncate(4),
+        ProviderKind::DeepSeek => stops.truncate(16),
+        _ => {}
+    }
+    if !stops.is_empty() {
+        body.insert("stop".to_string(), json!(stops));
     }
 
-    let mut builder = client.post(url).json(&Value::Object(body));
-    if !req.api_key.trim().is_empty() {
-        builder = builder.bearer_auth(req.api_key.trim());
-    }
+    let clean_key = clean_api_key(&req.api_key);
+    let builder = apply_provider_auth_headers(
+        client.post(url).json(&Value::Object(body)),
+        req.provider,
+        base,
+        &clean_key,
+    );
     Ok(builder.send().await?)
+}
+
+async fn send_kobold_request(
+    client: &Client,
+    req: &GenerationRequest,
+) -> Result<reqwest::Response, LlmError> {
+    let base = req.endpoint.trim().trim_end_matches('/');
+    let root = base.split("/api/").next().unwrap_or(base).trim_end_matches('/');
+    let url = format!("{root}/api/extra/generate/stream");
+    let samp = req.sampler.clone().unwrap_or_default();
+    let mut body = json!({
+        "prompt": req.raw_prompt.as_deref().unwrap_or(""),
+        "max_context_length": req.max_context_tokens.max(512),
+        "max_length": req.max_tokens,
+        "temperature": req.temperature,
+        "top_p": samp.top_p,
+        "top_k": samp.top_k,
+        "min_p": samp.min_p,
+        "typical": samp.typical_p,
+        "rep_pen": samp.rep_pen,
+        "rep_pen_range": samp.rep_pen_range,
+        "ban_eos_token": samp.ban_eos_token,
+        "stop_sequence": req.stop_strings,
+    });
+    if samp.mirostat_mode > 0 {
+        body["mirostat"] = json!(samp.mirostat_mode);
+        body["mirostat_tau"] = json!(samp.mirostat_tau);
+        body["mirostat_eta"] = json!(samp.mirostat_eta);
+    }
+    eprintln!("[LLM HTTP KoboldCpp] POST {} max_len={}", url, req.max_tokens);
+    Ok(client.post(url).json(&body).send().await?)
+}
+
+async fn send_llamacpp_request(
+    client: &Client,
+    req: &GenerationRequest,
+) -> Result<reqwest::Response, LlmError> {
+    let base = req.endpoint.trim().trim_end_matches('/');
+    let url = if base.ends_with("/completion") {
+        base.to_string()
+    } else {
+        format!("{base}/completion")
+    };
+    let samp = req.sampler.clone().unwrap_or_default();
+    let mut body = json!({
+        "prompt": req.raw_prompt.as_deref().unwrap_or(""),
+        "n_predict": req.max_tokens,
+        "temperature": req.temperature,
+        "top_p": samp.top_p,
+        "top_k": samp.top_k,
+        "min_p": samp.min_p,
+        "typical_p": samp.typical_p,
+        "repeat_penalty": samp.rep_pen,
+        "repeat_last_n": samp.rep_pen_range,
+        "stop": req.stop_strings,
+        "stream": true,
+    });
+    if samp.mirostat_mode > 0 {
+        body["mirostat"] = json!(samp.mirostat_mode);
+        body["mirostat_tau"] = json!(samp.mirostat_tau);
+        body["mirostat_eta"] = json!(samp.mirostat_eta);
+    }
+    eprintln!("[LLM HTTP llama.cpp] POST {} n_predict={}", url, req.max_tokens);
+    Ok(client.post(url).json(&body).send().await?)
+}
+
+async fn send_cohere_request(
+    client: &Client,
+    req: &GenerationRequest,
+) -> Result<reqwest::Response, LlmError> {
+    let base = req.endpoint.trim().trim_end_matches('/');
+    let url = if base.ends_with("/chat") {
+        base.to_string()
+    } else if base.ends_with("/v1") {
+        format!("{}/v2/chat", base.trim_end_matches("/v1"))
+    } else {
+        format!("{base}/chat")
+    };
+
+    let messages: Vec<Value> = req
+        .messages
+        .iter()
+        .map(|m| {
+            json!({
+                "role": match m.role {
+                    MessageRole::System => "system",
+                    MessageRole::User => "user",
+                    MessageRole::Assistant => "assistant",
+                },
+                "content": m.content,
+            })
+        })
+        .collect();
+
+    let mut body = Map::new();
+    body.insert("model".to_string(), json!(req.model.trim()));
+    body.insert("messages".to_string(), Value::Array(messages));
+    body.insert("temperature".to_string(), json!(req.temperature));
+    body.insert("max_tokens".to_string(), json!(req.max_tokens));
+    body.insert("stream".to_string(), json!(true));
+    if let Some(sampler) = &req.sampler {
+        body.insert("p".to_string(), json!(sampler.top_p.clamp(0.01, 0.99)));
+        if sampler.top_k > 0 {
+            body.insert("k".to_string(), json!(sampler.top_k));
+        }
+        body.insert(
+            "frequency_penalty".to_string(),
+            json!(sampler.freq_pen.clamp(0.0, 1.0)),
+        );
+        body.insert(
+            "presence_penalty".to_string(),
+            json!(sampler.presence_pen.clamp(0.0, 1.0)),
+        );
+    }
+    let stops: Vec<&str> = req
+        .stop_strings
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !stops.is_empty() {
+        body.insert("stop_sequences".to_string(), json!(stops));
+    }
+
+    let clean_key = clean_api_key(&req.api_key);
+    Ok(client
+        .post(url)
+        .bearer_auth(clean_key)
+        .json(&Value::Object(body))
+        .send()
+        .await?)
 }
 
 async fn send_anthropic_request(
@@ -254,7 +1033,28 @@ async fn send_anthropic_request(
     for m in &req.messages {
         match m.role {
             MessageRole::System => system_parts.push(m.content.clone()),
-            MessageRole::User => messages.push(json!({ "role": "user", "content": m.content })),
+            MessageRole::User => {
+                if m.images.is_empty() {
+                    messages.push(json!({ "role": "user", "content": m.content }));
+                } else {
+                    let mut parts: Vec<Value> = m
+                        .images
+                        .iter()
+                        .map(|img| {
+                            json!({
+                                "type": "image",
+                                "source": {
+                                    "type": "base64",
+                                    "media_type": img.mime_type,
+                                    "data": img.base64_data,
+                                }
+                            })
+                        })
+                        .collect();
+                    parts.push(json!({ "type": "text", "text": m.content }));
+                    messages.push(json!({ "role": "user", "content": parts }));
+                }
+            }
             MessageRole::Assistant => {
                 messages.push(json!({ "role": "assistant", "content": m.content }))
             }
@@ -273,9 +1073,10 @@ async fn send_anthropic_request(
         payload["stop_sequences"] = json!(req.stop_strings);
     }
 
+    let clean_key = clean_api_key(&req.api_key);
     Ok(client
         .post(url)
-        .header("x-api-key", req.api_key.trim())
+        .header("x-api-key", clean_key)
         .header("anthropic-version", "2023-06-01")
         .json(&payload)
         .send()
@@ -286,22 +1087,37 @@ async fn send_gemini_request(
     client: &Client,
     req: &GenerationRequest,
 ) -> Result<reqwest::Response, LlmError> {
-    let base = req.endpoint.trim_end_matches('/');
-    let url = format!(
-        "{base}/models/{}:streamGenerateContent?alt=sse&key={}",
-        req.model,
-        req.api_key.trim()
-    );
+    let base = req.endpoint.trim().trim_end_matches('/');
+    let clean_key = clean_api_key(&req.api_key);
+    let url = if clean_key.starts_with("ya29.") || clean_key.is_empty() {
+        format!("{base}/models/{}:streamGenerateContent?alt=sse", req.model.trim())
+    } else {
+        format!(
+            "{base}/models/{}:streamGenerateContent?alt=sse&key={clean_key}",
+            req.model.trim()
+        )
+    };
 
     let mut system_parts = Vec::new();
     let mut contents = Vec::new();
     for m in &req.messages {
         match m.role {
             MessageRole::System => system_parts.push(m.content.clone()),
-            MessageRole::User => contents.push(json!({
-                "role": "user",
-                "parts": [{ "text": m.content }]
-            })),
+            MessageRole::User => {
+                let mut parts = vec![json!({ "text": m.content })];
+                for img in &m.images {
+                    parts.push(json!({
+                        "inlineData": {
+                            "mimeType": img.mime_type,
+                            "data": img.base64_data,
+                        }
+                    }));
+                }
+                contents.push(json!({
+                    "role": "user",
+                    "parts": parts,
+                }));
+            }
             MessageRole::Assistant => contents.push(json!({
                 "role": "model",
                 "parts": [{ "text": m.content }]
@@ -334,13 +1150,62 @@ async fn send_gemini_request(
         });
     }
 
-    Ok(client.post(url).json(&payload).send().await?)
+    let builder = apply_provider_auth_headers(
+        client.post(url).json(&payload),
+        req.provider,
+        base,
+        &clean_key,
+    );
+    Ok(builder.send().await?)
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct SseDelta {
     reasoning: Option<String>,
     content: Option<String>,
+    usage: TokenUsage,
+}
+
+fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
+    match provider {
+        ProviderKind::Anthropic => {
+            let u = json
+                .get("usage")
+                .or_else(|| json.get("message").and_then(|m| m.get("usage")));
+            TokenUsage {
+                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                total_tokens: None,
+            }
+        }
+        ProviderKind::Gemini => {
+            let u = json.get("usageMetadata");
+            TokenUsage {
+                prompt_tokens: u.and_then(|x| x.get("promptTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                completion_tokens: u.and_then(|x| x.get("candidatesTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                total_tokens: u.and_then(|x| x.get("totalTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
+            }
+        }
+        ProviderKind::Cohere => {
+            let u = json
+                .get("delta")
+                .and_then(|d| d.get("usage"))
+                .and_then(|u| u.get("tokens").or_else(|| u.get("billed_units")));
+            TokenUsage {
+                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                total_tokens: None,
+            }
+        }
+        _ => {
+            let u = json.get("usage");
+            TokenUsage {
+                prompt_tokens: u.and_then(|x| x.get("prompt_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                completion_tokens: u.and_then(|x| x.get("completion_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                total_tokens: u.and_then(|x| x.get("total_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+            }
+        }
+    }
 }
 
 fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
@@ -355,18 +1220,113 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
         return SseDelta::default();
     };
 
+    let usage = extract_sse_usage(provider, &json);
+
     match provider {
-        ProviderKind::OpenaiCompatible | ProviderKind::Openai | ProviderKind::DeepSeek => {
-            let Some(choice) = json.get("choices").and_then(|c| c.get(0)) else {
-                return SseDelta::default();
-            };
-            let delta = choice.get("delta");
+        ProviderKind::Anthropic => {
+            if json.get("type").and_then(|t| t.as_str()) != Some("content_block_delta") {
+                return SseDelta {
+                    usage,
+                    ..Default::default()
+                };
+            }
+            let delta = json.get("delta");
             let reasoning = delta
-                .and_then(|d| d.get("reasoning_content"))
-                .and_then(|r| r.as_str())
+                .and_then(|d| d.get("thinking"))
+                .and_then(|t| t.as_str())
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned);
             let content = delta
+                .and_then(|d| d.get("text"))
+                .and_then(|t| t.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            SseDelta {
+                reasoning,
+                content,
+                usage,
+            }
+        }
+        ProviderKind::Gemini => {
+            let Some(parts) = json
+                .get("candidates")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("content"))
+                .and_then(|c| c.get("parts"))
+                .and_then(|p| p.as_array())
+            else {
+                return SseDelta {
+                    usage,
+                    ..Default::default()
+                };
+            };
+            let mut reasoning = String::new();
+            let mut content = String::new();
+            for part in parts {
+                let Some(text) = part.get("text").and_then(|t| t.as_str()) else {
+                    continue;
+                };
+                if text.is_empty() {
+                    continue;
+                }
+                if part.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+                    reasoning.push_str(text);
+                } else {
+                    content.push_str(text);
+                }
+            }
+            SseDelta {
+                reasoning: (!reasoning.is_empty()).then_some(reasoning),
+                content: (!content.is_empty()).then_some(content),
+                usage,
+            }
+        }
+        ProviderKind::Cohere => {
+            let msg = json.get("delta").and_then(|d| d.get("message"));
+            let content = msg
+                .and_then(|m| m.get("content").and_then(|c| c.get("text")))
+                .and_then(|t| t.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let reasoning = msg
+                .and_then(|m| m.get("tool_plan"))
+                .and_then(|t| t.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            SseDelta {
+                reasoning,
+                content,
+                usage,
+            }
+        }
+        _ => {
+            // Handle native KoboldCpp (`{"token": "..."}`) and native llama.cpp (`{"content": "..."}`) SSE frames
+            if json.get("choices").is_none() {
+                let native_txt = json
+                    .get("token")
+                    .or_else(|| json.get("content"))
+                    .and_then(|t| t.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned);
+                return SseDelta {
+                    content: native_txt,
+                    usage,
+                    ..Default::default()
+                };
+            }
+            let Some(choice) = json.get("choices").and_then(|c| c.get(0)) else {
+                return SseDelta {
+                    usage,
+                    ..Default::default()
+                };
+            };
+            let delta = choice.get("delta");
+            let mut reasoning = delta
+                .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
+                .and_then(|r| r.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let mut content = delta
                 .and_then(|d| d.get("content"))
                 .and_then(|c| c.as_str())
                 .filter(|s| !s.is_empty())
@@ -378,39 +1338,166 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
                         .filter(|s| !s.is_empty())
                         .map(ToOwned::to_owned)
                 });
-            SseDelta { reasoning, content }
-        }
-        ProviderKind::Anthropic => {
-            let content = if json.get("type").and_then(|t| t.as_str()) == Some("content_block_delta")
+            // Mistral interleaved content/thinking array support
+            if content.is_none()
+                && let Some(arr) = delta.and_then(|d| d.get("content")).and_then(|c| c.as_array())
             {
-                json.get("delta")
-                    .and_then(|d| d.get("text"))
-                    .and_then(|t| t.as_str())
-                    .map(ToOwned::to_owned)
-            } else {
-                None
-            };
-            SseDelta {
-                reasoning: None,
-                content,
+                let mut txt = String::new();
+                let mut rsn = String::new();
+                for block in arr {
+                    if let Some(t) = block.get("text").and_then(|x| x.as_str()) {
+                        txt.push_str(t);
+                    }
+                    if let Some(th) = block.get("thinking").and_then(|x| x.as_array()) {
+                        for item in th {
+                            if let Some(t) = item.get("text").and_then(|x| x.as_str()) {
+                                rsn.push_str(t);
+                            }
+                        }
+                    }
+                }
+                if !txt.is_empty() {
+                    content = Some(txt);
+                }
+                if reasoning.is_none() && !rsn.is_empty() {
+                    reasoning = Some(rsn);
+                }
             }
-        }
-        ProviderKind::Gemini => {
-            let content = json
-                .get("candidates")
-                .and_then(|c| c.get(0))
-                .and_then(|c| c.get("content"))
-                .and_then(|c| c.get("parts"))
-                .and_then(|p| p.get(0))
-                .and_then(|p| p.get("text"))
-                .and_then(|t| t.as_str())
-                .map(ToOwned::to_owned);
             SseDelta {
-                reasoning: None,
+                reasoning,
                 content,
+                usage,
             }
         }
     }
+}
+
+/// Generates an image via OpenAI `/v1/images/generations`, Automatic1111/Forge `/sdapi/v1/txt2img`,
+/// or Pollinations fallback, returning raw PNG/JPEG bytes and extension.
+pub async fn generate_image(
+    client: &Client,
+    endpoint: &str,
+    api_key: &str,
+    model: &str,
+    prompt: &str,
+) -> Result<(Vec<u8>, String), String> {
+    let base = endpoint.trim().trim_end_matches('/');
+    let lower = base.to_ascii_lowercase();
+    let clean_key = clean_api_key(api_key);
+
+    if lower.contains("7860") || lower.contains("/sdapi/") {
+        let url = if lower.ends_with("/txt2img") {
+            base.to_string()
+        } else {
+            format!("{base}/sdapi/v1/txt2img")
+        };
+        let resp = client
+            .post(&url)
+            .json(&json!({ "prompt": prompt, "steps": 24, "width": 768, "height": 768 }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let b64 = val
+            .get("images")
+            .and_then(|a| a.get(0))
+            .and_then(|s| s.as_str())
+            .ok_or_else(|| "No image returned from SD WebUI".to_string())?;
+        let bytes = BASE64.decode(b64).map_err(|e| e.to_string())?;
+        return Ok((bytes, "png".to_string()));
+    }
+
+    if base.is_empty() || lower.contains("pollinations") {
+        let encoded: String = prompt
+            .bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                b' ' => "%20".to_string(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect();
+        let url = format!("https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true");
+        let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Image HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+        return Ok((bytes, "jpg".to_string()));
+    }
+
+    let url = if lower.ends_with("/images/generations") {
+        base.to_string()
+    } else {
+        format!("{base}/images/generations")
+    };
+    let mut builder = client.post(&url).json(&json!({
+        "model": if model.trim().is_empty() { "dall-e-3" } else { model.trim() },
+        "prompt": prompt,
+        "n": 1,
+        "size": "1024x1024",
+        "response_format": "b64_json",
+    }));
+    if !clean_key.is_empty() {
+        builder = builder.bearer_auth(&clean_key);
+    }
+    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let val: Value = resp.json().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Image API {}: {}", status.as_u16(), extract_api_error(&val.to_string())));
+    }
+    let item = val
+        .get("data")
+        .and_then(|d| d.get(0))
+        .ok_or_else(|| "Image API returned empty data".to_string())?;
+    if let Some(b64) = item.get("b64_json").and_then(|v| v.as_str()) {
+        let bytes = BASE64.decode(b64).map_err(|e| e.to_string())?;
+        return Ok((bytes, "png".to_string()));
+    }
+    if let Some(img_url) = item.get("url").and_then(|v| v.as_str()) {
+        let bytes = client
+            .get(img_url)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .bytes()
+            .await
+            .map_err(|e| e.to_string())?
+            .to_vec();
+        return Ok((bytes, "png".to_string()));
+    }
+    Err("Image response contained neither b64_json nor url".to_string())
+}
+
+/// Synthesizes speech via an OpenAI-compatible `/v1/audio/speech` endpoint.
+pub async fn synthesize_speech(
+    client: &Client,
+    endpoint: &str,
+    api_key: &str,
+    voice: &str,
+    text: &str,
+) -> Result<Vec<u8>, String> {
+    let base = endpoint.trim().trim_end_matches('/');
+    let url = if base.ends_with("/audio/speech") {
+        base.to_string()
+    } else {
+        format!("{base}/audio/speech")
+    };
+    let clean_key = clean_api_key(api_key);
+    let mut builder = client.post(&url).json(&json!({
+        "model": "tts-1",
+        "voice": if voice.trim().is_empty() { "alloy" } else { voice.trim() },
+        "input": text,
+        "response_format": "mp3",
+    }));
+    if !clean_key.is_empty() {
+        builder = builder.bearer_auth(&clean_key);
+    }
+    let resp = builder.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("TTS HTTP {}", resp.status()));
+    }
+    Ok(resp.bytes().await.map_err(|e| e.to_string())?.to_vec())
 }
 
 /// Parses a single `data: ...` SSE line into an incremental text delta.
@@ -424,16 +1511,46 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_openai_deepseek_anthropic_and_gemini_sse_deltas() {
+    fn parses_openai_deepseek_cohere_anthropic_and_gemini_sse_deltas() {
         let openai_line = r#"data: {"choices":[{"delta":{"content":"Hello"}}]}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::OpenaiCompatible, openai_line).as_deref(),
             Some("Hello")
         );
+        let openrouter_reason = r#"data: {"choices":[{"delta":{"reasoning":"Step 1"}}]}"#;
+        assert_eq!(
+            parse_sse_delta(ProviderKind::OpenRouter, openrouter_reason).reasoning.as_deref(),
+            Some("Step 1")
+        );
+        let cohere_line = r#"data: {"type":"content-delta","delta":{"message":{"content":{"text":"Cohere!"}}}}"#;
+        assert_eq!(
+            parse_sse_line(ProviderKind::Cohere, cohere_line).as_deref(),
+            Some("Cohere!")
+        );
         let text_comp_line = r#"data: {"choices":[{"text":" raw"}]}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::OpenaiCompatible, text_comp_line).as_deref(),
             Some(" raw")
+        );
+        assert_eq!(
+            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"token":" kobold"}"#).as_deref(),
+            Some(" kobold")
+        );
+        assert_eq!(
+            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"content":" llamacpp"}"#).as_deref(),
+            Some(" llamacpp")
+        );
+        assert_eq!(
+            detect_text_dialect("koboldcpp", "http://127.0.0.1:5001"),
+            TextDialect::KoboldNative
+        );
+        assert_eq!(
+            detect_text_dialect("llamacpp", "http://127.0.0.1:8080"),
+            TextDialect::LlamaCppNative
+        );
+        assert_eq!(
+            detect_text_dialect("koboldcpp", "http://127.0.0.1:5001/v1"),
+            TextDialect::OpenAiCompletions
         );
         assert_eq!(
             parse_sse_line(ProviderKind::Openai, "data: [DONE]"),
@@ -459,6 +1576,29 @@ mod tests {
         assert_eq!(
             parse_sse_line(ProviderKind::Gemini, gemini_line).as_deref(),
             Some("!")
+        );
+    }
+
+    #[test]
+    fn cleans_keys_masks_hints_and_builds_models_urls() {
+        assert_eq!(clean_api_key("  Bearer \"sk-ds-123456\"\n"), "sk-ds-123456");
+        assert_eq!(mask_key_hint("sk-ds-abcd"), "****abcd (len 10)");
+        assert_eq!(mask_key_hint(""), "none");
+        assert_eq!(
+            build_models_url(ProviderKind::DeepSeek, "https://api.deepseek.com/v1/", "sk-1"),
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            build_models_url(ProviderKind::Cohere, "https://api.cohere.ai/v2", "ck-1"),
+            "https://api.cohere.ai/v1/models"
+        );
+        assert_eq!(
+            build_models_url(
+                ProviderKind::OpenaiCompatible,
+                "http://127.0.0.1:11434/v1/chat/completions",
+                ""
+            ),
+            "http://127.0.0.1:11434/v1/models"
         );
     }
 }

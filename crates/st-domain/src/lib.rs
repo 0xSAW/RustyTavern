@@ -11,6 +11,8 @@ pub mod lorebook;
 pub mod macros;
 pub mod png;
 pub mod prompt;
+pub mod rag;
+pub mod tokenizer;
 
 pub use card::{
     CardSpec, CharacterBook, CharacterBookEntry, CharacterCard, CharacterCardData,
@@ -20,11 +22,16 @@ pub use chat::{ChatHeader, ChatMessage, ChatTranscript, MessageRole};
 pub use formatting::{
     AdvancedFormattingConfig, ContextTemplate, InstructTemplate, ReasoningPreset, SamplerProfile,
     StoryStringParts, SysPromptPreset, collect_stop_strings, format_completion_prompt,
-    post_process_reply, render_story_string,
+    post_process_reply, render_story_string, strip_reasoning_blocks,
 };
 pub use lorebook::{LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks};
 pub use macros::{MacroContext, substitute_macros};
-pub use prompt::{PromptAssemblyConfig, PromptMessage, assemble_prompt, estimate_tokens};
+pub use prompt::{
+    PromptAssemblyConfig, PromptImage, PromptMessage, assemble_prompt, assemble_prompt_with_stats,
+    estimate_tokens,
+};
+pub use rag::{MemoryDocument, MemoryMatch, retrieve_relevant_memories};
+pub use tokenizer::{TokenizerKind, count_tokens_for};
 
 use thiserror::Error;
 

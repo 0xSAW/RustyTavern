@@ -1,29 +1,52 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use base64::Engine;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use st_domain::{
     AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterBookEntry, CharacterCard,
-    ChatMessage, ChatTranscript, MacroContext, MessageRole, PromptAssemblyConfig, assemble_prompt,
-    collect_stop_strings, format_completion_prompt, post_process_reply,
+    ChatMessage, ChatTranscript, MacroContext, MessageRole, PromptAssemblyConfig, WorldInfoBook,
+    assemble_prompt, assemble_prompt_with_stats, collect_stop_strings, count_tokens_for,
+    format_completion_prompt, post_process_reply,
 };
-use st_llm::{GenerationRequest, LlmError, ProviderKind, stream_completion};
+use st_llm::{
+    ConnectionTestResult, GenerationRequest, LlmError, ProviderKind, fetch_models,
+    generate_image, stream_completion, synthesize_speech, test_connection,
+};
 use st_storage::{
     AppSettings, BackgroundSummary, CharacterSummary, ChatSummary, GalleryItem, MachineSecretsInfo,
-    PersonaProfile, PersonaSummary, PurgeReport, RecentChatEntry, SillyTavernImportOptions,
-    SillyTavernImportReport, SillyTavernScan, UiState, UserStore, WorldSummary,
+    PersonaProfile, PersonaSummary, PurgeReport, RecentChatEntry, ServerConfig,
+    SillyTavernImportOptions, SillyTavernImportReport, SillyTavernScan, UiState, UserStore,
+    WorldSummary, list_user_handles, sanitize_user_handle,
 };
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
 use tokio::sync::watch;
 
 struct AppState {
-    store: Mutex<UserStore>,
+    store: Arc<Mutex<UserStore>>,
+    data_root: PathBuf,
+    config_path: PathBuf,
     http: Client,
     abort_tx: Mutex<Option<watch::Sender<bool>>>,
+}
+
+async fn run_store<T, F>(store_arc: &Arc<Mutex<UserStore>>, op: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce(&UserStore) -> Result<T, String> + Send + 'static,
+{
+    let arc = Arc::clone(store_arc);
+    tokio::task::spawn_blocking(move || {
+        let guard = arc.lock().map_err(map_err)?;
+        op(&guard)
+    })
+    .await
+    .map_err(map_err)?
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,42 +120,103 @@ fn get_machine_info(state: State<AppState>) -> Result<MachineSecretsInfo, String
 }
 
 #[tauri::command]
-fn list_characters(state: State<AppState>) -> Result<Vec<CharacterSummary>, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut chars = store.list_characters().map_err(map_err)?;
+async fn test_api_connection(
+    state: State<'_, AppState>,
+    provider: String,
+    endpoint: String,
+    api_key: String,
+    model: String,
+) -> Result<ConnectionTestResult, String> {
+    let resolved_key = if api_key.trim().is_empty() {
+        let store = state.store.lock().map_err(map_err)?;
+        store.get_api_key(&provider).unwrap_or_default()
+    } else {
+        api_key
+    };
+    let kind = ProviderKind::from_setting(&provider);
+    let res = test_connection(&state.http, kind, &endpoint, &resolved_key, &model).await;
+    eprintln!(
+        "[API TEST] provider={} endpoint={} ok={} status={:?} models={} latency={}ms msg={}",
+        provider,
+        res.endpoint_tested,
+        res.ok,
+        res.status,
+        res.models.len(),
+        res.latency_ms,
+        res.message
+    );
+    Ok(res)
+}
 
-    if chars.is_empty() {
-        let mut starter = CharacterCard::new(
-            "Seraphina",
-            "An archivist of lost libraries who speaks with dry wit and precision.",
-            "Welcome to **RustyTavern**. Pick a character card or import any SillyTavern `.png` card to begin.",
-            CardSpec::V3,
-        )
-        .map_err(map_err)?;
-        starter.data.personality = "Observant, eloquent, quietly amused.".to_string();
-        starter.data.scenario = "A candlelit archive lined with brass astrolabes.".to_string();
-        starter.data.creator = "RustyTavern".to_string();
-        starter.data.character_version = "1.0".to_string();
-        starter.data.character_book = Some(CharacterBook {
-            name: Some("Archive Lore".to_string()),
-            entries: vec![CharacterBookEntry {
-                keys: vec!["astrolabe".to_string(), "archive".to_string()],
-                content: "The Grand Archive holds star-charts older than the coastal kingdoms."
-                    .to_string(),
-                enabled: true,
-                insertion_order: 10,
-                ..Default::default()
-            }],
-            ..Default::default()
-        });
-
-        let summary = store
-            .create_character_png(DEFAULT_AVATAR_PNG, &starter)
-            .map_err(map_err)?;
-        chars.push(summary);
+#[tauri::command]
+async fn fetch_api_models(
+    state: State<'_, AppState>,
+    provider: String,
+    endpoint: String,
+    api_key: String,
+) -> Result<Vec<String>, String> {
+    let resolved_key = if api_key.trim().is_empty() {
+        let store = state.store.lock().map_err(map_err)?;
+        store.get_api_key(&provider).unwrap_or_default()
+    } else {
+        api_key
+    };
+    let kind = ProviderKind::from_setting(&provider);
+    let res = fetch_models(&state.http, kind, &endpoint, &resolved_key).await;
+    match &res {
+        Ok(models) => eprintln!(
+            "[API MODELS] provider={} endpoint={} -> {} model(s)",
+            provider,
+            endpoint,
+            models.len()
+        ),
+        Err(err) => eprintln!(
+            "[API MODELS ERROR] provider={} endpoint={} err={}",
+            provider, endpoint, err
+        ),
     }
+    res
+}
 
-    Ok(chars)
+#[tauri::command]
+async fn list_characters(state: State<'_, AppState>) -> Result<Vec<CharacterSummary>, String> {
+    run_store(&state.store, |store| {
+        let mut chars = store.list_characters().map_err(map_err)?;
+
+        if chars.is_empty() {
+            let mut starter = CharacterCard::new(
+                "Seraphina",
+                "An archivist of lost libraries who speaks with dry wit and precision.",
+                "Welcome to **RustyTavern**. Pick a character card or import any SillyTavern `.png` card to begin.",
+                CardSpec::V3,
+            )
+            .map_err(map_err)?;
+            starter.data.personality = "Observant, eloquent, quietly amused.".to_string();
+            starter.data.scenario = "A candlelit archive lined with brass astrolabes.".to_string();
+            starter.data.creator = "RustyTavern".to_string();
+            starter.data.character_version = "1.0".to_string();
+            starter.data.character_book = Some(CharacterBook {
+                name: Some("Archive Lore".to_string()),
+                entries: vec![CharacterBookEntry {
+                    keys: vec!["astrolabe".to_string(), "archive".to_string()],
+                    content: "The Grand Archive holds star-charts older than the coastal kingdoms."
+                        .to_string(),
+                    enabled: true,
+                    insertion_order: 10,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+
+            let summary = store
+                .create_character_png(DEFAULT_AVATAR_PNG, &starter)
+                .map_err(map_err)?;
+            chars.push(summary);
+        }
+
+        Ok(chars)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -250,12 +334,14 @@ fn export_character(
 }
 
 #[tauri::command]
-fn get_character_gallery(
-    state: State<AppState>,
+async fn get_character_gallery(
+    state: State<'_, AppState>,
     file_name: String,
 ) -> Result<Vec<GalleryItem>, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    store.list_character_gallery(&file_name).map_err(map_err)
+    run_store(&state.store, move |store| {
+        store.list_character_gallery(&file_name).map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -277,18 +363,76 @@ fn list_worlds(state: State<AppState>) -> Result<Vec<WorldSummary>, String> {
 }
 
 #[tauri::command]
-fn list_chats(
-    state: State<AppState>,
-    character_file: String,
-) -> Result<Vec<ChatSummary>, String> {
+fn get_world(state: State<AppState>, file_name: String) -> Result<WorldInfoBook, String> {
     let store = state.store.lock().map_err(map_err)?;
-    store.list_chats(&character_file).map_err(map_err)
+    store.get_world(&file_name).map_err(map_err)
 }
 
 #[tauri::command]
-fn list_all_recent_chats(state: State<AppState>) -> Result<Vec<RecentChatEntry>, String> {
+fn save_world(
+    state: State<AppState>,
+    file_name: String,
+    book: WorldInfoBook,
+) -> Result<WorldSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    store.list_all_recent_chats().map_err(map_err)
+    eprintln!(
+        "[Lore] save_world file={} entries={}",
+        file_name,
+        book.entries.len()
+    );
+    store.save_world(&file_name, &book).map_err(map_err)
+}
+
+#[tauri::command]
+fn import_world_json(
+    state: State<AppState>,
+    file_name: String,
+    json_str: String,
+) -> Result<WorldSummary, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let summary = store.import_world_json(&file_name, &json_str).map_err(map_err)?;
+    eprintln!(
+        "[Lore] imported global world={} entries={} active={}",
+        summary.file_name, summary.entry_count, summary.active_entry_count
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+fn delete_world(state: State<AppState>, file_name: String) -> Result<(), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    eprintln!("[Lore] delete_world file={}", file_name);
+    store.delete_world(&file_name).map_err(map_err)
+}
+
+#[tauri::command]
+fn toggle_world_global(
+    state: State<AppState>,
+    file_name: String,
+    enabled: bool,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    eprintln!("[Lore] global world={} enabled={}", file_name, enabled);
+    store.toggle_world_global(&file_name, enabled).map_err(map_err)
+}
+
+#[tauri::command]
+async fn list_chats(
+    state: State<'_, AppState>,
+    character_file: String,
+) -> Result<Vec<ChatSummary>, String> {
+    run_store(&state.store, move |store| {
+        store.list_chats(&character_file).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_all_recent_chats(state: State<'_, AppState>) -> Result<Vec<RecentChatEntry>, String> {
+    run_store(&state.store, |store| {
+        store.list_all_recent_chats().map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -347,13 +491,15 @@ fn delete_multiple_chats(
 }
 
 #[tauri::command]
-fn load_chat(
-    state: State<AppState>,
+async fn load_chat(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    store.load_chat(&character_file, &chat_file).map_err(map_err)
+    run_store(&state.store, move |store| {
+        store.load_chat(&character_file, &chat_file).map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -362,6 +508,7 @@ fn append_user_message(
     character_file: String,
     chat_file: String,
     content: String,
+    attachments: Option<Vec<Value>>,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
@@ -369,9 +516,14 @@ fn append_user_message(
         .load_chat(&character_file, &chat_file)
         .map_err(map_err)?;
 
-    transcript
-        .messages
-        .push(ChatMessage::new(MessageRole::User, &settings.user_name, content));
+    let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    if let Some(atts) = attachments
+        && !atts.is_empty()
+    {
+        msg.extra
+            .insert("attachments".to_string(), Value::Array(atts));
+    }
+    transcript.messages.push(msg);
 
     store
         .save_chat(&character_file, &chat_file, &transcript)
@@ -459,11 +611,76 @@ fn switch_swipe(
     let next = (cur + direction).clamp(0, len - 1) as usize;
     msg.swipe_id = Some(next);
     msg.mes = msg.swipes[next].clone();
+    sync_active_swipe_trace(msg, next);
 
     store
         .save_chat(&character_file, &chat_file, &transcript)
         .map_err(map_err)?;
     Ok(transcript)
+}
+
+fn build_trace_value(
+    model: &str,
+    provider: &str,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    total_tokens: u32,
+    max_context: usize,
+    estimated: bool,
+) -> Value {
+    json!({
+        "model": model,
+        "provider": provider,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "max_context": max_context,
+        "estimated": estimated,
+    })
+}
+
+fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
+    if let Some(obj) = trace.as_object() {
+        for key in [
+            "model",
+            "provider",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "max_context",
+            "estimated",
+        ] {
+            if let Some(val) = obj.get(key) {
+                extra.insert(key.to_string(), val.clone());
+            }
+        }
+    }
+}
+
+fn sync_active_swipe_trace(msg: &mut ChatMessage, swipe_idx: usize) {
+    let trace_opt = msg
+        .extra
+        .get("swipe_info")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(swipe_idx))
+        .cloned();
+    if let Some(trace) = trace_opt
+        && trace.is_object()
+    {
+        apply_trace_to_extra(&mut msg.extra, &trace);
+    } else {
+        for key in [
+            "model",
+            "provider",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "max_context",
+            "estimated",
+        ] {
+            msg.extra.remove(key);
+        }
+    }
 }
 
 #[tauri::command]
@@ -631,6 +848,109 @@ fn purge_all_data(state: State<AppState>, purge_secrets: bool) -> Result<PurgeRe
     store.purge_all_data(purge_secrets).map_err(map_err)
 }
 
+#[derive(Clone, Serialize)]
+struct PromptTokenStats {
+    model: String,
+    provider: String,
+    mode: String,
+    prompt_tokens: usize,
+    system_tokens: usize,
+    history_tokens: usize,
+    max_context_tokens: usize,
+    max_response_tokens: u32,
+    message_count: usize,
+    entry_tokens: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Serialize)]
+struct StreamUsageEvent {
+    model: String,
+    provider: String,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    total_tokens: u32,
+    estimated: bool,
+}
+
+#[tauri::command]
+fn count_prompt_tokens(
+    state: State<AppState>,
+    character_file: Option<String>,
+    chat_file: Option<String>,
+) -> Result<PromptTokenStats, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    let formatting = store.load_formatting().map_err(map_err)?;
+    let is_text = formatting.use_text_completion
+        && st_llm::provider_supports_text_completion(&settings.api_provider);
+    let mode = if is_text {
+        "Text Completion".to_string()
+    } else {
+        "Chat Completion".to_string()
+    };
+
+    let Some(cf_name) = character_file.filter(|s| !s.trim().is_empty()) else {
+        let sys_tok = count_tokens_for(&settings.system_prompt, formatting.tokenizer, &settings.model);
+        return Ok(PromptTokenStats {
+            model: settings.model,
+            provider: settings.api_provider,
+            mode,
+            prompt_tokens: sys_tok,
+            system_tokens: sys_tok,
+            history_tokens: 0,
+            max_context_tokens: settings.max_context_tokens,
+            max_response_tokens: settings.max_tokens,
+            message_count: 0,
+            entry_tokens: BTreeMap::new(),
+        });
+    };
+
+    let card = store.get_character(&cf_name).map_err(map_err)?;
+    let worlds = store.load_active_worlds().map_err(map_err)?;
+    let transcript = if let Some(chat_fn) = chat_file.filter(|s| !s.trim().is_empty()) {
+        store.load_chat(&cf_name, &chat_fn).unwrap_or_default()
+    } else {
+        ChatTranscript::default()
+    };
+    let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
+    let tokenizer_code = formatting.tokenizer;
+    let prompt_cfg = PromptAssemblyConfig {
+        system_prompt: settings.system_prompt.clone(),
+        user_name: settings.user_name.clone(),
+        persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
+        max_context_tokens: settings.max_context_tokens,
+        max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
+        formatting: Some(formatting),
+    };
+    let (messages, entry_tokens) = assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
+    let mut system_tokens = 0usize;
+    let mut history_tokens = 0usize;
+    for (i, m) in messages.iter().enumerate() {
+        let tok = count_tokens_for(&m.content, tokenizer_code, &settings.model);
+        if i == 0 && m.role == MessageRole::System {
+            system_tokens += tok;
+        } else {
+            history_tokens += tok;
+        }
+    }
+    Ok(PromptTokenStats {
+        model: settings.model,
+        provider: settings.api_provider,
+        mode,
+        prompt_tokens: system_tokens + history_tokens,
+        system_tokens,
+        history_tokens,
+        max_context_tokens: settings.max_context_tokens,
+        max_response_tokens: settings.max_tokens,
+        message_count: messages.len(),
+        entry_tokens,
+    })
+}
+
 #[tauri::command]
 fn preview_prompt(
     state: State<AppState>,
@@ -641,7 +961,7 @@ fn preview_prompt(
     let card = store.get_character(&character_file).map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
     let formatting = store.load_formatting().map_err(map_err)?;
-    let worlds = store.load_all_worlds().map_err(map_err)?;
+    let worlds = store.load_active_worlds().map_err(map_err)?;
     let transcript = if let Some(cf) = chat_file {
         store.load_chat(&character_file, &cf).unwrap_or_default()
     } else {
@@ -653,10 +973,13 @@ fn preview_prompt(
         system_prompt: settings.system_prompt.clone(),
         user_name: settings.user_name.clone(),
         persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
         max_context_tokens: settings.max_context_tokens,
         max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
         formatting: Some(formatting.clone()),
-        ..Default::default()
     };
     let messages = assemble_prompt(&card, &extra_refs, &transcript, &prompt_cfg);
     let macro_ctx = MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
@@ -669,9 +992,8 @@ fn preview_prompt(
 }
 
 #[tauri::command]
-fn list_backgrounds(state: State<AppState>) -> Result<Vec<BackgroundSummary>, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    store.list_backgrounds().map_err(map_err)
+async fn list_backgrounds(state: State<'_, AppState>) -> Result<Vec<BackgroundSummary>, String> {
+    run_store(&state.store, |store| store.list_backgrounds().map_err(map_err)).await
 }
 
 #[tauri::command]
@@ -688,6 +1010,68 @@ fn upload_background(
 fn delete_background(state: State<AppState>, file_name: String) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
     store.delete_background(&file_name).map_err(map_err)
+}
+
+#[tauri::command]
+fn is_window_focused(app: AppHandle) -> bool {
+    app.get_webview_window("main")
+        .and_then(|w| w.is_focused().ok())
+        .unwrap_or(true)
+}
+
+#[tauri::command]
+fn notify_reply_ready(
+    app: AppHandle,
+    char_name: String,
+    preview: String,
+    show_desktop: bool,
+    only_unfocused: bool,
+) -> bool {
+    let focused = is_window_focused(app.clone());
+    if only_unfocused && focused {
+        return false;
+    }
+    if !focused
+        && let Some(w) = app.get_webview_window("main")
+    {
+        let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+    }
+    if show_desktop {
+        let title = if char_name.trim().is_empty() {
+            "RustyTavern".to_string()
+        } else {
+            format!("RustyTavern · {}", char_name.trim())
+        };
+        let snippet: String = preview.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+        let body = if snippet.is_empty() {
+            "Your message bubble is ready".to_string()
+        } else {
+            format!("Your message bubble is ready\n{snippet}")
+        };
+        eprintln!("[Notify] {} -> {}", title, body.replace('\n', " | "));
+        #[cfg(target_os = "windows")]
+        std::thread::spawn(move || {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let safe_title = title.replace('\'', "''");
+            let safe_body = body.replace('\'', "''");
+            let script = format!(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 Add-Type -AssemblyName System.Drawing; \
+                 $n = New-Object System.Windows.Forms.NotifyIcon; \
+                 $n.Icon = [System.Drawing.SystemIcons]::Information; \
+                 $n.Visible = $true; \
+                 $n.ShowBalloonTip(4500, '{safe_title}', '{safe_body}', [System.Windows.Forms.ToolTipIcon]::Info); \
+                 Start-Sleep -Milliseconds 4800; \
+                 $n.Dispose()"
+            );
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-Command", &script])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        });
+    }
+    true
 }
 
 #[tauri::command]
@@ -713,7 +1097,7 @@ async fn generate_reply(
         let settings = store.load_settings().map_err(map_err)?;
         let formatting = store.load_formatting().map_err(map_err)?;
         let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
-        let worlds = store.load_all_worlds().map_err(map_err)?;
+        let worlds = store.load_active_worlds().map_err(map_err)?;
         let mut transcript = store
             .load_chat(&character_file, &chat_file)
             .map_err(map_err)?;
@@ -737,31 +1121,65 @@ async fn generate_reply(
         system_prompt: settings.system_prompt.clone(),
         user_name: settings.user_name.clone(),
         persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
         max_context_tokens: settings.max_context_tokens,
         max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
         formatting: Some(formatting.clone()),
-        ..Default::default()
     };
 
-    let messages = assemble_prompt(&card, &extra_refs, &transcript, &prompt_cfg);
+    let (messages, entry_tokens) =
+        assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
     let macro_ctx =
         MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
     let provider = ProviderKind::from_setting(&settings.api_provider);
-    let raw_prompt = if formatting.use_text_completion && provider == ProviderKind::OpenaiCompatible
-    {
+    let use_text = formatting.use_text_completion
+        && st_llm::provider_supports_text_completion(&settings.api_provider);
+    let raw_prompt = if use_text {
         Some(format_completion_prompt(&messages, &formatting, &macro_ctx))
     } else {
         None
     };
     let stop_strings = collect_stop_strings(&formatting, &macro_ctx);
 
+    eprintln!(
+        "[LLM] generate char={} chat={} swipe={} provider={} model={} mode={} ctx={} max_tok={} temp={} worlds={} wiBefore={} wiAfter={} msgs={} stops={:?}",
+        card.data.name,
+        chat_file,
+        as_swipe,
+        settings.api_provider,
+        settings.model,
+        if use_text { "TextCompletion" } else { "ChatCompletion" },
+        settings.max_context_tokens,
+        settings.max_tokens,
+        settings.temperature,
+        worlds.len(),
+        entry_tokens.get("worldInfoBefore").copied().unwrap_or(0),
+        entry_tokens.get("worldInfoAfter").copied().unwrap_or(0),
+        messages.len(),
+        stop_strings
+    );
+    if use_text {
+        eprintln!(
+            "[LLM AF] context_preset={} instruct_enabled={} instruct_preset={} sysprompt_enabled={}",
+            formatting.context_preset,
+            formatting.instruct_enabled,
+            formatting.instruct_preset,
+            formatting.sysprompt_enabled
+        );
+    }
+
     let llm_req = GenerationRequest {
         provider,
+        raw_provider_id: settings.api_provider.clone(),
         endpoint: settings.api_endpoint.clone(),
         api_key,
         model: settings.model.clone(),
         temperature: settings.temperature,
         max_tokens: settings.max_tokens,
+        max_context_tokens: settings.max_context_tokens,
         messages,
         raw_prompt,
         sampler: Some(formatting.sampler.clone()),
@@ -774,14 +1192,24 @@ async fn generate_reply(
         *guard = Some(tx);
     }
 
+    let tokenizer_code = formatting.tokenizer;
+    let est_prompt_tokens: usize = llm_req
+        .messages
+        .iter()
+        .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
+        .sum();
+
+    let streaming_enabled = formatting.sampler.streaming;
     let app_handle = app.clone();
     let result = stream_completion(&state.http, &llm_req, rx, |delta| {
-        let _ = app_handle.emit(
-            "llm-delta",
-            StreamDeltaEvent {
-                delta: delta.to_string(),
-            },
-        );
+        if streaming_enabled {
+            let _ = app_handle.emit(
+                "llm-delta",
+                StreamDeltaEvent {
+                    delta: delta.to_string(),
+                },
+            );
+        }
     })
     .await;
 
@@ -790,12 +1218,54 @@ async fn generate_reply(
         *guard = None;
     }
 
-    let raw_reply = match result {
-        Ok(text) => text,
-        Err(LlmError::Aborted) => return Err("Generation stopped".to_string()),
-        Err(err) => return Err(err.to_string()),
+    let output = match result {
+        Ok(out) => out,
+        Err(LlmError::Aborted) => {
+            eprintln!("[LLM] generation aborted by user");
+            return Err("Generation stopped".to_string());
+        }
+        Err(err) => {
+            eprintln!("[LLM ERROR] {}", err);
+            return Err(err.to_string());
+        }
     };
-    let reply_text = post_process_reply(&raw_reply, &formatting);
+    let reply_text = post_process_reply(&output.text, &formatting);
+
+    let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
+    let prompt_tok = output.usage.prompt_tokens.unwrap_or(est_prompt_tokens as u32);
+    let comp_tok = output.usage.completion_tokens.unwrap_or(est_comp);
+    let total_tok = output.usage.total_tokens.unwrap_or(prompt_tok + comp_tok);
+    let is_estimated =
+        output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
+    eprintln!(
+        "[LLM DONE] model={} chars={} in={} out={} total={} estimated={}",
+        settings.model,
+        reply_text.chars().count(),
+        prompt_tok,
+        comp_tok,
+        total_tok,
+        is_estimated
+    );
+    let trace_val = build_trace_value(
+        &settings.model,
+        &settings.api_provider,
+        prompt_tok,
+        comp_tok,
+        total_tok,
+        settings.max_context_tokens,
+        is_estimated,
+    );
+    let _ = app.emit(
+        "llm-usage",
+        StreamUsageEvent {
+            model: settings.model.clone(),
+            provider: settings.api_provider.clone(),
+            prompt_tokens: prompt_tok,
+            completion_tokens: comp_tok,
+            total_tokens: total_tok,
+            estimated: is_estimated,
+        },
+    );
 
     let store = state.store.lock().map_err(map_err)?;
     let mut full_transcript = store
@@ -806,15 +1276,68 @@ async fn generate_reply(
         && let Some(last) = full_transcript.messages.last_mut()
         && last.role() == MessageRole::Assistant
     {
+        if last.swipes.is_empty() {
+            last.swipes.push(last.mes.clone());
+        }
+        let prev_trace = build_trace_value(
+            last.extra.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+            last.extra
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+            last.extra
+                .get("prompt_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            last.extra
+                .get("completion_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            last.extra
+                .get("total_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+            last.extra
+                .get("max_context")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize,
+            last.extra
+                .get("estimated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        );
+        let has_prev_model = prev_trace
+            .get("model")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty());
+
+        let mut swipe_info = last
+            .extra
+            .get("swipe_info")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let prev_active = last.swipe_id.unwrap_or(0);
+        while swipe_info.len() < last.swipes.len() {
+            swipe_info.push(Value::Null);
+        }
+        if has_prev_model && swipe_info.get(prev_active).is_some_and(|v| v.is_null()) {
+            swipe_info[prev_active] = prev_trace;
+        }
+        swipe_info.push(trace_val.clone());
+
         last.swipes.push(reply_text.clone());
         last.swipe_id = Some(last.swipes.len() - 1);
         last.mes = reply_text;
+        last.extra
+            .insert("swipe_info".to_string(), Value::Array(swipe_info));
+        apply_trace_to_extra(&mut last.extra, &trace_val);
     } else {
-        full_transcript.messages.push(ChatMessage::new(
-            MessageRole::Assistant,
-            &card.data.name,
-            reply_text,
-        ));
+        let mut msg = ChatMessage::new(MessageRole::Assistant, &card.data.name, reply_text);
+        msg.extra
+            .insert("swipe_info".to_string(), Value::Array(vec![trace_val.clone()]));
+        apply_trace_to_extra(&mut msg.extra, &trace_val);
+        full_transcript.messages.push(msg);
     }
 
     store
@@ -822,6 +1345,225 @@ async fn generate_reply(
         .map_err(map_err)?;
 
     Ok(full_transcript)
+}
+
+#[tauri::command]
+fn get_server_config(state: State<AppState>) -> Result<ServerConfig, String> {
+    ServerConfig::load_or_create(&state.config_path).map_err(map_err)
+}
+
+#[tauri::command]
+fn save_server_config(
+    state: State<AppState>,
+    config: ServerConfig,
+) -> Result<ServerConfig, String> {
+    let mut normalized = config;
+    normalized.active_user = sanitize_user_handle(&normalized.active_user)
+        .unwrap_or_else(|_| "default-user".to_string());
+    normalized.save(&state.config_path).map_err(map_err)?;
+    Ok(normalized)
+}
+
+#[tauri::command]
+fn list_user_profiles(state: State<AppState>) -> Result<Vec<String>, String> {
+    list_user_handles(&state.data_root).map_err(map_err)
+}
+
+#[tauri::command]
+fn switch_user_profile(state: State<AppState>, user_handle: String) -> Result<String, String> {
+    let clean = sanitize_user_handle(&user_handle).map_err(map_err)?;
+    let next_store = UserStore::open(&state.data_root, &clean).map_err(map_err)?;
+    {
+        let mut guard = state.store.lock().map_err(map_err)?;
+        *guard = next_store;
+    }
+    let mut cfg = ServerConfig::load_or_create(&state.config_path).unwrap_or_default();
+    cfg.active_user = clean.clone();
+    cfg.save(&state.config_path).map_err(map_err)?;
+    eprintln!("[Profile] switched active user to {}", clean);
+    Ok(clean)
+}
+
+#[tauri::command]
+fn create_user_profile(state: State<AppState>, user_handle: String) -> Result<String, String> {
+    switch_user_profile(state, user_handle)
+}
+
+#[tauri::command]
+fn upload_character_gallery_image(
+    state: State<AppState>,
+    file_name: String,
+    image_name: String,
+    bytes: Vec<u8>,
+) -> Result<GalleryItem, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    store
+        .upload_character_gallery_image(&file_name, &image_name, &bytes)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn delete_character_gallery_image(
+    state: State<AppState>,
+    file_name: String,
+    image_name: String,
+) -> Result<(), String> {
+    let store = state.store.lock().map_err(map_err)?;
+    store
+        .delete_character_gallery_image(&file_name, &image_name)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+fn upload_chat_image(
+    state: State<AppState>,
+    character_file: String,
+    image_name: String,
+    bytes: Vec<u8>,
+) -> Result<Value, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let safe_char = character_file
+        .strip_suffix(".png")
+        .unwrap_or(&character_file);
+    let subfolder = format!("chat-attachments/{safe_char}");
+    let item = store
+        .save_embedded_image(&subfolder, &image_name, &bytes)
+        .map_err(map_err)?;
+    Ok(json!({
+        "name": item.title,
+        "data_url": item.src,
+    }))
+}
+
+#[tauri::command]
+async fn generate_chat_image(
+    state: State<'_, AppState>,
+    character_file: String,
+    chat_file: String,
+    prompt: String,
+    image_endpoint: Option<String>,
+    image_model: Option<String>,
+) -> Result<ChatTranscript, String> {
+    let (settings, api_key, char_name) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        let card = store.get_character(&character_file).map_err(map_err)?;
+        (settings, api_key, card.data.name)
+    };
+    let ep = image_endpoint
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if settings.api_provider == "openai" && !api_key.trim().is_empty() {
+                settings.api_endpoint.clone()
+            } else {
+                "pollinations".to_string()
+            }
+        });
+    let mdl = image_model
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "dall-e-3".to_string());
+
+    let (bytes, ext) = generate_image(&state.http, &ep, &api_key, &mdl, &prompt).await?;
+    let stamp = chrono_like_stamp();
+    let img_name = format!("imagine_{stamp}.{ext}");
+
+    let store = state.store.lock().map_err(map_err)?;
+    let safe_char = character_file
+        .strip_suffix(".png")
+        .unwrap_or(&character_file);
+    let item = store
+        .save_embedded_image(&format!("chat-attachments/{safe_char}"), &img_name, &bytes)
+        .map_err(map_err)?;
+
+    let mut transcript = store
+        .load_chat(&character_file, &chat_file)
+        .map_err(map_err)?;
+    let mut msg = ChatMessage::new(
+        MessageRole::Assistant,
+        &char_name,
+        format!("*Generated image:* `{}`", prompt.trim()),
+    );
+    msg.extra.insert(
+        "attachments".to_string(),
+        Value::Array(vec![json!({
+            "name": item.title,
+            "data_url": item.src,
+        })]),
+    );
+    transcript.messages.push(msg);
+    store
+        .save_chat(&character_file, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+async fn synthesize_chat_tts(
+    state: State<'_, AppState>,
+    text: String,
+    voice: Option<String>,
+    tts_endpoint: Option<String>,
+) -> Result<String, String> {
+    let (settings, api_key) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        (settings, api_key)
+    };
+    let ep = tts_endpoint
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(settings.api_endpoint);
+    let voice_name = voice.unwrap_or_else(|| "alloy".to_string());
+    let audio_bytes = synthesize_speech(&state.http, &ep, &api_key, &voice_name, &text).await?;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&audio_bytes);
+    Ok(format!("data:audio/mpeg;base64,{encoded}"))
+}
+
+#[tauri::command]
+fn launch_browser_server(state: State<AppState>) -> Result<String, String> {
+    let cfg = ServerConfig::load_or_create(&state.config_path).map_err(map_err)?;
+    let url = format!("http://127.0.0.1:{}", cfg.port);
+    let server_bin = std::env::current_exe()
+        .ok()
+        .and_then(|p| {
+            let candidate = p.with_file_name(if cfg!(windows) {
+                "st-server.exe"
+            } else {
+                "st-server"
+            });
+            candidate.exists().then_some(candidate)
+        });
+
+    if let Some(bin) = server_bin {
+        let _ = std::process::Command::new(bin)
+            .env("RUSTYTAVERN_DATA", &state.data_root)
+            .spawn()
+            .map_err(map_err)?;
+    } else {
+        let _ = std::process::Command::new("cargo")
+            .args(["run", "-p", "st-server", "--offline"])
+            .env("RUSTYTAVERN_DATA", &state.data_root)
+            .spawn()
+            .map_err(map_err)?;
+    }
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+
+    Ok(url)
+}
+
+fn chrono_like_stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Returns the directory that holds user data (`data/` subfolder).
@@ -855,12 +1597,64 @@ fn maybe_fix_dev_cwd() {
 fn main() {
     maybe_fix_dev_cwd();
 
+    let args: Vec<String> = std::env::args().collect();
     let data_root = resolve_data_root();
-    let store = UserStore::open(&data_root, "default-user").expect("failed to initialize data store");
+    let config_path = data_root.join("config.yaml");
+    let mut server_cfg = ServerConfig::load_or_create(&config_path).unwrap_or_default();
 
-    tauri::Builder::default()
+    if let Some(pos) = args.iter().position(|a| a == "--port")
+        && let Some(port_str) = args.get(pos + 1)
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        server_cfg.port = port;
+        let _ = server_cfg.save(&config_path);
+    }
+
+    if args.iter().any(|a| a == "--server") {
+        let server_bin = std::env::current_exe().ok().and_then(|p| {
+            let candidate = p.with_file_name(if cfg!(windows) {
+                "st-server.exe"
+            } else {
+                "st-server"
+            });
+            candidate.exists().then_some(candidate)
+        });
+        let status = if let Some(bin) = server_bin {
+            std::process::Command::new(bin)
+                .env("RUSTYTAVERN_DATA", &data_root)
+                .status()
+        } else {
+            std::process::Command::new("cargo")
+                .args(["run", "-p", "st-server", "--offline"])
+                .env("RUSTYTAVERN_DATA", &data_root)
+                .status()
+        };
+        if let Ok(st) = status {
+            std::process::exit(st.code().unwrap_or(0));
+        }
+        return;
+    }
+
+    let active_user = sanitize_user_handle(&server_cfg.active_user)
+        .unwrap_or_else(|_| "default-user".to_string());
+    let store = UserStore::open(&data_root, &active_user).expect("failed to initialize data store");
+    if let Ok(settings) = store.load_settings() {
+        let fmt = store.load_formatting().ok();
+        eprintln!(
+            "[RustyTavern] Booting | user={} | data={} | provider={} | model={} | text_completion={}",
+            active_user,
+            data_root.display(),
+            settings.api_provider,
+            settings.model,
+            fmt.as_ref().is_some_and(|f| f.use_text_completion)
+        );
+    }
+
+        tauri::Builder::default()
         .manage(AppState {
-            store: Mutex::new(store),
+            store: Arc::new(Mutex::new(store)),
+            data_root,
+            config_path,
             http: Client::new(),
             abort_tx: Mutex::new(None),
         })
@@ -873,6 +1667,8 @@ fn main() {
             save_api_key,
             delete_api_key,
             get_machine_info,
+            test_api_connection,
+            fetch_api_models,
             list_characters,
             get_character,
             save_character_card,
@@ -885,8 +1681,15 @@ fn main() {
             delete_character,
             export_character,
             get_character_gallery,
+            upload_character_gallery_image,
+            delete_character_gallery_image,
             import_character_lorebook,
             list_worlds,
+            get_world,
+            save_world,
+            import_world_json,
+            delete_world,
+            toggle_world_global,
             list_chats,
             list_all_recent_chats,
             create_chat,
@@ -895,6 +1698,9 @@ fn main() {
             delete_multiple_chats,
             load_chat,
             append_user_message,
+            upload_chat_image,
+            generate_chat_image,
+            synthesize_chat_tts,
             edit_message,
             delete_message,
             switch_swipe,
@@ -915,11 +1721,20 @@ fn main() {
             import_sillytavern_data,
             purge_all_data,
             preview_prompt,
+            count_prompt_tokens,
             list_backgrounds,
             upload_background,
             delete_background,
             abort_generation,
             generate_reply,
+            is_window_focused,
+            notify_reply_ready,
+            get_server_config,
+            save_server_config,
+            list_user_profiles,
+            switch_user_profile,
+            create_user_profile,
+            launch_browser_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RustyTavern desktop");

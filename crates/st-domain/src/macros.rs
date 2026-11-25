@@ -40,16 +40,31 @@ impl<'a> MacroContext<'a> {
     }
 }
 
-/// Expands SillyTavern `{{...}}` macros inside `input`.
+/// Expands SillyTavern `{{...}}` and legacy `<USER>` / `<BOT>` macros inside `input`.
 pub fn substitute_macros(input: &str, ctx: &MacroContext<'_>) -> String {
-    if !input.contains("{{") {
-        return input.to_string();
+    let pre = if input.contains('<') {
+        let tag_re = Regex::new(r"(?i)<(user|bot|char)>").expect("valid tag macro regex");
+        tag_re
+            .replace_all(input, |caps: &Captures<'_>| {
+                if caps[1].eq_ignore_ascii_case("user") {
+                    ctx.user_name.to_string()
+                } else {
+                    ctx.char_name.to_string()
+                }
+            })
+            .into_owned()
+    } else {
+        input.to_string()
+    };
+
+    if !pre.contains("{{") {
+        return pre;
     }
 
     let now = Local::now();
     let re = Regex::new(r"\{\{([^{}]+)\}\}").expect("valid macro regex");
 
-    let replaced = re.replace_all(input, |caps: &Captures<'_>| {
+    let replaced = re.replace_all(&pre, |caps: &Captures<'_>| {
         let raw_expr = caps[1].trim();
         let lower = raw_expr.to_ascii_lowercase();
 

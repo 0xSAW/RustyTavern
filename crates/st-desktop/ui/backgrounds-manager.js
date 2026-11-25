@@ -105,7 +105,7 @@ export async function openCharacterBackgroundPicker(char, onChanged = null) {
         const filtered = images.filter(img => !lq || img.file_name.toLowerCase().includes(lq));
 
         if (!filtered.length) {
-            grid.innerHTML = `<div class="ccm-muted" style="grid-column:1/-1;padding:24px;text-align:center">No backgrounds yet. Click "+ Upload" to add an image.</div>`;
+            grid.innerHTML = `<div class="ccm-muted" style="grid-column:1/-1;padding:24px;text-align:center">No backgrounds</div>`;
             return;
         }
 

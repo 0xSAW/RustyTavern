@@ -2,7 +2,7 @@
 
 **Repository:** `D:\Repos\RustyTavern`  
 **Branch:** `main`  
-**Last Updated:** 2026-11-24
+**Last Updated:** 2026-11-25
 
 ---
 
@@ -11,21 +11,21 @@
 | Phase | Name | Status | Progress |
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | Foundation & Tooling | Complete | 4 / 4 |
-| **Phase 1** | Storage & Data Compatibility | In Progress | 3 / 4 |
+| **Phase 1** | Storage & Data Compatibility | Complete | 4 / 4 |
 | **Phase 2** | Desktop App Shell (Tauri v2) & UI | Complete | 3 / 3 |
-| **Phase 3** | Prompt Engine & Lorebooks | In Progress | 3 / 4 |
-| **Phase 4** | LLM API Connectors & Streaming | In Progress | 2 / 3 |
-| **Phase 5** | Mode Launcher, Extras & Packaging | Not Started | 0 / 4 |
+| **Phase 3** | Prompt Engine & Lorebooks | Complete | 4 / 4 |
+| **Phase 4** | LLM API Connectors & Streaming | Complete | 3 / 3 |
+| **Phase 5** | Mode Launcher, Extras & Packaging | In Progress | 3 / 4 |
 
 ---
 
-## Current Milestone: Phase 2 Complete + Phase 3/4 Core Engine
+## Current Milestone: Phases 1–4 Complete + Phase 5 Core Features
 
-- [x] `st-domain`: SillyTavern V1/V2/V3 Character Card models, PNG `chara`/`ccv3` parser/writer, `.jsonl` `ChatTranscript`, macro substitution (`macros.rs`), World Info scanner (`lorebook.rs`), and prompt assembler (`prompt.rs`).
-- [x] `st-storage`: `UserStore` for `data/<user>/characters`, `chats`, `worlds`, `backgrounds`, `User Avatars`, `images`, `settings.json`, `secrets.json`, and `ui_state.json` (tags, personas, preferences).
-- [x] `st-llm`: Streaming SSE client (`reqwest`) for OpenAI-compatible (Ollama/llama.cpp/vLLM/OpenAI), Anthropic Claude, and Google Gemini with user abort support.
-- [x] `st-desktop`: Tauri v2 desktop app with **SAW MODERN UI** ported from `st-character-manager` (Instagram left sidebar, grouped Recent Conversations Main Menu with bulk delete, Fullscreen Character & Persona Manager, tri-state tag filtering & color manager, inline card/greeting editing, per-character backgrounds, dialogue colorizer, gallery lightbox, and SillyTavern-style Generation/API/Formatting/World Info/Backgrounds/Extensions drawers).
-- [ ] Remaining: `config.yaml` + multi-user switcher, exact `tiktoken` tokenizers, Text Completion adapters (KoboldCpp/oobabooga), and Phase 5 Mode Launcher.
+- [x] `st-domain`: SillyTavern V1/V2/V3 Character Card models, PNG `chara`/`ccv3` parser/writer, `.jsonl` `ChatTranscript`, macro substitution (`macros.rs`), World Info scanner (`lorebook.rs`), model-family `TokenizerKind` (`tokenizer.rs`), local TF-IDF + char-trigram RAG search (`rag.rs`), and multimodal prompt assembler (`prompt.rs`).
+- [x] `st-storage`: SillyTavern `config.yaml` (`ServerConfig`) + multi-user profile switcher (`data/<user>/...`), `UserStore` for characters, chats, worlds, backgrounds, avatars, gallery/chat-attachment images, `settings.json`, `secrets.json`, and `ui_state.json`.
+- [x] `st-llm`: Streaming SSE client (`reqwest`) for OpenAI-compatible (Ollama/vLLM/OpenRouter/DeepSeek), Anthropic Claude, Google Gemini (with Vision multimodal image payloads), native KoboldCpp (`/api/extra/generate/stream`), native llama.cpp (`/completion`), oobabooga extended samplers, Image Generation (`/v1/images/generations`, A1111, Pollinations), and TTS (`/v1/audio/speech`).
+- [x] `st-desktop` & `st-server`: Desktop shell + Axum Browser Server (`--server`, `--port`, `/api/config`, `/api/users`, `/api/characters`, `/api/settings`, `/api/worlds`, static UI) with embedded chat images (paste/drop/attach), gallery upload/delete, `/imagine`, `🔊` TTS read-aloud, and Vector RAG controls.
+- [ ] Remaining: Automated cross-platform Release CI (Windows `.exe`, Linux, macOS).
 
 ---
 
@@ -46,3 +46,9 @@
 - Polished UI port (Tag Manager, Persona options, background previews, quote colorizer regex, textarea auto-resize, Escape/click-outside drawers) and bundled 96 official SillyTavern Context, Instruct, System Prompt, Reasoning, and Sampler profiles for local LLMs.
 - Fixed Character Card Manager & Tag Manager colorpickers with an in-app HSV + swatch popover, implemented SillyTavern-style `[data-cc-null]` Chat Completion locking in Advanced Formatting, wiped placeholder clutter from Settings/World Info down to working controls, added DeepSeek API (`deepseek-chat` / `deepseek-reasoner` SSE reasoning support), and isolated secrets per-machine with untracked local dev overrides (`DEEPSEEK_API_KEY` / `secrets.local.json`).
 - Implemented non-destructive **Port Data from SillyTavern** copier (Backgrounds, Characters, Personas, LoreBooks, Advanced Formatting presets, and Chat Generation OpenAI/TextGen presets) with folder browser + scan report, plus **Purge All Data & Reset Defaults** and `openai` Chat Generation preset support.
+
+### 2026-11-25
+- **Phase 1 Complete:** Added SillyTavern-compatible `config.yaml` parser/writer (`st-storage/src/config.rs`) and multi-user profile switcher (`data/<user>/...`) in Settings & `st-server`.
+- **Phase 3 Complete:** Implemented model-family `TokenizerKind` counters (`st-domain/src/tokenizer.rs`) wired to `#af-tokenizer` and prompt budgeting, plus pure-Rust TF-IDF + char-trigram cosine RAG memory (`st-domain/src/rag.rs`) toggled inside Global Lorebooks (`#WorldInfo`).
+- **Phase 4 Complete:** Added native KoboldCpp (`/api/extra/generate/stream` + `/api/v1/model`), native llama.cpp (`/completion`), oobabooga extended samplers, and Vision multimodal image attachments (`PromptImage`) for OpenAI-compatible, Anthropic Claude, and Google Gemini connectors.
+- **Image Embedding & Phase 5 Extras:** Upgraded chat image embedding (`data:image/...` Markdown + `extra.attachments`, composer `📎` attach / paste / drag-drop), Character Gallery upload & delete, `/imagine` image generation (`🎨`), `🔊` TTS read-aloud, and `st-server` REST API + `--server` / `--port` Browser Mode Launcher.

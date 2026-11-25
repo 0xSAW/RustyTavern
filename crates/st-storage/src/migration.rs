@@ -10,8 +10,8 @@ use st_domain::WorldInfoBook;
 use st_domain::png::read_card_from_png;
 
 use crate::{
-    AppSettings, PersonaConnection, PersonaProfile, StorageError, UiState, UserStore, atomic_write,
-    image_mime_for_path,
+    AppSettings, PersonaConnection, PersonaProfile, StorageError, TagDef, UiState, UserStore,
+    atomic_write, image_mime_for_path,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,6 +348,7 @@ impl UserStore {
                 default_avatar_png,
                 &mut report.warnings,
             )?;
+            self.copy_st_tags(u, opts.overwrite_existing)?;
         }
 
         if opts.import_personas {
@@ -647,6 +648,82 @@ impl UserStore {
 
         self.save_ui_state(&ui)?;
         Ok(imported_profiles.max(copied_avatars))
+    }
+
+    /// Imports SillyTavern `tags` / `tag_map` from `settings.json` plus embedded character `data.tags`.
+    fn copy_st_tags(&self, user_dir: &Path, overwrite: bool) -> Result<(), StorageError> {
+        let mut ui = self.load_ui_state()?;
+        let st_settings = read_st_settings(&user_dir.join("settings.json"));
+
+        if let Some(settings) = &st_settings {
+            if let Some(arr) = settings.get("tags").and_then(|v| v.as_array()) {
+                for raw_tag in arr {
+                    let Ok(parsed) = serde_json::from_value::<TagDef>(raw_tag.clone()) else {
+                        continue;
+                    };
+                    if parsed.id.is_empty() || parsed.name.trim().is_empty() {
+                        continue;
+                    }
+                    if let Some(existing) = ui.tags.iter_mut().find(|t| t.id == parsed.id || t.name.eq_ignore_ascii_case(&parsed.name)) {
+                        if overwrite {
+                            if parsed.color.is_some() { existing.color = parsed.color; }
+                            if parsed.color2.is_some() { existing.color2 = parsed.color2; }
+                            if parsed.border_color.is_some() { existing.border_color = parsed.border_color; }
+                        }
+                    } else {
+                        ui.tags.push(parsed);
+                    }
+                }
+            }
+
+            if let Some(map) = settings.get("tag_map").and_then(|v| v.as_object()) {
+                for (char_file, ids_val) in map {
+                    let Some(ids) = ids_val.as_array() else { continue };
+                    let entry = ui.tag_map.entry(char_file.clone()).or_default();
+                    for id_val in ids {
+                        if let Some(id) = id_val.as_str()
+                            && !entry.iter().any(|x| x == id)
+                        {
+                            entry.push(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        // Also map embedded PNG `data.tags` if character doesn't already have those tags linked
+        if let Ok(chars) = self.list_characters() {
+            for ch in chars {
+                for raw_name in &ch.tags {
+                    let name = raw_name.trim();
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let tag_id = if let Some(found) = ui.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
+                        found.id.clone()
+                    } else {
+                        let id = format!("tag_imp_{}", ui.tags.len() + 1);
+                        ui.tags.push(TagDef {
+                            id: id.clone(),
+                            name: name.to_string(),
+                            color: None,
+                            color2: None,
+                            border_color: None,
+                            filter_state: String::new(),
+                            create_date: chrono::Utc::now().timestamp_millis(),
+                        });
+                        id
+                    };
+                    let mapped = ui.tag_map.entry(ch.file_name.clone()).or_default();
+                    if !mapped.contains(&tag_id) {
+                        mapped.push(tag_id);
+                    }
+                }
+            }
+        }
+
+        self.save_ui_state(&ui)?;
+        Ok(())
     }
 
     /// Deletes all user data and restores clean default settings & bundled presets.

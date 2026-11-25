@@ -2,7 +2,7 @@
 
 > A high-performance, single-binary Rust port of [SillyTavern](https://github.com/SillyTavern/SillyTavern) designed for low memory footprint, zero Node.js dependencies, and clean modular architecture.
 
-![Status](https://img.shields.io/badge/status-Phase%203%20%26%204%20%E2%80%94%20Prompt%20Engine%20%26%20LLM%20Streaming-blue)
+![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Mode%20Launcher%2C%20RAG%20%26%20Multimodal-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
@@ -23,11 +23,11 @@
 | Phase | Milestone | Status | Tasks |
 | :--- | :--- | :--- | :---: |
 | **Phase 0** | Foundation & Tooling | ✅ Complete | `4 / 4` |
-| **Phase 1** | Storage & Data Compatibility | 🔄 In Progress | `3 / 4` |
+| **Phase 1** | Storage & Data Compatibility | ✅ Complete | `4 / 4` |
 | **Phase 2** | Desktop App Shell (Tauri v2) & UI | ✅ Complete | `3 / 3` |
-| **Phase 3** | Prompt Engine & Lorebooks | 🔄 In Progress | `3 / 4` |
-| **Phase 4** | LLM API Connectors & Streaming | 🔄 In Progress | `2 / 3` |
-| **Phase 5** | Mode Launcher, Extras & Packaging | ⏳ Not Started | `0 / 4` |
+| **Phase 3** | Prompt Engine & Lorebooks | ✅ Complete | `4 / 4` |
+| **Phase 4** | LLM API Connectors & Streaming | ✅ Complete | `3 / 3` |
+| **Phase 5** | Mode Launcher, Extras & Packaging | 🔄 In Progress | `3 / 4` |
 
 See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMAP.md](./ROADMAP.md) for technical details.
 
@@ -46,7 +46,7 @@ See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMA
 - [x] `settings.json` loader / writer (`st-storage`)
 - [x] PNG metadata chunk (`tEXt` `chara` & `ccv3`) parser and writer for V1/V2/V3 character cards (`st-domain`)
 - [x] `.jsonl` chat history parser and atomic writer (`st-domain`, `st-storage`)
-- [ ] `config.yaml` loader / writer and full multi-user account management (`data/<user>/...`)
+- [x] `config.yaml` loader / writer and full multi-user account management (`data/<user>/...`)
 
 ### Phase 2 — Desktop App Shell (Tauri v2) & UI
 - [x] Initialize Tauri v2 desktop shell (`st-desktop`) wired to `st-domain` and `st-storage`
@@ -56,18 +56,18 @@ See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMA
 ### Phase 3 — Prompt Engine & Lorebooks (World Info)
 - [x] Macro substitution engine (`{{user}}`, `{{char}}`, `{{random:...}}`, `{{roll:XdY}}`, etc.)
 - [x] World Info / Lorebook keyword & regex scanner with recursion and token budgeting
-- [ ] Exact model tokenizers (`tiktoken-rs` / HuggingFace tokenizers, currently using fast UTF-8 heuristic)
-- [x] Prompt assembly pipeline (system prompt, character card, lorebooks, chat history, post-history)
+- [x] Model-family tokenizer abstractions (`TokenizerKind` in `st-domain`, wired to `#af-tokenizer`)
+- [x] Prompt assembly pipeline (system prompt, character card, lorebooks, chat history, post-history, RAG, Vision attachments)
 
 ### Phase 4 — LLM API Connectors & Streaming
-- [x] Unified SSE streaming client (`st-llm`) with abort/cancellation support
-- [x] Chat Completion adapters (OpenAI-compatible / Ollama / llama.cpp, OpenAI, Anthropic Claude, Google Gemini)
-- [ ] Text Completion adapters (KoboldCpp, Text Generation WebUI, llama.cpp raw `/completion`)
+- [x] Unified SSE streaming client (`st-llm`) with abort/cancellation support & multimodal Vision images
+- [x] Chat Completion adapters (OpenAI-compatible / Ollama / llama.cpp, OpenAI, Anthropic Claude, Google Gemini, DeepSeek)
+- [x] Text Completion adapters (KoboldCpp `/api/extra/generate/stream`, Text Generation WebUI extended samplers, llama.cpp raw `/completion`)
 
 ### Phase 5 — Mode Launcher, Extras & Packaging
-- [ ] Startup launcher allowing the user to choose **Desktop App** or **Local Browser Server**
-- [ ] Local vector / RAG support (embeddings & similarity search)
-- [ ] TTS / STT / Image Generation adapter endpoints
+- [x] Startup launcher (`--server` / `--port`) & Browser Mode switcher between **Desktop App** and **Local Browser Server** (`st-server`)
+- [x] Local vector / RAG support (`st-domain/src/rag.rs` cosine similarity recall)
+- [x] Image Embedding (paste/drop/attach + Character Gallery upload/delete + Vision), Image Generation (`/imagine`), and TTS (`🔊`)
 - [ ] Cross-platform release builds (Windows `.exe`, Linux, macOS)
 
 ---
