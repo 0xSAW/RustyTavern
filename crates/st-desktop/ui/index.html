@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RustyTavern</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar: Characters & Chats -->
+    <aside class="sidebar">
+      <header class="brand">
+        <div class="brand-title">RustyTavern</div>
+        <span class="badge">Desktop v0.1</span>
+      </header>
+
+      <div class="sidebar-actions">
+        <button id="btn-new-char" class="btn primary">+ New Card</button>
+        <label class="btn secondary file-btn">
+          Import PNG
+          <input id="input-import-png" type="file" accept=".png,image/png" hidden />
+        </label>
+      </div>
+
+      <input id="char-search" class="search-input" type="search" placeholder="Filter characters..." />
+
+      <div class="section-label">Characters</div>
+      <ul id="character-list" class="list"></ul>
+
+      <div class="section-row">
+        <span class="section-label">Chats</span>
+        <button id="btn-new-chat" class="btn tiny">+ New Chat</button>
+      </div>
+      <ul id="chat-list" class="list chats-list"></ul>
+    </aside>
+
+    <!-- Center Stage: Chat Stream & Composer -->
+    <main class="chat-stage">
+      <header class="chat-header">
+        <div class="chat-title-group">
+          <img id="active-avatar" class="avatar-sm" alt="" />
+          <div>
+            <h1 id="active-char-name">Select a character</h1>
+            <p id="active-chat-name" class="muted">No chat loaded</p>
+          </div>
+        </div>
+        <div class="header-actions">
+          <span id="gen-status" class="muted"></span>
+          <button id="btn-regen" class="btn secondary">↻ Regenerate</button>
+          <button id="btn-toggle-inspector" class="btn secondary">Inspector &amp; API</button>
+        </div>
+      </header>
+
+      <section id="message-stream" class="message-stream"></section>
+
+      <footer class="composer-wrap">
+        <textarea
+          id="composer"
+          rows="2"
+          placeholder="Message your character... (Enter to send, Shift+Enter for newline)"
+        ></textarea>
+        <button id="btn-send" class="btn primary send-btn">Send</button>
+        <button id="btn-stop" class="btn danger send-btn hidden">Stop</button>
+      </footer>
+    </main>
+
+    <!-- Right Inspector: Card Editor & Model Settings -->
+    <aside id="inspector" class="inspector">
+      <div class="tabs">
+        <button class="tab active" data-tab="card">Card</button>
+        <button class="tab" data-tab="settings">Model / API</button>
+      </div>
+
+      <form id="tab-card" class="tab-panel active">
+        <label class="field">
+          <span>Name</span>
+          <input id="card-name" type="text" required />
+        </label>
+        <label class="field">
+          <span>Spec</span>
+          <input id="card-spec" type="text" readonly />
+        </label>
+        <label class="field">
+          <span>Description</span>
+          <textarea id="card-desc" rows="4"></textarea>
+        </label>
+        <label class="field">
+          <span>Personality</span>
+          <textarea id="card-personality" rows="2"></textarea>
+        </label>
+        <label class="field">
+          <span>Scenario</span>
+          <textarea id="card-scenario" rows="2"></textarea>
+        </label>
+        <label class="field">
+          <span>First Message</span>
+          <textarea id="card-first-mes" rows="3"></textarea>
+        </label>
+        <label class="field">
+          <span>System Prompt Override</span>
+          <textarea id="card-sysprompt" rows="2"></textarea>
+        </label>
+        <label class="field">
+          <span>Post-History Instructions</span>
+          <textarea id="card-post-history" rows="2"></textarea>
+        </label>
+        <div class="field">
+          <span>Embedded Lorebook Entries (<span id="lore-count">0</span>)</span>
+          <div id="lore-preview" class="lore-preview"></div>
+        </div>
+        <button type="submit" class="btn primary">Save Card PNG</button>
+        <p id="card-status" class="muted"></p>
+      </form>
+
+      <form id="tab-settings" class="tab-panel">
+        <label class="field">
+          <span>User Persona Name</span>
+          <input id="set-user-name" type="text" />
+        </label>
+        <label class="field">
+          <span>User Persona Description</span>
+          <textarea id="set-persona" rows="2" placeholder="Optional details about {{user}}"></textarea>
+        </label>
+        <label class="field">
+          <span>API Provider</span>
+          <select id="set-provider">
+            <option value="openai-compatible">OpenAI-Compatible (Ollama / llama.cpp / vLLM)</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic Claude</option>
+            <option value="gemini">Google Gemini</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Endpoint URL</span>
+          <input id="set-endpoint" type="url" />
+        </label>
+        <label class="field">
+          <span>API Key (stored in secrets.json)</span>
+          <input id="set-api-key" type="password" placeholder="Optional for local Ollama/llama.cpp" />
+        </label>
+        <label class="field">
+          <span>Model</span>
+          <input id="set-model" type="text" />
+        </label>
+        <div class="row-3">
+          <label class="field">
+            <span>Temp</span>
+            <input id="set-temp" type="number" step="0.05" min="0" max="2" />
+          </label>
+          <label class="field">
+            <span>Context</span>
+            <input id="set-context" type="number" step="256" min="512" max="200000" />
+          </label>
+          <label class="field">
+            <span>Max Reply</span>
+            <input id="set-max-tokens" type="number" step="32" min="32" max="32768" />
+          </label>
+        </div>
+        <label class="field">
+          <span>Default System Prompt</span>
+          <textarea id="set-sysprompt" rows="3"></textarea>
+        </label>
+        <button type="submit" class="btn primary">Save Settings</button>
+        <p id="settings-status" class="muted"></p>
+      </form>
+    </aside>
+  </div>
+
+  <!-- Lightweight New Character Modal -->
+  <dialog id="modal-new-char" class="modal">
+    <form id="form-new-char" method="dialog">
+      <h2>New Character Card</h2>
+      <label class="field">
+        <span>Name</span>
+        <input id="new-char-name" type="text" required />
+      </label>
+      <label class="field">
+        <span>Description</span>
+        <textarea id="new-char-desc" rows="4" required></textarea>
+      </label>
+      <label class="field">
+        <span>First Message</span>
+        <textarea id="new-char-first" rows="3" required></textarea>
+      </label>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-char" class="btn secondary">Cancel</button>
+        <button type="submit" class="btn primary">Create Card</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

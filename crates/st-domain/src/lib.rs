@@ -1,50 +1,48 @@
-//! Core domain models for RustyTavern.
+//! Core domain models and format parsers for RustyTavern.
 //!
-//! Pure data structures and business rules for character cards,
-//! chat histories, lorebooks (World Info), and prompt pipelines.
+//! Mirrors SillyTavern's V1/V2/V3 character card specs, PNG `chara`/`ccv3`
+//! chunk embedding, `.jsonl` chat transcripts, macro substitution, World Info
+//! scanning, and prompt assembly in pure Rust.
 
-/// Supported character card specification versions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CardSpec {
-    V1,
-    V2,
-    V3,
-}
+pub mod card;
+pub mod chat;
+pub mod lorebook;
+pub mod macros;
+pub mod png;
+pub mod prompt;
 
-/// Minimal representation of a character profile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CharacterCard {
-    pub name: String,
-    pub description: String,
-    pub first_message: String,
-    pub spec: CardSpec,
-}
+pub use card::{
+    CardSpec, CharacterBook, CharacterBookEntry, CharacterCard, CharacterCardData,
+    TavernCardEnvelope,
+};
+pub use chat::{ChatHeader, ChatMessage, ChatTranscript, MessageRole};
+pub use lorebook::{LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks};
+pub use macros::{MacroContext, substitute_macros};
+pub use prompt::{PromptAssemblyConfig, PromptMessage, assemble_prompt, estimate_tokens};
 
-impl CharacterCard {
-    /// Creates a new character card with the given specification version.
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        first_message: impl Into<String>,
-        spec: CardSpec,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            description: description.into(),
-            first_message: first_message.into(),
-            spec,
-        }
-    }
-}
+use thiserror::Error;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Domain-level validation and parsing errors.
+#[derive(Debug, Error)]
+pub enum DomainError {
+    #[error("character name cannot be empty")]
+    EmptyCharacterName,
 
-    #[test]
-    fn creates_character_card() {
-        let card = CharacterCard::new("Seraphina", "An archivist.", "Welcome.", CardSpec::V2);
-        assert_eq!(card.name, "Seraphina");
-        assert_eq!(card.spec, CardSpec::V2);
-    }
+    #[error("invalid PNG signature or corrupted chunk structure")]
+    InvalidPng,
+
+    #[error("PNG does not contain character metadata (`ccv3` or `chara` tEXt chunk)")]
+    MissingCardMetadata,
+
+    #[error("failed to decode base64 character payload: {0}")]
+    InvalidBase64(#[from] base64::DecodeError),
+
+    #[error("invalid UTF-8 in character payload: {0}")]
+    InvalidUtf8(#[from] std::string::FromUtf8Error),
+
+    #[error("JSON serialization/deserialization error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("invalid JSONL chat line {line}: {message}")]
+    InvalidChatLine { line: usize, message: String },
 }

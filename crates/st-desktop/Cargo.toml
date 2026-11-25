@@ -1,0 +1,17 @@
+[package]
+name = "st-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+reqwest.workspace = true
+serde.workspace = true
+st-domain = { path = "../st-domain" }
+st-llm = { path = "../st-llm" }
+st-storage = { path = "../st-storage" }
+tauri.workspace = true
+tokio.workspace = true

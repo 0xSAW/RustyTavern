@@ -10,31 +10,29 @@
 
 | Phase | Name | Status | Progress |
 | :--- | :--- | :--- | :--- |
-| **Phase 0** | Foundation & Tooling | In Progress | 3 / 4 |
-| **Phase 1** | Storage & Data Compatibility | Not Started | 0 / 4 |
-| **Phase 2** | Core Server & Frontend Serving | Not Started | 0 / 3 |
-| **Phase 3** | Prompt Engine & Lorebooks | Not Started | 0 / 4 |
-| **Phase 4** | LLM API Connectors & Streaming | Not Started | 0 / 3 |
-| **Phase 5** | Extras, Extensions & Packaging | Not Started | 0 / 4 |
+| **Phase 0** | Foundation & Tooling | Complete | 4 / 4 |
+| **Phase 1** | Storage & Data Compatibility | In Progress | 3 / 4 |
+| **Phase 2** | Desktop App Shell (Tauri v2) & UI | Complete | 3 / 3 |
+| **Phase 3** | Prompt Engine & Lorebooks | In Progress | 3 / 4 |
+| **Phase 4** | LLM API Connectors & Streaming | In Progress | 2 / 3 |
+| **Phase 5** | Mode Launcher, Extras & Packaging | Not Started | 0 / 4 |
 
 ---
 
-## Current Milestone: Phase 0 — Foundation & Tooling
+## Current Milestone: Phase 2 Complete + Phase 3/4 Core Engine
 
-- [x] Initialize Cargo workspace (`st-domain`, `st-server`) and Git repository (`main`).
-- [x] Verify offline build and unit tests (`cargo test`, `cargo run -p st-server`).
-- [x] Configure Git identity (`0xSAW` / `dogegames20@gmail.com`) and create initial commit.
-- [x] Push `main` branch to `https://github.com/0xSAW/RustyTavern.git`.
-- [ ] Lock in Phase 1 architectural decisions (UI strategy, form factor, first module).
+- [x] `st-domain`: SillyTavern V1/V2/V3 Character Card models, PNG `chara`/`ccv3` parser/writer, `.jsonl` `ChatTranscript`, macro substitution (`macros.rs`), World Info scanner (`lorebook.rs`), and prompt assembler (`prompt.rs`).
+- [x] `st-storage`: `UserStore` for `data/<user>/characters`, `chats`, `worlds`, `settings.json`, and `secrets.json` (API keys) with in-place PNG card updates.
+- [x] `st-llm`: Streaming SSE client (`reqwest`) for OpenAI-compatible (Ollama/llama.cpp/vLLM/OpenAI), Anthropic Claude, and Google Gemini with user abort support.
+- [x] `st-desktop`: Tauri v2 desktop app + lightweight Chat Botting UI with token streaming, stop/regenerate, swipes (`◀/▶`), inline message edit/delete, and PNG card editing.
+- [ ] Remaining: `config.yaml` + multi-user switcher, exact `tiktoken` tokenizers, Text Completion adapters (KoboldCpp/oobabooga), and Phase 5 Mode Launcher.
 
 ---
 
-## Blockers / Pending User Input
+## Active Decisions
 
-1. **Design Decisions:**
-   - Frontend strategy (serve upstream SillyTavern `public/` UI vs. new UI).
-   - Form factor (standalone server first vs. Tauri v2 desktop app).
-   - First Phase 1 target (data parsers vs. Axum HTTP server).
+- **Form Factor:** Mode launcher at startup (Desktop App vs. Local Browser Server).
+- **Development Order:** Focus on the **Desktop App** first, then expose the local browser server mode once core app features are solid.
 
 ---
 

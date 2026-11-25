@@ -2,7 +2,7 @@
 
 > A high-performance, single-binary Rust port of [SillyTavern](https://github.com/SillyTavern/SillyTavern) designed for low memory footprint, zero Node.js dependencies, and clean modular architecture.
 
-![Status](https://img.shields.io/badge/status-Phase%200%20%E2%80%94%20Foundation-blue)
+![Status](https://img.shields.io/badge/status-Phase%203%20%26%204%20%E2%80%94%20Prompt%20Engine%20%26%20LLM%20Streaming-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
@@ -22,12 +22,12 @@
 
 | Phase | Milestone | Status | Tasks |
 | :--- | :--- | :--- | :---: |
-| **Phase 0** | Foundation & Tooling | 🔄 In Progress | `3 / 4` |
-| **Phase 1** | Storage & Data Compatibility | ⏳ Not Started | `0 / 4` |
-| **Phase 2** | Core Server & Frontend Serving | ⏳ Not Started | `0 / 3` |
-| **Phase 3** | Prompt Engine & Lorebooks | ⏳ Not Started | `0 / 4` |
-| **Phase 4** | LLM API Connectors & Streaming | ⏳ Not Started | `0 / 3` |
-| **Phase 5** | Extras, Extensions & Packaging | ⏳ Not Started | `0 / 4` |
+| **Phase 0** | Foundation & Tooling | ✅ Complete | `4 / 4` |
+| **Phase 1** | Storage & Data Compatibility | 🔄 In Progress | `3 / 4` |
+| **Phase 2** | Desktop App Shell (Tauri v2) & UI | ✅ Complete | `3 / 3` |
+| **Phase 3** | Prompt Engine & Lorebooks | 🔄 In Progress | `3 / 4` |
+| **Phase 4** | LLM API Connectors & Streaming | 🔄 In Progress | `2 / 3` |
+| **Phase 5** | Mode Launcher, Extras & Packaging | ⏳ Not Started | `0 / 4` |
 
 See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMAP.md](./ROADMAP.md) for technical details.
 
@@ -39,34 +39,35 @@ See [PROGRESS.md](./PROGRESS.md) for the live status & activity log, and [ROADMA
 - [x] Initialize Cargo workspace (`st-domain`, `st-server`) and Git repository (`main`)
 - [x] Verify offline build and initial unit tests (`cargo test`, `cargo run -p st-server`)
 - [x] Push initial repository to GitHub (`0xSAW/RustyTavern`)
-- [ ] Lock in Phase 1 architectural decisions & add core crates (`tokio`, `axum`, `serde`, `reqwest`, `tracing`)
+- [x] Add core async/HTTP/serialization crates (`tokio`, `axum`, `serde`, `tower-http`, `tracing`, `thiserror`) and `/api/ping` bootstrap
+- [x] Lock in architectural decisions: Desktop-first (`Tauri v2`) with a mode launcher (Desktop App vs. Local Browser Server) sharing `st-domain` / `st-server`
 
 ### Phase 1 — Storage & Data Compatibility
-- [ ] `config.yaml` and `settings.json` loader / writer
-- [ ] PNG metadata chunk (`tEXt` / `iTXt` `chara` & `ccv3`) parser and writer for V1/V2/V3 character cards
-- [ ] Streaming `.jsonl` chat history parser and atomic writer
-- [ ] Multi-user directory layout (`data/<user>/...`) matching upstream SillyTavern
+- [x] `settings.json` loader / writer (`st-storage`)
+- [x] PNG metadata chunk (`tEXt` `chara` & `ccv3`) parser and writer for V1/V2/V3 character cards (`st-domain`)
+- [x] `.jsonl` chat history parser and atomic writer (`st-domain`, `st-storage`)
+- [ ] `config.yaml` loader / writer and full multi-user account management (`data/<user>/...`)
 
-### Phase 2 — Core Server & Frontend Serving
-- [ ] Serve static web UI assets (`public/`)
-- [ ] Implement core REST endpoints (`/api/ping`, `/api/characters/*`, `/api/chats/*`, `/api/settings/*`)
-- [ ] Security middleware (CSRF protection, basic auth, IP whitelist)
+### Phase 2 — Desktop App Shell (Tauri v2) & UI
+- [x] Initialize Tauri v2 desktop shell (`st-desktop`) wired to `st-domain` and `st-storage`
+- [x] Lightweight zero-bloat Chat Botting UI (`crates/st-desktop/ui/`) with PNG card import, chat list, card inspector, and API settings
+- [x] Message editing, deletion, swipes (`◀/▶`), PNG card saving, and live streaming generation controls
 
 ### Phase 3 — Prompt Engine & Lorebooks (World Info)
-- [ ] Macro substitution engine (`{{user}}`, `{{char}}`, `{{random:...}}`, etc.)
-- [ ] World Info / Lorebook keyword & regex scanner with recursion and token budgeting
-- [ ] Tokenizer abstractions (`tiktoken-rs` / HuggingFace tokenizers)
-- [ ] Prompt assembly pipeline (system prompt, character card, lorebooks, chat history, post-history)
+- [x] Macro substitution engine (`{{user}}`, `{{char}}`, `{{random:...}}`, `{{roll:XdY}}`, etc.)
+- [x] World Info / Lorebook keyword & regex scanner with recursion and token budgeting
+- [ ] Exact model tokenizers (`tiktoken-rs` / HuggingFace tokenizers, currently using fast UTF-8 heuristic)
+- [x] Prompt assembly pipeline (system prompt, character card, lorebooks, chat history, post-history)
 
 ### Phase 4 — LLM API Connectors & Streaming
-- [ ] Unified SSE / WebSocket streaming proxy with request abort/cancellation
-- [ ] Chat Completion adapters (OpenAI-compatible, Anthropic Claude, Google Gemini, OpenRouter, Ollama)
-- [ ] Text Completion adapters (KoboldCpp, Text Generation WebUI, llama.cpp server)
+- [x] Unified SSE streaming client (`st-llm`) with abort/cancellation support
+- [x] Chat Completion adapters (OpenAI-compatible / Ollama / llama.cpp, OpenAI, Anthropic Claude, Google Gemini)
+- [ ] Text Completion adapters (KoboldCpp, Text Generation WebUI, llama.cpp raw `/completion`)
 
-### Phase 5 — Extras, Extensions & Packaging
+### Phase 5 — Mode Launcher, Extras & Packaging
+- [ ] Startup launcher allowing the user to choose **Desktop App** or **Local Browser Server**
 - [ ] Local vector / RAG support (embeddings & similarity search)
 - [ ] TTS / STT / Image Generation adapter endpoints
-- [ ] Optional Tauri v2 desktop / mobile wrapper
 - [ ] Cross-platform release builds (Windows `.exe`, Linux, macOS)
 
 ---
@@ -80,8 +81,11 @@ RustyTavern/
 ├── ROADMAP.md              # Phased development plan
 ├── PROGRESS.md             # Detailed milestone status & activity log
 └── crates/
-    ├── st-domain/          # Pure domain models (cards, chats, lorebooks, macros)
-    └── st-server/          # HTTP/WebSocket server binary and API layer
+    ├── st-domain/          # Pure domain models, PNG/JSONL parsers, macros, lorebooks, prompt builder
+    ├── st-storage/         # SillyTavern-compatible data/<user>/ atomic storage & secrets.json
+    ├── st-llm/             # Streaming LLM API connectors (OpenAI-compatible, Claude, Gemini)
+    ├── st-desktop/         # Tauri v2 desktop app + lightweight Chat Botting UI
+    └── st-server/          # HTTP/WebSocket server binary (Phase 5 browser mode)
 ```
 
 ---
@@ -89,9 +93,12 @@ RustyTavern/
 ## Quickstart
 
 ```powershell
-# Run unit tests
-cargo test --target-dir D:\Repos\RustyTavern\target
+# Run all workspace tests
+cargo test --offline --target-dir D:\Repos\RustyTavern\target
 
-# Run the server bootstrap
-cargo run -p st-server --target-dir D:\Repos\RustyTavern\target
+# Launch the RustyTavern Desktop App
+cargo run -p st-desktop --offline --target-dir D:\Repos\RustyTavern\target
+
+# Run the standalone HTTP server bootstrap
+cargo run -p st-server --offline --target-dir D:\Repos\RustyTavern\target
 ```
