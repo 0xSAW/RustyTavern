@@ -316,8 +316,40 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
     return formatted.replace(/@@RTMEDIA(\d+)@@/g, (_, idx) => mediaHtml[Number(idx)] ?? '');
 }
 
+function stripCensoredGenerationTags(raw) {
+    let s = String(raw || '');
+    s = s.replace(/<\/?s>|<\/?(?:eos|bos)>|\[\/?(?:EOS|BOS|PAD|SEP|CLS)\]|<\|im_end\|>|<\|im_start\|>(?:assistant|user|system)?|<\|eot_id\|>|<\|start_header_id\|>[^<]*<\|end_header_id\|>|<\|end_of_text\|>|<\|begin_of_text\|>|<end_of_turn>|<start_of_turn>(?:model|user)?|<\|endoftext\|>|<｜(?:end|begin)(?:▁| )of(?:▁| )sentence｜>|<\|(?:user|assistant|system)\|>|\[\/?INST\]|<<\/?SYS>>/gi, '');
+    const inst = state.formatting?.instruct;
+    if (inst) {
+        const seqs = [
+            inst.output_sequence,
+            inst.output_suffix,
+            inst.first_output_sequence,
+            inst.last_output_sequence,
+            inst.input_sequence,
+            inst.input_suffix,
+            inst.first_input_sequence,
+            inst.last_input_sequence,
+            inst.system_sequence,
+            inst.system_suffix,
+            inst.last_system_sequence,
+            inst.stop_sequence,
+            inst.story_string_prefix,
+            inst.story_string_suffix,
+        ];
+        for (const seq of seqs) {
+            const trimmed = String(seq || '').trim();
+            if (trimmed.length >= 2 && s.includes(trimmed)) {
+                s = s.split(trimmed).join('');
+            }
+        }
+    }
+    return s;
+}
+
 function renderMessageText(text, charName = '', { streaming = false } = {}) {
-    const macroText = substituteCardMacros(text, charName);
+    const cleaned = stripCensoredGenerationTags(text);
+    const macroText = substituteCardMacros(cleaned, charName);
     return formatRichTextSegment(macroText, { streaming, allowDetails: true });
 }
 
@@ -738,7 +770,7 @@ function closeActiveChat() {
 }
 
 function updateLiveGenerationStatus() {
-    const elapsedSec = state.genStartMs ? ((performance.now() - state.genStartMs) / 1000).toFixed(1) : '0.0';
+    const elapsedSec = state.genStartMs ? Math.floor((performance.now() - state.genStartMs) / 1000) : 0;
     const prov = state.settings?.api_provider || '';
     const model = state.settings?.model || '';
     const icon = getProviderIconSvg(prov, model);
@@ -806,11 +838,12 @@ function renderMessageTraceHtml(msg) {
         const promptTok = Number(ex.prompt_tokens ?? 0);
         const compTok = Number(ex.completion_tokens ?? 0);
         const totalTok = Number(ex.total_tokens ?? (promptTok + compTok));
+        const outTok = compTok > 0 ? compTok : totalTok;
         const elapsedMs = Number(ex.elapsed_ms ?? 0);
-        const timePart = elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : '';
+        const elapsedSec = Math.round(elapsedMs / 1000);
         const prov = ex.provider ? ` (${ex.provider})` : '';
-        const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${(elapsedMs / 1000).toFixed(2)}s` : ''}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
-        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${estPrefix}${totalTok} tok</span></span></div>`;
+        const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${elapsedSec}s` : ''}\nOutput: ${estPrefix}${outTok} tok`;
+        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${estPrefix}${outTok} tok</span></span></div>`;
     }
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
@@ -879,7 +912,7 @@ function renderChatMessages() {
                     </div>
                     <div class="mes_text">${renderMessageText(state.streamingText, macroCharName, { streaming: true })}</div>
                     ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0.0s…</span></span></div>
+                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0s…</span></span></div>
                 </div>
             `;
             frag.appendChild(draft);
@@ -1008,7 +1041,7 @@ function renderChatMessages() {
                 <div class="ch_name"><span class="name_text">${esc(defaultSpeaker.name)}</span></div>
                 <div class="mes_text">${renderMessageText(state.streamingText, defaultSpeaker.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0.0s…</span></span></div>
+                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0s…</span></span></div>
             </div>
         `;
         frag.appendChild(draft);
