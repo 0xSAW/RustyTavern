@@ -1,0 +1,661 @@
+//! SillyTavern-compatible Advanced Text Formatting, Instruct Mode,
+//! Context Templates, System Prompt presets, Reasoning, and Local LLM
+//! Sampler Profiles.
+
+use serde::{Deserialize, Serialize};
+
+use crate::{MacroContext, MessageRole, PromptMessage, substitute_macros};
+
+/// Context template schema matching `default/content/presets/context/*.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContextTemplate {
+    pub name: String,
+    pub story_string: String,
+    pub example_separator: String,
+    pub chat_start: String,
+    pub use_stop_strings: bool,
+    pub names_as_stop_strings: bool,
+    pub story_string_position: i32,
+    pub story_string_depth: i32,
+    pub story_string_role: i32,
+    pub always_force_name2: bool,
+    pub trim_sentences: bool,
+    pub single_line: bool,
+}
+
+impl Default for ContextTemplate {
+    fn default() -> Self {
+        Self {
+            name: "Default".to_string(),
+            story_string: "{{#if system}}{{system}}\n{{/if}}{{#if wiBefore}}{{wiBefore}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}{{#if personality}}{{char}}'s personality: {{personality}}\n{{/if}}{{#if scenario}}Scenario: {{scenario}}\n{{/if}}{{#if wiAfter}}{{wiAfter}}\n{{/if}}{{#if persona}}{{persona}}\n{{/if}}{{trim}}".to_string(),
+            example_separator: "***".to_string(),
+            chat_start: "***".to_string(),
+            use_stop_strings: false,
+            names_as_stop_strings: true,
+            story_string_position: 0,
+            story_string_depth: 1,
+            story_string_role: 0,
+            always_force_name2: true,
+            trim_sentences: false,
+            single_line: false,
+        }
+    }
+}
+
+/// Instruct Mode template schema matching `default/content/presets/instruct/*.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InstructTemplate {
+    pub name: String,
+    pub input_sequence: String,
+    pub input_suffix: String,
+    pub output_sequence: String,
+    pub output_suffix: String,
+    pub system_sequence: String,
+    pub system_suffix: String,
+    pub first_input_sequence: String,
+    pub last_input_sequence: String,
+    pub first_output_sequence: String,
+    pub last_output_sequence: String,
+    pub last_system_sequence: String,
+    pub story_string_prefix: String,
+    pub story_string_suffix: String,
+    pub stop_sequence: String,
+    pub user_alignment_message: String,
+    pub activation_regex: String,
+    pub names_behavior: String,
+    pub wrap: bool,
+    #[serde(rename = "macro")]
+    pub macro_replace: bool,
+    pub skip_examples: bool,
+    pub system_same_as_user: bool,
+    pub sequences_as_stop_strings: bool,
+}
+
+impl Default for InstructTemplate {
+    fn default() -> Self {
+        Self {
+            name: "ChatML".to_string(),
+            input_sequence: "<|im_start|>user".to_string(),
+            input_suffix: "<|im_end|>\n".to_string(),
+            output_sequence: "<|im_start|>assistant".to_string(),
+            output_suffix: "<|im_end|>\n".to_string(),
+            system_sequence: "<|im_start|>system".to_string(),
+            system_suffix: "<|im_end|>\n".to_string(),
+            first_input_sequence: String::new(),
+            last_input_sequence: String::new(),
+            first_output_sequence: String::new(),
+            last_output_sequence: String::new(),
+            last_system_sequence: String::new(),
+            story_string_prefix: "<|im_start|>system".to_string(),
+            story_string_suffix: "<|im_end|>\n".to_string(),
+            stop_sequence: "<|im_end|>".to_string(),
+            user_alignment_message: String::new(),
+            activation_regex: String::new(),
+            names_behavior: "force".to_string(),
+            wrap: true,
+            macro_replace: true,
+            skip_examples: false,
+            system_same_as_user: false,
+            sequences_as_stop_strings: true,
+        }
+    }
+}
+
+/// System Prompt preset schema matching `default/content/presets/sysprompt/*.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SysPromptPreset {
+    pub name: String,
+    pub content: String,
+    pub post_history: String,
+}
+
+impl Default for SysPromptPreset {
+    fn default() -> Self {
+        Self {
+            name: "Roleplay - Immersive".to_string(),
+            content: "[System note: Write one reply only. Do not decide what {{user}} says or does. Write at least one paragraph, up to four. Be descriptive and immersive, providing vivid details about {{char}}'s actions, emotions, and the environment. Write with a high degree of complexity and burstiness. Do not repeat this message.]".to_string(),
+            post_history: String::new(),
+        }
+    }
+}
+
+/// Reasoning tag preset schema matching `default/content/presets/reasoning/*.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ReasoningPreset {
+    pub name: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub separator: String,
+}
+
+/// Local LLM sampler parameters matching SillyTavern's `textgen` presets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SamplerProfile {
+    pub name: String,
+    pub temp: f32,
+    pub top_p: f32,
+    pub top_k: u32,
+    pub min_p: f32,
+    pub typical_p: f32,
+    pub rep_pen: f32,
+    pub rep_pen_range: u32,
+    pub freq_pen: f32,
+    pub presence_pen: f32,
+    pub mirostat_mode: u8,
+    pub mirostat_tau: f32,
+    pub mirostat_eta: f32,
+    pub do_sample: bool,
+    pub ban_eos_token: bool,
+    pub skip_special_tokens: bool,
+    pub streaming: bool,
+}
+
+impl Default for SamplerProfile {
+    fn default() -> Self {
+        Self {
+            name: "Default".to_string(),
+            temp: 0.8,
+            top_p: 0.95,
+            top_k: 0,
+            min_p: 0.05,
+            typical_p: 1.0,
+            rep_pen: 1.1,
+            rep_pen_range: 0,
+            freq_pen: 0.0,
+            presence_pen: 0.0,
+            mirostat_mode: 0,
+            mirostat_tau: 5.0,
+            mirostat_eta: 0.1,
+            do_sample: true,
+            ban_eos_token: false,
+            skip_special_tokens: true,
+            streaming: true,
+        }
+    }
+}
+
+/// Complete Advanced Text Formatting & Local LLM profile state for a user.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AdvancedFormattingConfig {
+    pub context_preset: String,
+    pub context: ContextTemplate,
+    pub instruct_enabled: bool,
+    pub instruct_bind_to_context: bool,
+    pub instruct_preset: String,
+    pub instruct: InstructTemplate,
+    pub sysprompt_enabled: bool,
+    pub sysprompt_preset: String,
+    pub sysprompt: SysPromptPreset,
+    pub reasoning_preset: String,
+    pub reasoning: ReasoningPreset,
+    pub reasoning_auto_parse: bool,
+    pub reasoning_auto_expand: bool,
+    pub reasoning_show_hidden: bool,
+    pub reasoning_add_to_prompts: bool,
+    pub collapse_newlines: bool,
+    pub trim_spaces: bool,
+    pub custom_stopping_strings: String,
+    pub custom_stopping_strings_macro: bool,
+    pub tokenizer: i32,
+    pub token_padding: i32,
+    #[serde(default = "default_chat_preset")]
+    pub chat_preset: String,
+    pub sampler_preset: String,
+    pub sampler: SamplerProfile,
+    /// When true, sends formatted Instruct / Context prompt to raw `/completions` endpoint
+    /// instead of OpenAI Chat Completions `/chat/completions`.
+    pub use_text_completion: bool,
+}
+
+fn default_chat_preset() -> String {
+    "Default".to_string()
+}
+
+impl Default for AdvancedFormattingConfig {
+    fn default() -> Self {
+        Self {
+            context_preset: "Default".to_string(),
+            context: ContextTemplate::default(),
+            instruct_enabled: false,
+            instruct_bind_to_context: true,
+            instruct_preset: "ChatML".to_string(),
+            instruct: InstructTemplate::default(),
+            sysprompt_enabled: true,
+            sysprompt_preset: "Roleplay - Immersive".to_string(),
+            sysprompt: SysPromptPreset::default(),
+            reasoning_preset: "DeepSeek".to_string(),
+            reasoning: ReasoningPreset {
+                name: "DeepSeek".to_string(),
+                prefix: "<think>\n".to_string(),
+                suffix: "\n</think>".to_string(),
+                separator: "\n\n".to_string(),
+            },
+            reasoning_auto_parse: true,
+            reasoning_auto_expand: false,
+            reasoning_show_hidden: false,
+            reasoning_add_to_prompts: false,
+            collapse_newlines: false,
+            trim_spaces: true,
+            custom_stopping_strings: "[]".to_string(),
+            custom_stopping_strings_macro: true,
+            tokenizer: 99,
+            token_padding: 0,
+            chat_preset: "Default".to_string(),
+            sampler_preset: "Default".to_string(),
+            sampler: SamplerProfile::default(),
+            use_text_completion: false,
+        }
+    }
+}
+
+/// Inputs used to evaluate a SillyTavern `ContextTemplate.story_string`.
+#[derive(Debug, Clone, Default)]
+pub struct StoryStringParts<'a> {
+    pub anchor_before: &'a str,
+    pub system: &'a str,
+    pub wi_before: &'a str,
+    pub description: &'a str,
+    pub personality: &'a str,
+    pub scenario: &'a str,
+    pub wi_after: &'a str,
+    pub persona: &'a str,
+    pub anchor_after: &'a str,
+    pub mes_examples: &'a str,
+    pub char_name: &'a str,
+    pub user_name: &'a str,
+}
+
+/// Evaluates SillyTavern's Handlebars-style `{{#if field}}...{{/if}}` and
+/// `{{field}}` placeholders in `template`.
+pub fn render_story_string(template: &str, parts: &StoryStringParts<'_>) -> String {
+    let fields: [(&str, &str); 13] = [
+        ("anchorBefore", parts.anchor_before),
+        ("system", parts.system),
+        ("wiBefore", parts.wi_before),
+        ("description", parts.description),
+        ("personality", parts.personality),
+        ("scenario", parts.scenario),
+        ("wiAfter", parts.wi_after),
+        ("persona", parts.persona),
+        ("anchorAfter", parts.anchor_after),
+        ("mesExamples", parts.mes_examples),
+        ("mesExamplesRaw", parts.mes_examples),
+        ("char", parts.char_name),
+        ("user", parts.user_name),
+    ];
+
+    let mut out = template.to_string();
+
+    // Process `{{#if field}}...{{/if}}` blocks cleanly (iterating until fixed point).
+    for _ in 0..16 {
+        let Some(start) = out.find("{{#if ") else {
+            break;
+        };
+        let after_if = &out[start + 6..];
+        let Some(tag_end_rel) = after_if.find("}}") else {
+            break;
+        };
+        let key = after_if[..tag_end_rel].trim();
+        let body_start = start + 6 + tag_end_rel + 2;
+        let Some(close_rel) = out[body_start..].find("{{/if}}") else {
+            break;
+        };
+        let body = &out[body_start..body_start + close_rel];
+        let close_end = body_start + close_rel + 7;
+
+        let val = fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+            .unwrap_or("");
+        let replacement = if !val.trim().is_empty() {
+            body.to_string()
+        } else {
+            String::new()
+        };
+        out.replace_range(start..close_end, &replacement);
+    }
+
+    for (key, val) in fields {
+        out = out.replace(&format!("{{{{{key}}}}}"), val);
+    }
+
+    if out.contains("{{trim}}") {
+        out = out.replace("{{trim}}", "");
+        out = out.trim().to_string();
+    }
+
+    out.trim().to_string()
+}
+
+/// Formats a sequence prefix/suffix with optional newline wrapping and macro expansion.
+fn format_seq(seq: &str, wrap: bool, macro_replace: bool, macro_ctx: &MacroContext<'_>) -> String {
+    if seq.is_empty() {
+        return String::new();
+    }
+    let expanded = if macro_replace {
+        substitute_macros(seq, macro_ctx)
+    } else {
+        seq.to_string()
+    };
+    if wrap && !expanded.ends_with('\n') {
+        format!("{expanded}\n")
+    } else {
+        expanded
+    }
+}
+
+/// Formats an assembled prompt (`PromptMessage` list) into a raw Text Completion string
+/// using SillyTavern's `InstructTemplate` & `ContextTemplate` for local LLM backends.
+pub fn format_completion_prompt(
+    messages: &[PromptMessage],
+    fmt: &AdvancedFormattingConfig,
+    macro_ctx: &MacroContext<'_>,
+) -> String {
+    let inst = &fmt.instruct;
+    let wrap = inst.wrap;
+    let do_macro = inst.macro_replace;
+    let mut out = String::new();
+
+    if !fmt.instruct_enabled {
+        for msg in messages {
+            let prefix = match msg.role {
+                MessageRole::System => String::new(),
+                MessageRole::User => format!("{}: ", macro_ctx.user_name),
+                MessageRole::Assistant => format!("{}: ", macro_ctx.char_name),
+            };
+            out.push_str(&prefix);
+            out.push_str(&msg.content);
+            out.push_str("\n\n");
+        }
+        if fmt.context.always_force_name2 {
+            out.push_str(&format!("{}:", macro_ctx.char_name));
+        }
+        return out;
+    }
+
+    let first_user_idx = messages.iter().position(|m| m.role == MessageRole::User);
+    let last_user_idx = messages.iter().rposition(|m| m.role == MessageRole::User);
+    let first_bot_idx = messages.iter().position(|m| m.role == MessageRole::Assistant);
+    let last_bot_idx = messages.iter().rposition(|m| m.role == MessageRole::Assistant);
+
+    let mut story_done = false;
+    let mut chat_started = false;
+
+    for (i, msg) in messages.iter().enumerate() {
+        match msg.role {
+            MessageRole::System => {
+                if !story_done {
+                    story_done = true;
+                    out.push_str(&format_seq(
+                        &inst.story_string_prefix,
+                        wrap,
+                        do_macro,
+                        macro_ctx,
+                    ));
+                    out.push_str(&msg.content);
+                    let suffix = if inst.story_string_suffix.is_empty() {
+                        inst.system_suffix.as_str()
+                    } else {
+                        inst.story_string_suffix.as_str()
+                    };
+                    out.push_str(&format_seq(suffix, wrap, do_macro, macro_ctx));
+                } else {
+                    let seq = if i + 1 == messages.len() && !inst.last_system_sequence.is_empty() {
+                        &inst.last_system_sequence
+                    } else if inst.system_same_as_user {
+                        &inst.input_sequence
+                    } else {
+                        &inst.system_sequence
+                    };
+                    let suf = if inst.system_same_as_user {
+                        &inst.input_suffix
+                    } else {
+                        &inst.system_suffix
+                    };
+                    out.push_str(&format_seq(seq, wrap, do_macro, macro_ctx));
+                    out.push_str(&msg.content);
+                    out.push_str(&format_seq(suf, wrap, do_macro, macro_ctx));
+                }
+            }
+            MessageRole::User => {
+                if !chat_started {
+                    chat_started = true;
+                    if !fmt.context.chat_start.is_empty() {
+                        out.push_str(&substitute_macros(&fmt.context.chat_start, macro_ctx));
+                        out.push('\n');
+                    }
+                }
+                let seq = if Some(i) == first_user_idx && !inst.first_input_sequence.is_empty() {
+                    &inst.first_input_sequence
+                } else if Some(i) == last_user_idx && !inst.last_input_sequence.is_empty() {
+                    &inst.last_input_sequence
+                } else {
+                    &inst.input_sequence
+                };
+                out.push_str(&format_seq(seq, wrap, do_macro, macro_ctx));
+                if inst.names_behavior == "always" {
+                    out.push_str(&format!("{}: ", macro_ctx.user_name));
+                }
+                out.push_str(&msg.content);
+                out.push_str(&format_seq(&inst.input_suffix, wrap, do_macro, macro_ctx));
+            }
+            MessageRole::Assistant => {
+                if !chat_started {
+                    chat_started = true;
+                    if !fmt.context.chat_start.is_empty() {
+                        out.push_str(&substitute_macros(&fmt.context.chat_start, macro_ctx));
+                        out.push('\n');
+                    }
+                }
+                let seq = if Some(i) == first_bot_idx && !inst.first_output_sequence.is_empty() {
+                    &inst.first_output_sequence
+                } else if Some(i) == last_bot_idx && !inst.last_output_sequence.is_empty() {
+                    &inst.last_output_sequence
+                } else {
+                    &inst.output_sequence
+                };
+                out.push_str(&format_seq(seq, wrap, do_macro, macro_ctx));
+                if inst.names_behavior == "always" {
+                    out.push_str(&format!("{}: ", macro_ctx.char_name));
+                }
+                out.push_str(&msg.content);
+                out.push_str(&format_seq(&inst.output_suffix, wrap, do_macro, macro_ctx));
+            }
+        }
+    }
+
+    // Trailing generation prompt for the assistant reply
+    let gen_seq = if inst.last_output_sequence.is_empty() {
+        &inst.output_sequence
+    } else {
+        &inst.last_output_sequence
+    };
+    out.push_str(&format_seq(gen_seq, wrap, do_macro, macro_ctx));
+    if inst.names_behavior == "always" || fmt.context.always_force_name2 {
+        out.push_str(&format!("{}:", macro_ctx.char_name));
+    }
+
+    out
+}
+
+/// Collects deduplicated stopping strings from custom JSON array, instruct sequences,
+/// context separators, and character/user names.
+pub fn collect_stop_strings(
+    fmt: &AdvancedFormattingConfig,
+    macro_ctx: &MacroContext<'_>,
+) -> Vec<String> {
+    let mut stops: Vec<String> = Vec::new();
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !stops.contains(&s) {
+            stops.push(s);
+        }
+    };
+
+    if let Ok(custom) = serde_json::from_str::<Vec<String>>(&fmt.custom_stopping_strings) {
+        for raw in custom {
+            let val = if fmt.custom_stopping_strings_macro {
+                substitute_macros(&raw, macro_ctx)
+            } else {
+                raw
+            };
+            push_unique(val);
+        }
+    }
+
+    if fmt.instruct_enabled {
+        let inst = &fmt.instruct;
+        if !inst.stop_sequence.is_empty() {
+            push_unique(substitute_macros(&inst.stop_sequence, macro_ctx));
+        }
+        if inst.sequences_as_stop_strings {
+            for seq in [&inst.input_sequence, &inst.output_sequence, &inst.system_sequence] {
+                if !seq.trim().is_empty() {
+                    push_unique(substitute_macros(seq, macro_ctx));
+                }
+            }
+        }
+    }
+
+    if fmt.context.use_stop_strings {
+        if !fmt.context.chat_start.trim().is_empty() {
+            push_unique(substitute_macros(&fmt.context.chat_start, macro_ctx));
+        }
+        if !fmt.context.example_separator.trim().is_empty() {
+            push_unique(substitute_macros(&fmt.context.example_separator, macro_ctx));
+        }
+    }
+
+    if fmt.context.names_as_stop_strings && fmt.use_text_completion {
+        if !macro_ctx.user_name.trim().is_empty() {
+            push_unique(format!("\n{}:", macro_ctx.user_name));
+        }
+        if !macro_ctx.char_name.trim().is_empty() {
+            push_unique(format!("\n{}:", macro_ctx.char_name));
+        }
+    }
+
+    stops
+}
+
+/// Applies SillyTavern output cleanup rules (single line, collapse newlines,
+/// trim spaces, and trim incomplete trailing sentences).
+pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
+    let mut text = raw.to_string();
+
+    if fmt.instruct_enabled && !fmt.instruct.stop_sequence.is_empty()
+        && let Some(pos) = text.find(&fmt.instruct.stop_sequence)
+    {
+        text.truncate(pos);
+    }
+
+    if fmt.context.single_line
+        && let Some(line) = text.lines().find(|l| !l.trim().is_empty())
+    {
+        text = line.to_string();
+    }
+
+    if fmt.collapse_newlines {
+        while text.contains("\n\n\n") {
+            text = text.replace("\n\n\n", "\n\n");
+        }
+    }
+
+    if fmt.trim_spaces {
+        text = text.trim().to_string();
+    }
+
+    if fmt.context.trim_sentences {
+        text = trim_incomplete_sentence(&text);
+    }
+
+    text
+}
+
+fn trim_incomplete_sentence(text: &str) -> String {
+    let terminators = ['.', '!', '?', '…', '"', '”', '*', ')', ']'];
+    if text.chars().last().is_some_and(|c| terminators.contains(&c)) {
+        return text.to_string();
+    }
+    if let Some(idx) = text.rfind(['.', '!', '?', '…']) {
+        let mut end = idx + 1;
+        while let Some(ch) = text[end..].chars().next() {
+            if matches!(ch, '"' | '”' | '*' | ')' | ']') {
+                end += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        return text[..end].trim_end().to_string();
+    }
+    text.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CardSpec, CharacterCard};
+
+    #[test]
+    fn renders_story_string_with_conditionals_and_trim() {
+        let tpl = ContextTemplate::default().story_string;
+        let out = render_story_string(
+            &tpl,
+            &StoryStringParts {
+                system: "Be creative.",
+                description: "A scholar.",
+                char_name: "Seraphina",
+                user_name: "Alex",
+                ..Default::default()
+            },
+        );
+        assert!(out.contains("Be creative."));
+        assert!(out.contains("A scholar."));
+        assert!(!out.contains("Scenario:"));
+        assert!(!out.contains("{{"));
+    }
+
+    #[test]
+    fn formats_chatml_instruct_and_collects_stop_strings() {
+        let card = CharacterCard::new("Seraphina", "Archivist", "Hi", CardSpec::V3).unwrap();
+        let macro_ctx = MacroContext::from_card(&card, "Alex", "");
+        let mut fmt = AdvancedFormattingConfig::default();
+        fmt.instruct_enabled = true;
+        fmt.custom_stopping_strings = r#"["{{user}}:", "END"]"#.to_string();
+
+        let msgs = vec![
+            PromptMessage {
+                role: MessageRole::System,
+                content: "System block".to_string(),
+            },
+            PromptMessage {
+                role: MessageRole::User,
+                content: "Hello!".to_string(),
+            },
+        ];
+
+        let rendered = format_completion_prompt(&msgs, &fmt, &macro_ctx);
+        assert!(rendered.contains("<|im_start|>system\nSystem block<|im_end|>"));
+        assert!(rendered.contains("<|im_start|>user\nHello!<|im_end|>"));
+        assert!(rendered.ends_with("<|im_start|>assistant\nSeraphina:"));
+
+        let stops = collect_stop_strings(&fmt, &macro_ctx);
+        assert!(stops.contains(&"Alex:".to_string()));
+        assert!(stops.contains(&"<|im_end|>".to_string()));
+    }
+
+    #[test]
+    fn post_processes_incomplete_sentences_and_newlines() {
+        let mut fmt = AdvancedFormattingConfig::default();
+        fmt.collapse_newlines = true;
+        fmt.context.trim_sentences = true;
+        let cleaned = post_process_reply("Hello there!\n\n\nThis is cut off", &fmt);
+        assert_eq!(cleaned, "Hello there!");
+    }
+}

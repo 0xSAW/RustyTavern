@@ -3,193 +3,529 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RustyTavern</title>
+  <title>RustyTavern — SAW MODERN UI</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
-  <div class="app-shell">
-    <!-- Left Sidebar: Characters & Chats -->
-    <aside class="sidebar">
-      <header class="brand">
-        <div class="brand-title">RustyTavern</div>
-        <span class="badge">Desktop v0.1</span>
-      </header>
+<body class="ccm-sidebar-nav ccm-rework-menu ccm-clean-ui ccm-fullscreen-st ccm-hide-assistant">
+  <!-- Background Layer -->
+  <div id="bg1"></div>
+  <div id="bg_overlay"></div>
 
-      <div class="sidebar-actions">
-        <button id="btn-new-char" class="btn primary">+ New Card</button>
-        <label class="btn secondary file-btn">
-          Import PNG
-          <input id="input-import-png" type="file" accept=".png,image/png" hidden />
-        </label>
+  <!-- SillyTavern-Style Drawers -->
+  <div id="top-settings-holder">
+
+    <!-- Generation / AI Response Configuration + Sampler Profiles -->
+    <div id="left-nav-panel" class="drawer-content fillLeft closedDrawer" aria-label="Generation Settings">
+      <div class="rt-drawer-head">
+        <h3>🎛️ AI Response Configuration</h3>
+        <span class="ccm-pill">Generation</span>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
-
-      <input id="char-search" class="search-input" type="search" placeholder="Filter characters..." />
-
-      <div class="section-label">Characters</div>
-      <ul id="character-list" class="list"></ul>
-
-      <div class="section-row">
-        <span class="section-label">Chats</span>
-        <button id="btn-new-chat" class="btn tiny">+ New Chat</button>
+      <div class="rt-drawer-body">
+        <div class="rt-panel-section">
+          <div class="rt-section-title">Chat Generation Preset (Chat Completion)</div>
+          <div class="rt-af-preset-row">
+            <select id="gen-chat-preset" class="ccm-field-input"></select>
+            <button type="button" id="gen-chat-save" class="ccm-btn-xs" title="Save current parameters into Chat Generation preset">💾</button>
+            <button type="button" id="gen-chat-saveas" class="ccm-btn-xs" title="Save as new Chat Generation preset">＋</button>
+            <button type="button" id="gen-chat-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+          </div>
+          <div class="rt-section-title" style="margin-top:4px">Local LLM Sampler Profile (TextGen)</div>
+          <div class="rt-af-preset-row">
+            <select id="gen-sampler-preset" class="ccm-field-input"></select>
+            <button type="button" id="gen-sampler-save" class="ccm-btn-xs" title="Save current values into preset">💾</button>
+            <button type="button" id="gen-sampler-saveas" class="ccm-btn-xs" title="Save as new sampler preset">＋</button>
+            <button type="button" id="gen-sampler-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+          </div>
+          <label class="rt-range-row">
+            <span>Temperature <strong id="gen-temp-val">0.80</strong></span>
+            <input type="range" id="gen-temp" min="0" max="2" step="0.05" value="0.8" />
+          </label>
+          <label class="rt-range-row">
+            <span>Context Size (Tokens) <strong id="gen-ctx-val">4096</strong></span>
+            <input type="range" id="gen-ctx" min="512" max="131072" step="256" value="4096" />
+          </label>
+          <label class="rt-range-row">
+            <span>Max Response Length <strong id="gen-max-val">512</strong></span>
+            <input type="range" id="gen-max" min="32" max="16384" step="32" value="512" />
+          </label>
+          <label class="rt-range-row">
+            <span>Top P <strong id="gen-topp-val">0.95</strong></span>
+            <input type="range" id="gen-topp" min="0" max="1" step="0.01" value="0.95" />
+          </label>
+          <label class="rt-range-row">
+            <span>Min P <strong id="gen-minp-val">0.05</strong></span>
+            <input type="range" id="gen-minp" min="0" max="1" step="0.01" value="0.05" />
+          </label>
+          <label class="rt-range-row">
+            <span>Top K (0 = off) <strong id="gen-topk-val">0</strong></span>
+            <input type="range" id="gen-topk" min="0" max="200" step="1" value="0" />
+          </label>
+          <label class="rt-range-row">
+            <span>Repetition Penalty <strong id="gen-rep-val">1.10</strong></span>
+            <input type="range" id="gen-rep" min="1" max="1.5" step="0.01" value="1.1" />
+          </label>
+          <label class="rt-range-row">
+            <span>Frequency Penalty <strong id="gen-freq-val">0.00</strong></span>
+            <input type="range" id="gen-freq" min="-2" max="2" step="0.05" value="0" />
+          </label>
+          <label class="rt-range-row">
+            <span>Presence Penalty <strong id="gen-pres-val">0.00</strong></span>
+            <input type="range" id="gen-pres" min="-2" max="2" step="0.05" value="0" />
+          </label>
+          <div class="ccm-ext-row">
+            <label for="gen-stream">Stream Tokens</label>
+            <input type="checkbox" id="gen-stream" checked />
+          </div>
+          <button type="button" id="gen-save-btn" class="ccm-btn-primary ccm-btn-wide">Save Generation &amp; Samplers</button>
+        </div>
       </div>
-      <ul id="chat-list" class="list chats-list"></ul>
-    </aside>
+    </div>
 
-    <!-- Center Stage: Chat Stream & Composer -->
-    <main class="chat-stage">
-      <header class="chat-header">
-        <div class="chat-title-group">
-          <img id="active-avatar" class="avatar-sm" alt="" />
-          <div>
-            <h1 id="active-char-name">Select a character</h1>
-            <p id="active-chat-name" class="muted">No chat loaded</p>
+    <!-- API Connections & Local LLM Quick Profiles -->
+    <div id="rm_api_block" class="drawer-content closedDrawer" aria-label="API Connections">
+      <div class="rt-drawer-head">
+        <h3>🔌 API Connections &amp; Local LLMs</h3>
+        <span class="ccm-pill">LLM Backend</span>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
+      </div>
+      <div class="rt-drawer-body">
+        <div class="rt-panel-section">
+          <div class="rt-section-title">Quick-Fill Endpoints (Local &amp; DeepSeek)</div>
+          <div class="rt-quick-endpoints">
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek Chat</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-reasoner">DeepSeek Reasoner</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:11434/v1" data-model="llama3.2">Ollama (:11434)</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:8080/v1" data-model="local-model">llama.cpp (:8080)</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:1234/v1" data-model="local-model">LM Studio (:1234)</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:5001/v1" data-model="koboldcpp">KoboldCpp (:5001)</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:5000/v1" data-model="default">oobabooga (:5000)</button>
+            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai-compatible" data-url="http://127.0.0.1:8000/v1" data-model="default">vLLM (:8000)</button>
           </div>
         </div>
-        <div class="header-actions">
-          <span id="gen-status" class="muted"></span>
-          <button id="btn-regen" class="btn secondary">↻ Regenerate</button>
-          <button id="btn-toggle-inspector" class="btn secondary">Inspector &amp; API</button>
+
+        <form id="api-settings-form" class="rt-form-stack">
+          <label class="ccm-form-label">API Provider / Dialect
+            <select id="api-provider" class="ccm-field-input">
+              <option value="openai-compatible">OpenAI-Compatible (Ollama / llama.cpp / KoboldCpp / LM Studio / vLLM)</option>
+              <option value="deepseek">DeepSeek API (deepseek-chat / deepseek-reasoner)</option>
+              <option value="openai">OpenAI</option>
+              <option value="anthropic">Anthropic Claude</option>
+              <option value="gemini">Google Gemini</option>
+            </select>
+          </label>
+          <label class="ccm-form-label">Endpoint URL
+            <input id="api-endpoint" type="url" class="ccm-field-input" placeholder="https://api.deepseek.com/v1 or http://127.0.0.1:11434/v1" />
+          </label>
+          <label class="ccm-form-label">API Key (per-machine isolated storage)
+            <div style="display:flex;gap:6px;align-items:center">
+              <input id="api-key" type="password" class="ccm-field-input" style="flex:1" placeholder="Optional for local LLMs; or set DEEPSEEK_API_KEY / secrets.local.json" />
+              <button type="button" id="api-key-clear" class="ccm-btn-sm ccm-btn-danger-ghost" title="Remove saved key for this provider on this machine">Clear</button>
+            </div>
+          </label>
+          <label class="ccm-form-label">Model ID
+            <input id="api-model" type="text" class="ccm-field-input" placeholder="deepseek-chat / deepseek-reasoner / llama3.2 / gpt-4o" />
+          </label>
+          <div class="ccm-ext-row">
+            <label for="api-text-completion" title="Send formatted Instruct/Context text prompt to /completions instead of /chat/completions for local OpenAI-compatible servers">
+              Use Text Completion Mode (<code>/completions</code> with Instruct &amp; Context formatting)
+            </label>
+            <input type="checkbox" id="api-text-completion" />
+          </div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="submit" class="ccm-btn-primary">Save &amp; Apply Connection</button>
+            <span id="api-status" class="ccm-muted"></span>
+          </div>
+        </form>
+
+        <div id="api-machine-box" class="rt-panel-section">
+          <div class="rt-section-title">
+            <span>🔐 Per-Machine Secrets Isolation</span>
+            <span id="api-machine-badge" class="ccm-pill">Loading…</span>
+          </div>
+          <p id="api-machine-path" class="ccm-muted" style="margin:0;font-size:0.75rem;word-break:break-all"></p>
+          <div id="api-machine-providers" class="rt-quick-endpoints"></div>
         </div>
-      </header>
+      </div>
+    </div>
 
-      <section id="message-stream" class="message-stream"></section>
-
-      <footer class="composer-wrap">
-        <textarea
-          id="composer"
-          rows="2"
-          placeholder="Message your character... (Enter to send, Shift+Enter for newline)"
-        ></textarea>
-        <button id="btn-send" class="btn primary send-btn">Send</button>
-        <button id="btn-stop" class="btn danger send-btn hidden">Stop</button>
-      </footer>
-    </main>
-
-    <!-- Right Inspector: Card Editor & Model Settings -->
-    <aside id="inspector" class="inspector">
-      <div class="tabs">
-        <button class="tab active" data-tab="card">Card</button>
-        <button class="tab" data-tab="settings">Model / API</button>
+    <!-- Advanced Formatting (Full SillyTavern 3-Column Port) -->
+    <div id="AdvancedFormatting" class="drawer-content rt-af-drawer closedDrawer" aria-label="Advanced Formatting">
+      <div class="rt-drawer-head">
+        <h3>𝐀 Advanced Text Formatting</h3>
+        <span class="ccm-pill">Local LLM Profiles</span>
+        <div class="rt-af-head-actions">
+          <button type="button" id="af-preview-prompt" class="ccm-btn-sm">👁 Preview Prompt</button>
+          <button type="button" id="af-master-import" class="ccm-btn-sm">📥 Master Import</button>
+          <button type="button" id="af-master-export" class="ccm-btn-sm">💾 Master Export</button>
+          <button type="button" id="af-save-all" class="ccm-btn-primary ccm-btn-sm-pad">Save Formatting</button>
+        </div>
+        <input type="file" id="af-master-import-file" accept=".json" hidden />
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
 
-      <form id="tab-card" class="tab-panel active">
-        <label class="field">
-          <span>Name</span>
-          <input id="card-name" type="text" required />
-        </label>
-        <label class="field">
-          <span>Spec</span>
-          <input id="card-spec" type="text" readonly />
-        </label>
-        <label class="field">
-          <span>Description</span>
-          <textarea id="card-desc" rows="4"></textarea>
-        </label>
-        <label class="field">
-          <span>Personality</span>
-          <textarea id="card-personality" rows="2"></textarea>
-        </label>
-        <label class="field">
-          <span>Scenario</span>
-          <textarea id="card-scenario" rows="2"></textarea>
-        </label>
-        <label class="field">
-          <span>First Message</span>
-          <textarea id="card-first-mes" rows="3"></textarea>
-        </label>
-        <label class="field">
-          <span>System Prompt Override</span>
-          <textarea id="card-sysprompt" rows="2"></textarea>
-        </label>
-        <label class="field">
-          <span>Post-History Instructions</span>
-          <textarea id="card-post-history" rows="2"></textarea>
-        </label>
-        <div class="field">
-          <span>Embedded Lorebook Entries (<span id="lore-count">0</span>)</span>
-          <div id="lore-preview" class="lore-preview"></div>
-        </div>
-        <button type="submit" class="btn primary">Save Card PNG</button>
-        <p id="card-status" class="muted"></p>
-      </form>
+      <div id="advanced-formatting-cc-notice" class="rt-cc-notice hidden">
+        <span>⚠️ <strong>Grayed-out options have no effect when Chat Completion API is used.</strong> Context Template, Instruct Mode, System Prompt Preset, and Tokenizer require an OpenAI-Compatible server with <em>Use Text Completion Mode</em> enabled.</span>
+        <button type="button" id="af-open-api-btn" class="ccm-btn-xs">Open API Settings</button>
+      </div>
 
-      <form id="tab-settings" class="tab-panel">
-        <label class="field">
-          <span>User Persona Name</span>
-          <input id="set-user-name" type="text" />
-        </label>
-        <label class="field">
-          <span>User Persona Description</span>
-          <textarea id="set-persona" rows="2" placeholder="Optional details about {{user}}"></textarea>
-        </label>
-        <label class="field">
-          <span>API Provider</span>
-          <select id="set-provider">
-            <option value="openai-compatible">OpenAI-Compatible (Ollama / llama.cpp / vLLM)</option>
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic Claude</option>
-            <option value="gemini">Google Gemini</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Endpoint URL</span>
-          <input id="set-endpoint" type="url" />
-        </label>
-        <label class="field">
-          <span>API Key (stored in secrets.json)</span>
-          <input id="set-api-key" type="password" placeholder="Optional for local Ollama/llama.cpp" />
-        </label>
-        <label class="field">
-          <span>Model</span>
-          <input id="set-model" type="text" />
-        </label>
-        <div class="row-3">
-          <label class="field">
-            <span>Temp</span>
-            <input id="set-temp" type="number" step="0.05" min="0" max="2" />
+      <div class="rt-drawer-body rt-af-grid">
+        <!-- Column 1: Context Template -->
+        <section class="rt-af-col">
+          <div id="af-cc-context-section" data-cc-null="true" class="rt-cc-group">
+            <div class="rt-section-title">
+              <span>Context Template</span>
+            </div>
+            <div class="rt-af-preset-row">
+              <select id="af-ctx-preset" class="ccm-field-input"></select>
+              <button type="button" id="af-ctx-save" class="ccm-btn-xs" title="Save current template">💾</button>
+              <button type="button" id="af-ctx-saveas" class="ccm-btn-xs" title="Save as new template">＋</button>
+              <button type="button" id="af-ctx-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+              <button type="button" id="af-ctx-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete template">🗑</button>
+            </div>
+            <label class="ccm-form-label">Story String
+              <textarea id="af-ctx-story" class="ccm-field-edit rt-af-code" rows="6"></textarea>
+            </label>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Position
+                <select id="af-ctx-pos" class="ccm-field-input">
+                  <option value="0">Default (top of context)</option>
+                  <option value="1">In-chat @ Depth</option>
+                </select>
+              </label>
+              <label class="ccm-form-label">Role
+                <select id="af-ctx-role" class="ccm-field-input">
+                  <option value="0">System</option>
+                  <option value="1">User</option>
+                  <option value="2">Assistant</option>
+                </select>
+              </label>
+            </div>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Depth
+                <input id="af-ctx-depth" type="number" class="ccm-field-input" min="0" />
+              </label>
+              <label class="ccm-form-label">Example Separator
+                <input id="af-ctx-ex-sep" type="text" class="ccm-field-input rt-af-code" />
+              </label>
+            </div>
+            <label class="ccm-form-label">Chat Start
+              <input id="af-ctx-chat-start" type="text" class="ccm-field-input rt-af-code" />
+            </label>
+            <div class="rt-af-checks">
+              <label class="rt-check-row"><input type="checkbox" id="af-ctx-force-name2" /><span>Always add character's name to prompt</span></label>
+              <label class="rt-check-row"><input type="checkbox" id="af-ctx-single-line" /><span>Generate only one line per request</span></label>
+              <label class="rt-check-row"><input type="checkbox" id="af-ctx-trim-sent" /><span>Trim incomplete sentences</span></label>
+              <label class="rt-check-row"><input type="checkbox" id="af-ctx-use-stops" /><span>Separators as stop strings</span></label>
+              <label class="rt-check-row"><input type="checkbox" id="af-ctx-name-stops" /><span>Names as stop strings</span></label>
+            </div>
+          </div>
+          <div class="rt-section-title" style="margin-top:4px">Reply Post-Processing</div>
+          <div class="rt-af-checks">
+            <label class="rt-check-row"><input type="checkbox" id="af-collapse-nl" /><span>Collapse consecutive newlines</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-trim-spaces" /><span>Trim spaces</span></label>
+          </div>
+        </section>
+
+        <!-- Column 2: Instruct Template -->
+        <section class="rt-af-col" data-cc-null="true">
+          <div class="rt-section-title">
+            <span>Instruct Template</span>
+            <div style="display:flex;gap:6px">
+              <button type="button" id="af-inst-bind" class="ccm-toggle-pill ccm-btn-xs" title="Bind Instruct template to Context template">🔗 Bind</button>
+              <button type="button" id="af-inst-enabled" class="ccm-toggle-pill ccm-btn-xs" title="Enable Instruct Mode">⏻ Instruct</button>
+            </div>
+          </div>
+          <div class="rt-af-preset-row">
+            <select id="af-inst-preset" class="ccm-field-input"></select>
+            <button type="button" id="af-inst-save" class="ccm-btn-xs" title="Save current template">💾</button>
+            <button type="button" id="af-inst-saveas" class="ccm-btn-xs" title="Save as new template">＋</button>
+            <button type="button" id="af-inst-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+            <button type="button" id="af-inst-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete template">🗑</button>
+          </div>
+          <label class="ccm-form-label">Activation Regex
+            <input id="af-inst-regex" type="text" class="ccm-field-input rt-af-code" placeholder="e.g. /llama(-)?[3|3.1]/i" />
           </label>
-          <label class="field">
-            <span>Context</span>
-            <input id="set-context" type="number" step="256" min="512" max="200000" />
+          <div class="rt-af-checks">
+            <label class="rt-check-row"><input type="checkbox" id="af-inst-wrap" /><span>Wrap sequences with newline</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-inst-macro" /><span>Replace macros in sequences</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-inst-seq-stops" /><span>Sequences as stop strings</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-inst-skip-ex" /><span>Skip example dialogue formatting</span></label>
+          </div>
+          <label class="ccm-form-label">Include Names
+            <select id="af-inst-names" class="ccm-field-input">
+              <option value="none">Never</option>
+              <option value="force">Groups &amp; Past Personas</option>
+              <option value="always">Always</option>
+            </select>
           </label>
-          <label class="field">
-            <span>Max Reply</span>
-            <input id="set-max-tokens" type="number" step="32" min="32" max="32768" />
+
+          <details open class="rt-af-details">
+            <summary>Story String Sequences</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Story String Prefix<textarea id="af-inst-story-pre" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">Story String Suffix<textarea id="af-inst-story-suf" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+            </div>
+          </details>
+          <details open class="rt-af-details">
+            <summary>User Message Sequences</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">User Prefix<textarea id="af-inst-in-seq" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">User Suffix<textarea id="af-inst-in-suf" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+            </div>
+          </details>
+          <details open class="rt-af-details">
+            <summary>Assistant Message Sequences</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Assistant Prefix<textarea id="af-inst-out-seq" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">Assistant Suffix<textarea id="af-inst-out-suf" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+            </div>
+          </details>
+          <details class="rt-af-details">
+            <summary>System Message Sequences</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">System Prefix<textarea id="af-inst-sys-seq" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">System Suffix<textarea id="af-inst-sys-suf" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+            </div>
+            <label class="rt-check-row" style="margin-top:6px"><input type="checkbox" id="af-inst-sys-same" /><span>System same as User</span></label>
+          </details>
+          <details class="rt-af-details">
+            <summary>Misc. Sequences (First / Last / Stop)</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">First Assistant Prefix<textarea id="af-inst-first-out" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">Last Assistant Prefix<textarea id="af-inst-last-out" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">First User Prefix<textarea id="af-inst-first-in" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">Last User Prefix<textarea id="af-inst-last-in" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">System Instruction Prefix<textarea id="af-inst-last-sys" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+              <label class="ccm-form-label">Stop Sequence<textarea id="af-inst-stop" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+            </div>
+            <label class="ccm-form-label" style="margin-top:6px">User Filler Message<textarea id="af-inst-align" class="ccm-field-edit rt-af-code" rows="2"></textarea></label>
+          </details>
+        </section>
+
+        <!-- Column 3: System Prompt, Stop Strings, Tokenizer, Reasoning -->
+        <section class="rt-af-col">
+          <div id="af-cc-sysprompt-block" data-cc-null="true" class="rt-cc-group">
+            <div class="rt-section-title">
+              <span>System Prompt Preset</span>
+              <button type="button" id="af-sys-enabled" class="ccm-toggle-pill ccm-btn-xs" title="Enable System Prompt">⏻ Active</button>
+            </div>
+            <div class="rt-af-preset-row">
+              <select id="af-sys-preset" class="ccm-field-input"></select>
+              <button type="button" id="af-sys-save" class="ccm-btn-xs" title="Save current prompt">💾</button>
+              <button type="button" id="af-sys-saveas" class="ccm-btn-xs" title="Save as new prompt">＋</button>
+              <button type="button" id="af-sys-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+              <button type="button" id="af-sys-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete prompt">🗑</button>
+            </div>
+            <label class="ccm-form-label">Prompt Content
+              <textarea id="af-sys-content" class="ccm-field-edit" rows="5"></textarea>
+            </label>
+            <label class="ccm-form-label">Post-History Instructions
+              <textarea id="af-sys-post" class="ccm-field-edit" rows="2"></textarea>
+            </label>
+          </div>
+
+          <div class="rt-section-title" style="margin-top:4px">Custom Stopping Strings</div>
+          <label class="ccm-form-label">JSON Array of Strings
+            <textarea id="af-custom-stops" class="ccm-field-edit rt-af-code" rows="2" placeholder='["{{user}}:", "\n\n"]'></textarea>
           </label>
+          <label class="rt-check-row"><input type="checkbox" id="af-custom-stops-macro" checked /><span>Replace macros in stop strings</span></label>
+
+          <div class="ccm-per-options-grid" data-cc-null="true">
+            <label class="ccm-form-label">Tokenizer
+              <select id="af-tokenizer" class="ccm-field-input">
+                <option value="99">Best match (recommended)</option>
+                <option value="0">None / Estimated</option>
+                <option value="12">Llama 3</option>
+                <option value="13">Gemma / Gemini</option>
+                <option value="15">Qwen2 / Qwen3</option>
+                <option value="17">Mistral Nemo</option>
+                <option value="18">DeepSeek V3</option>
+                <option value="1">GPT-2 / OpenAI</option>
+              </select>
+            </label>
+            <label class="ccm-form-label">Token Padding
+              <input id="af-token-pad" type="number" class="ccm-field-input" min="-2048" max="2048" value="0" />
+            </label>
+          </div>
+
+          <div class="rt-section-title" style="margin-top:4px">Reasoning (Thinking Tags)</div>
+          <div class="rt-af-preset-row">
+            <select id="af-rsn-preset" class="ccm-field-input"></select>
+            <button type="button" id="af-rsn-save" class="ccm-btn-xs" title="Save preset">💾</button>
+            <button type="button" id="af-rsn-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+          </div>
+          <div class="rt-af-checks" style="grid-template-columns:1fr 1fr;display:grid;gap:4px">
+            <label class="rt-check-row"><input type="checkbox" id="af-rsn-parse" /><span>Auto-Parse</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-rsn-expand" /><span>Auto-Expand</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-rsn-hidden" /><span>Show Hidden</span></label>
+            <label class="rt-check-row"><input type="checkbox" id="af-rsn-prompts" /><span>Add to Prompts</span></label>
+          </div>
+          <div class="ccm-per-options-grid">
+            <label class="ccm-form-label">Prefix<input id="af-rsn-pre" type="text" class="ccm-field-input rt-af-code" /></label>
+            <label class="ccm-form-label">Suffix<input id="af-rsn-suf" type="text" class="ccm-field-input rt-af-code" /></label>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- World Info / Lorebooks -->
+    <div id="WorldInfo" class="drawer-content closedDrawer" aria-label="World Info and Lorebooks">
+      <div class="rt-drawer-head">
+        <h3>📖 World Info &amp; Lorebooks</h3>
+        <span class="ccm-pill" id="wi-count-pill">0 books</span>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
+      </div>
+      <div class="rt-drawer-body">
+        <div class="rt-panel-section">
+          <div class="rt-section-title">Global Worlds Directory (<code>worlds/*.json</code>)</div>
+          <div id="wi-world-list" class="ccm-chat-list"></div>
         </div>
-        <label class="field">
-          <span>Default System Prompt</span>
-          <textarea id="set-sysprompt" rows="3"></textarea>
-        </label>
-        <button type="submit" class="btn primary">Save Settings</button>
-        <p id="settings-status" class="muted"></p>
-      </form>
-    </aside>
+      </div>
+    </div>
+
+    <!-- Backgrounds -->
+    <div id="Backgrounds" class="drawer-content closedDrawer" aria-label="Backgrounds">
+      <div class="rt-drawer-head">
+        <h3>🖼️ Backgrounds</h3>
+        <span class="ccm-pill" id="bg-count-pill">0</span>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
+      </div>
+      <div class="rt-drawer-body">
+        <div class="ccm-bg-picker-bar" style="margin-top:0">
+          <label class="ccm-btn-primary ccm-bg-upload-lbl">
+            + Upload Background
+            <input type="file" id="drawer-bg-upload" accept="image/*" hidden />
+          </label>
+          <button type="button" id="drawer-bg-reset" class="ccm-btn-secondary">Clear Global Background</button>
+        </div>
+        <div id="drawer-bg-grid" class="ccm-bg-picker-grid"></div>
+      </div>
+    </div>
+
+    <!-- Settings (Working Features Only) -->
+    <div id="rm_extensions_block" class="drawer-content closedDrawer" aria-label="Settings">
+      <div class="rt-drawer-head">
+        <h3>⚙️ Settings</h3>
+        <span class="ccm-pill">Working Controls</span>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
+      </div>
+      <div class="rt-drawer-body">
+        <div class="rt-panel-section">
+          <div class="rt-section-title">Interface &amp; Character Grid</div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-autohide-sidebar">Auto-Hide Left Sidebar</label>
+            <input type="checkbox" id="ccm-opt-autohide-sidebar" />
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-columns">Grid Cards per Row</label>
+            <select id="ccm-opt-columns">
+              <option value="2">2</option>
+              <option value="3">3</option>
+              <option value="4" selected>4</option>
+              <option value="5">5</option>
+              <option value="6">6</option>
+              <option value="7">7</option>
+              <option value="8">8</option>
+              <option value="9">9</option>
+              <option value="10">10</option>
+              <option value="11">11</option>
+              <option value="12">12</option>
+            </select>
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-sort">Default Sort</label>
+            <select id="ccm-opt-sort">
+              <option value="az">Name (A → Z)</option>
+              <option value="za">Name (Z → A)</option>
+              <option value="fav">Favorites First</option>
+              <option value="recent">Default Order</option>
+            </select>
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-desc">Show Description Preview</label>
+            <input type="checkbox" id="ccm-opt-desc" checked />
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-overlay">Overlay Style Cards</label>
+            <input type="checkbox" id="ccm-opt-overlay" checked />
+          </div>
+          <hr class="rt-hr" />
+          <div class="rt-section-title">Dialogue Colorizer</div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-dc-mode">Dialogue Color Mode</label>
+            <select id="ccm-opt-dc-mode">
+              <option value="auto" selected>Auto from Avatar</option>
+              <option value="static">Static Color</option>
+              <option value="disabled">Disabled</option>
+            </select>
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-dc-target">Colorize Target</label>
+            <select id="ccm-opt-dc-target">
+              <option value="1" selected>Quoted Text</option>
+              <option value="2">Chat Bubbles</option>
+              <option value="3">Both</option>
+            </select>
+          </div>
+          <div class="ccm-ext-row">
+            <label for="ccm-opt-dc-static">Default / Static Color</label>
+            <button type="button" id="ccm-opt-dc-static" class="ccm-dc-swatch" title="Pick default dialogue color"></button>
+          </div>
+          <div class="ccm-ext-actions">
+            <button type="button" id="ccm-launch-btn" class="ccm-btn-primary ccm-btn-wide">Open Character Manager</button>
+          </div>
+        </div>
+
+        <div class="rt-panel-section">
+          <div class="rt-section-title">Data Migration &amp; Reset</div>
+          <p class="ccm-muted" style="margin:0;font-size:0.8rem">
+            Copy Backgrounds, Characters, Personas, LoreBooks, Advanced Formatting presets, and Chat Generation presets safely from an existing SillyTavern directory.
+          </p>
+          <div class="rt-data-actions">
+            <button type="button" id="rt-st-import-open" class="ccm-btn-primary ccm-btn-wide">📥 Port SillyTavern Data…</button>
+            <button type="button" id="rt-purge-open" class="ccm-btn-danger ccm-btn-wide">🗑️ Purge All Data &amp; Reset Defaults…</button>
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
-  <!-- Lightweight New Character Modal -->
-  <dialog id="modal-new-char" class="modal">
-    <form id="form-new-char" method="dialog">
-      <h2>New Character Card</h2>
-      <label class="field">
-        <span>Name</span>
-        <input id="new-char-name" type="text" required />
-      </label>
-      <label class="field">
-        <span>Description</span>
-        <textarea id="new-char-desc" rows="4" required></textarea>
-      </label>
-      <label class="field">
-        <span>First Message</span>
-        <textarea id="new-char-first" rows="3" required></textarea>
-      </label>
-      <div class="modal-actions">
-        <button type="button" id="btn-cancel-char" class="btn secondary">Cancel</button>
-        <button type="submit" class="btn primary">Create Card</button>
+  <!-- Main Viewport Shell (#sheld) -->
+  <div id="sheld">
+    <header id="rt-chat-topbar" class="hidden">
+      <div class="rt-chat-char">
+        <img id="rt-chat-avatar" class="rt-chat-avatar" alt="" title="Click to zoom portrait" />
+        <div class="rt-chat-titles">
+          <strong id="rt-chat-char-name">Character</strong>
+          <span id="rt-chat-file-name" class="ccm-muted">chat</span>
+        </div>
       </div>
-    </form>
-  </dialog>
+      <div class="rt-chat-actions">
+        <span id="rt-gen-status" class="ccm-muted"></span>
+        <button type="button" id="rt-btn-char-card" class="ccm-btn-ghost" title="Open Character Card">📄 Card</button>
+        <button type="button" id="rt-btn-regen" class="ccm-btn-ghost" title="Regenerate / New Swipe">↻ Regenerate</button>
+        <button type="button" id="rt-btn-close-chat" class="ccm-btn-ghost" title="Return to Main Menu">🏠 Main Menu</button>
+      </div>
+    </header>
 
-  <script src="app.js"></script>
+    <div id="chat"></div>
+
+    <div id="form_sheld" class="hidden">
+      <div id="send_form">
+        <textarea
+          id="send_textarea"
+          rows="1"
+          placeholder="Message your character… (Enter to send, Shift+Enter for newline)"
+        ></textarea>
+        <div id="rightSendForm">
+          <button type="button" id="btn-send" class="ccm-btn-primary">Send</button>
+          <button type="button" id="btn-stop" class="ccm-btn-danger hidden">Stop</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
 </body>
 </html>

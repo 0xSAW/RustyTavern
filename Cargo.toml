@@ -18,6 +18,7 @@ axum = "0.8"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 crc32fast = "1.4"
+dirs-next = "2.0"
 futures-util = "0.3"
 regex = "1.13"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
