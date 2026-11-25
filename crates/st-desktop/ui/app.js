@@ -748,7 +748,7 @@ function updateLiveGenerationStatus() {
     }
     const streamTrace = document.querySelector('#streaming-bubble .rt-stream-trace');
     if (streamTrace && state.isGenerating) {
-        streamTrace.innerHTML = `${icon}<span>${esc(model || 'Generating')} · ${elapsedSec}s…</span>`;
+        streamTrace.innerHTML = `${icon}<span>${elapsedSec}s…</span>`;
     }
 }
 
@@ -810,7 +810,7 @@ function renderMessageTraceHtml(msg) {
         const timePart = elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : '';
         const prov = ex.provider ? ` (${ex.provider})` : '';
         const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${(elapsedMs / 1000).toFixed(2)}s` : ''}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
-        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${esc(ex.model)}${timePart} · ${estPrefix}${totalTok} tok</span></span></div>`;
+        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${estPrefix}${totalTok} tok</span></span></div>`;
     }
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
@@ -879,7 +879,7 @@ function renderChatMessages() {
                     </div>
                     <div class="mes_text">${renderMessageText(state.streamingText, macroCharName, { streaming: true })}</div>
                     ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>${esc(state.settings?.model || 'Generating')} · 0.0s…</span></span></div>
+                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0.0s…</span></span></div>
                 </div>
             `;
             frag.appendChild(draft);
@@ -1008,7 +1008,7 @@ function renderChatMessages() {
                 <div class="ch_name"><span class="name_text">${esc(defaultSpeaker.name)}</span></div>
                 <div class="mes_text">${renderMessageText(state.streamingText, defaultSpeaker.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>${esc(state.settings?.model || 'Generating')} · 0.0s…</span></span></div>
+                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0.0s…</span></span></div>
             </div>
         `;
         frag.appendChild(draft);

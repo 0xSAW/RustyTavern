@@ -387,12 +387,6 @@ let lastUsageStats = null;
 
 export function updateLastTokenUsage(usage) {
     lastUsageStats = usage || null;
-    const dbgUsage = document.getElementById('gen-dbg-usage');
-    if (dbgUsage && lastUsageStats) {
-        const tag = lastUsageStats.estimated ? '~' : '';
-        const modelLabel = lastUsageStats.model ? `${lastUsageStats.model} · ` : '';
-        dbgUsage.textContent = `${modelLabel}${tag}In ${lastUsageStats.prompt_tokens} · Out ${lastUsageStats.completion_tokens} · Total ${lastUsageStats.total_tokens}`;
-    }
     refreshTokenCounter();
 }
 
@@ -405,13 +399,7 @@ export async function refreshTokenCounter() {
             chatFile,
         });
         lastPromptStats = stats;
-        const dbgModel = document.getElementById('gen-dbg-model');
-        const dbgPrompt = document.getElementById('gen-dbg-prompt');
         const pill = document.getElementById('rt-token-pill');
-        if (dbgModel) dbgModel.textContent = `${stats.model || '—'} (${stats.provider})`;
-        if (dbgPrompt) {
-            dbgPrompt.textContent = `~${stats.prompt_tokens} / ${stats.max_context_tokens} tok (sys ${stats.system_tokens} + hist ${stats.history_tokens})`;
-        }
         if (pill) {
             const matchesActiveModel = lastUsageStats && lastUsageStats.model === stats.model;
             const lastStr = matchesActiveModel
@@ -604,10 +592,6 @@ function renderChatPresetPrompts() {
 
         rows.push(`
             <div class="${rowClass}" data-idx="${idx}">
-                <span class="rt-pt-move">
-                    <button type="button" class="rt-pt-icon-btn rt-pt-up" data-idx="${idx}" title="Move up" ${idx === 0 ? 'disabled' : ''}>▲</button>
-                    <button type="button" class="rt-pt-icon-btn rt-pt-dn" data-idx="${idx}" title="Move down" ${idx === items.length - 1 ? 'disabled' : ''}>▼</button>
-                </span>
                 <span class="rt-pt-type" title="${p.marker ? 'Marker' : deps.esc(p.role || 'system')}">${typeIcon}</span>
                 <button type="button" class="rt-pt-name rt-pt-edit" data-idx="${idx}" title="${deps.esc(p.name || p.identifier)}">${deps.esc(p.name || p.identifier)}</button>
                 <span class="rt-pt-actions">
@@ -638,18 +622,6 @@ function renderChatPresetPrompts() {
 
     listEl.innerHTML = rows.join('');
 
-    const recalcPostHistory = () => {
-        let seenHist = false;
-        for (const entry of fmt.chat_prompts) {
-            if (entry.identifier === 'chatHistory') {
-                entry.post_history = false;
-                seenHist = true;
-            } else if (!entry.marker || seenHist) {
-                entry.post_history = seenHist || entry.identifier === 'jailbreak';
-            }
-        }
-    };
-
     listEl.querySelectorAll('.rt-prompt-enable').forEach(cb => {
         cb.addEventListener('change', async () => {
             const idx = Number(cb.dataset.idx);
@@ -672,22 +644,6 @@ function renderChatPresetPrompts() {
             renderChatPresetPrompts();
             await refreshTokenCounter();
         });
-    });
-    const moveRow = async (idx, delta) => {
-        const next = idx + delta;
-        if (next < 0 || next >= fmt.chat_prompts.length) return;
-        const [moved] = fmt.chat_prompts.splice(idx, 1);
-        fmt.chat_prompts.splice(next, 0, moved);
-        recalcPostHistory();
-        await invoke('save_formatting', { formatting: fmt });
-        renderChatPresetPrompts();
-        await refreshTokenCounter();
-    };
-    listEl.querySelectorAll('.rt-pt-up').forEach(btn => {
-        btn.addEventListener('click', () => moveRow(Number(btn.dataset.idx), -1));
-    });
-    listEl.querySelectorAll('.rt-pt-dn').forEach(btn => {
-        btn.addEventListener('click', () => moveRow(Number(btn.dataset.idx), 1));
     });
 }
 
@@ -792,8 +748,20 @@ export function syncPanelsFromState() {
 
         // Instruct Template
         const inst = fmt.instruct || {};
-        document.getElementById('af-inst-bind')?.classList.toggle('ccm-toggle-on', Boolean(fmt.instruct_bind_to_context));
-        document.getElementById('af-inst-enabled')?.classList.toggle('ccm-toggle-on', Boolean(fmt.instruct_enabled));
+        const bindBtn = document.getElementById('af-inst-bind');
+        if (bindBtn) {
+            const bound = Boolean(fmt.instruct_bind_to_context);
+            bindBtn.classList.toggle('ccm-toggle-on', bound);
+            bindBtn.setAttribute('aria-pressed', String(bound));
+            bindBtn.textContent = bound ? '🔗 Bind: ON' : '🔗 Bind: OFF';
+        }
+        const instBtn = document.getElementById('af-inst-enabled');
+        if (instBtn) {
+            const on = Boolean(fmt.instruct_enabled);
+            instBtn.classList.toggle('ccm-toggle-on', on);
+            instBtn.setAttribute('aria-pressed', String(on));
+            instBtn.textContent = on ? '⏻ Instruct: ON' : '⏻ Instruct: OFF';
+        }
         setVal('af-inst-regex', inst.activation_regex);
         setChk('af-inst-wrap', inst.wrap);
         setChk('af-inst-macro', inst.macro);
@@ -819,7 +787,13 @@ export function syncPanelsFromState() {
 
         // System Prompt, Stop Strings, Reasoning
         const sysp = fmt.sysprompt || {};
-        document.getElementById('af-sys-enabled')?.classList.toggle('ccm-toggle-on', Boolean(fmt.sysprompt_enabled));
+        const sysBtn = document.getElementById('af-sys-enabled');
+        if (sysBtn) {
+            const on = Boolean(fmt.sysprompt_enabled);
+            sysBtn.classList.toggle('ccm-toggle-on', on);
+            sysBtn.setAttribute('aria-pressed', String(on));
+            sysBtn.textContent = on ? '⏻ Active: ON' : '⏻ Active: OFF';
+        }
         setVal('af-sys-content', sysp.content);
         setVal('af-sys-post', sysp.post_history);
         setVal('af-custom-stops', fmt.custom_stopping_strings || '[]');
@@ -1214,6 +1188,7 @@ function wirePresetGroup({
         try {
             const payload = JSON.parse(await file.text());
             const presetName = (payload.name || file.name.replace(/\.json$/i, '')).trim() || `${category}_imported`;
+            payload.name = presetName;
             await invoke('save_preset', { category, name: presetName, payload });
             await onApply(presetName, payload);
             await refreshPresetDropdowns();
@@ -1708,13 +1683,43 @@ export function initStPanels(depObj) {
         try {
             const obj = JSON.parse(await file.text());
             const fmt = deps.getFormatting();
-            if (obj.context) { fmt.context = { ...fmt.context, ...obj.context }; if (obj.context.name) fmt.context_preset = obj.context.name; }
-            if (obj.instruct) { fmt.instruct = { ...fmt.instruct, ...obj.instruct }; if (obj.instruct.name) fmt.instruct_preset = obj.instruct.name; }
-            if (obj.sysprompt) { fmt.sysprompt = { ...fmt.sysprompt, ...obj.sysprompt }; if (obj.sysprompt.name) fmt.sysprompt_preset = obj.sysprompt.name; }
-            if (obj.reasoning) { fmt.reasoning = { ...fmt.reasoning, ...obj.reasoning }; if (obj.reasoning.name) fmt.reasoning_preset = obj.reasoning.name; }
+            const fallbackName = file.name.replace(/\.json$/i, '').trim() || 'Imported';
+            const importedParts = [];
+
+            const saveSection = async (category, raw, fieldKey, presetKey) => {
+                if (!raw || typeof raw !== 'object') return;
+                const name = (raw.name || fallbackName).trim() || fallbackName;
+                const payload = { ...raw, name };
+                await invoke('save_preset', { category, name, payload });
+                fmt[fieldKey] = { ...fmt[fieldKey], ...payload };
+                fmt[presetKey] = name;
+                importedParts.push(`${category}:${name}`);
+            };
+
+            const sysRaw = obj.sysprompt || obj.system_prompt;
+            if (obj.context || obj.instruct || sysRaw || obj.reasoning) {
+                await saveSection('context', obj.context, 'context', 'context_preset');
+                await saveSection('instruct', obj.instruct, 'instruct', 'instruct_preset');
+                await saveSection('sysprompt', sysRaw, 'sysprompt', 'sysprompt_preset');
+                await saveSection('reasoning', obj.reasoning, 'reasoning', 'reasoning_preset');
+            } else if ('story_string' in obj) {
+                await saveSection('context', obj, 'context', 'context_preset');
+            } else if ('input_sequence' in obj || 'output_sequence' in obj) {
+                await saveSection('instruct', obj, 'instruct', 'instruct_preset');
+            } else if ('content' in obj && !('prompts' in obj)) {
+                await saveSection('sysprompt', obj, 'sysprompt', 'sysprompt_preset');
+            } else if ('prefix' in obj && 'suffix' in obj) {
+                await saveSection('reasoning', obj, 'reasoning', 'reasoning_preset');
+            } else {
+                deps.showToast('Unrecognized formatting JSON structure', true);
+                return;
+            }
+
             await invoke('save_formatting', { formatting: fmt });
+            await refreshPresetDropdowns();
             syncPanelsFromState();
-            deps.showToast('Imported Master Formatting JSON ✓');
+            await refreshTokenCounter();
+            deps.showToast(`Imported ${importedParts.join(', ')} ✓`);
         } catch (err) {
             deps.showToast(`Invalid formatting JSON: ${err}`, true);
         }
