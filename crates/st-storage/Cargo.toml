@@ -1,0 +1,16 @@
+[package]
+name = "st-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+st-domain = { path = "../st-domain" }
+thiserror.workspace = true
+
+[dev-dependencies]
+crc32fast.workspace = true
