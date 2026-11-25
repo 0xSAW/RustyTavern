@@ -748,66 +748,7 @@ function updateLiveGenerationStatus() {
     }
     const streamTrace = document.querySelector('#streaming-bubble .rt-stream-trace');
     if (streamTrace && state.isGenerating) {
-        const tokPart = state.streamingTokens > 0
-            ? ` · ${state.streamingHfExact ? '' : '~'}${state.streamingTokens} tok`
-            : '';
-        streamTrace.innerHTML = `${icon}<span>${esc(model || 'Generating')} · ${elapsedSec}s${tokPart}…</span>`;
-    }
-}
-
-let streamTokLastAt = 0;
-let streamTokPending = false;
-function refreshStreamingTokenCount() {
-    if (!state.isGenerating || !state.streamingText) return;
-    const now = performance.now();
-    if (streamTokPending || now - streamTokLastAt < 320) return;
-    streamTokPending = true;
-    streamTokLastAt = now;
-    const sample = state.streamingText;
-    invoke('count_text_tokens', { text: sample })
-        .then((res) => {
-            if (state.isGenerating && res) {
-                state.streamingTokens = Number(res.tokens || 0);
-                state.streamingHfExact = Boolean(res.hf_exact);
-                updateLiveGenerationStatus();
-            }
-        })
-        .catch(() => {})
-        .finally(() => { streamTokPending = false; });
-}
-
-let inputTokTimer = 0;
-let inputTokSeq = 0;
-function refreshInputTokenCount(immediate = false) {
-    const pill = document.getElementById('rt-input-tokens');
-    const comp = document.getElementById('send_textarea');
-    if (!pill || !comp) return;
-    const text = comp.value || '';
-    clearTimeout(inputTokTimer);
-    if (!text.trim()) {
-        inputTokSeq++;
-        pill.classList.add('hidden');
-        pill.classList.remove('rt-tok-hf');
-        pill.textContent = '0 tok';
-        return;
-    }
-    const run = async () => {
-        const seq = ++inputTokSeq;
-        try {
-            const res = await invoke('count_text_tokens', { text });
-            if (seq !== inputTokSeq || !comp.value.trim()) return;
-            const prefix = res.hf_exact ? '' : '~';
-            const suffix = res.hf_exact ? ' · HF' : '';
-            pill.textContent = `${prefix}${res.tokens} tok${suffix}`;
-            pill.classList.toggle('rt-tok-hf', Boolean(res.hf_exact));
-            pill.title = `${res.tokenizer_name} · ${res.hf_exact ? `Hugging Face exact (vocab ${res.vocab_size})` : 'Heuristic estimate (sync HF tokenizer in Advanced Formatting)'}`;
-            pill.classList.remove('hidden');
-        } catch { /* ignore */ }
-    };
-    if (immediate) {
-        run();
-    } else {
-        inputTokTimer = setTimeout(run, 85);
+        streamTrace.innerHTML = `${icon}<span>${esc(model || 'Generating')} · ${elapsedSec}s…</span>`;
     }
 }
 
@@ -850,7 +791,6 @@ function scheduleStreamRender() {
             const activeName = state.activeChar?.name || '';
             textEl.innerHTML = renderMessageText(state.streamingText, activeName, { streaming: true });
         }
-        refreshStreamingTokenCount();
         const chatEl = document.getElementById('chat');
         if (chatEl && (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 220) {
             chatEl.scrollTop = chatEl.scrollHeight;
@@ -869,19 +809,8 @@ function renderMessageTraceHtml(msg) {
         const elapsedMs = Number(ex.elapsed_ms ?? 0);
         const timePart = elapsedMs > 0 ? ` · ${(elapsedMs / 1000).toFixed(1)}s` : '';
         const prov = ex.provider ? ` (${ex.provider})` : '';
-        const tokInfo = ex.tokenizer_name
-            ? `\nTokenizer: ${ex.tokenizer_name}${ex.tokenizer_hf ? ' (HF exact)' : ''}`
-            : '';
-        const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${(elapsedMs / 1000).toFixed(2)}s` : ''}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total${tokInfo}`;
+        const title = `Model: ${ex.model}${prov}${elapsedMs > 0 ? `\nTime: ${(elapsedMs / 1000).toFixed(2)}s` : ''}\nTokens: ${estPrefix}${promptTok} in + ${compTok} out = ${totalTok} total`;
         return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${esc(ex.model)}${timePart} · ${estPrefix}${totalTok} tok</span></span></div>`;
-    }
-    if (typeof ex.token_count === 'number') {
-        const exact = Boolean(ex.tokenizer_hf);
-        const prefix = exact ? '' : '~';
-        const suffix = exact ? ' · HF' : '';
-        const tokName = ex.tokenizer_name ? `${ex.tokenizer_name}${exact ? ' (Hugging Face exact)' : ''}` : 'Active tokenizer';
-        const title = `Tokens: ${prefix}${ex.token_count} (${tokName})`;
-        return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${getProviderIconSvg('', '')}<span>${prefix}${ex.token_count} tok${suffix}</span></span></div>`;
     }
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
@@ -1098,8 +1027,6 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
     const lastIsAssistant = Boolean(msgs.length && !msgs[msgs.length - 1].is_user);
     state.generatingAsSwipe = Boolean(asSwipe && lastIsAssistant);
     state.streamingText = '';
-    state.streamingTokens = 0;
-    state.streamingHfExact = false;
     setGenerating(true, '0.0s');
     renderChatMessages();
 
@@ -1319,7 +1246,6 @@ async function sendMessage() {
     renderComposerAttachments();
     composer.value = '';
     composer.style.height = 'auto';
-    refreshInputTokenCount(true);
     state.transcript = isGroup
         ? await invoke('append_group_user_message', {
             groupId: state.activeGroup.id,
@@ -3963,7 +3889,6 @@ async function bootstrap() {
         closeManager,
         updateSidebarState,
         applyUiReworkClasses,
-        refreshInputTokenCount,
         applyBackgroundFilters,
         applyFeatureVisibility,
         updateChatClock,
@@ -4094,7 +4019,6 @@ async function bootstrap() {
     composer.addEventListener('input', () => {
         composer.style.height = 'auto';
         composer.style.height = `${Math.min(180, composer.scrollHeight)}px`;
-        refreshInputTokenCount();
     });
     composer.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
