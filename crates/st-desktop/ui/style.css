@@ -1758,8 +1758,8 @@ body.ccm-sidebar-right #top-settings-holder { left: 0; right: 64px; }
 body.ccm-sidebar-right.ccm-sidebar-autohide #top-settings-holder { right: 0; }
 body.ccm-sidebar-right.ccm-sidebar-autohide #ccm-sidebar { transform: translateX(100%); box-shadow: none; }
 body.ccm-sidebar-right.ccm-sidebar-autohide.ccm-sidebar-open #ccm-sidebar { transform: translateX(0); box-shadow: -10px 0 36px rgba(0, 0, 0, 0.55); }
-body.ccm-sidebar-right .drawer-content:not(.fillLeft) { left: 0 !important; right: 64px !important; }
-body.ccm-sidebar-right.ccm-sidebar-autohide .drawer-content:not(.fillLeft) { right: 0 !important; }
+body.ccm-sidebar-right .drawer-content:not(.fillLeft):not(.rt-is-dragged) { left: 0 !important; right: 64px !important; }
+body.ccm-sidebar-right.ccm-sidebar-autohide .drawer-content:not(.fillLeft):not(.rt-is-dragged) { right: 0 !important; }
 body.ccm-sidebar-right .fillLeft {
     left: auto !important; right: 64px !important;
     border-right: none !important;
@@ -1819,18 +1819,27 @@ body.ccm-sidebar-autohide.ccm-sidebar-open .fillLeft { left: 64px !important; }
 .drawer-content:not(.fillLeft) {
     position: fixed !important;
     width: min(92vw, 880px) !important;
-    left: 64px !important; right: 0 !important; top: 18px !important;
     max-height: calc(100dvh - 36px) !important;
-    margin: 0 auto !important;
     border-radius: 14px !important;
     z-index: 3015 !important;
+    overflow: hidden;
     box-shadow: 0 22px 60px rgba(0, 0, 0, 0.65) !important;
 }
+.drawer-content:not(.fillLeft):not(.rt-is-dragged) {
+    left: 64px !important; right: 0 !important; top: 18px !important;
+    margin: 0 auto !important;
+}
 .drawer-content.rt-floating-modal {
-    border-radius: 16px !important;
+    width: min(90vw, 680px) !important;
+    max-height: min(84dvh, 760px) !important;
+    border-radius: 20px !important;
+    overflow: hidden !important;
     border: 1px solid rgba(255, 255, 255, 0.16) !important;
     background: color-mix(in srgb, var(--ccm-bg2) 96%, #0b0d14) !important;
     box-shadow: 0 28px 75px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
+}
+.drawer-content.rt-floating-modal:not(.rt-is-dragged) {
+    top: 44px !important;
 }
 .drawer-content.rt-floating-modal.rt-is-dragged {
     margin: 0 !important;
@@ -1873,7 +1882,7 @@ body.ccm-sidebar-autohide.ccm-sidebar-open .fillLeft { left: 64px !important; }
     color: var(--ccm-accent);
 }
 .drawer-content.rt-af-drawer { width: min(95vw, 1200px) !important; }
-body.ccm-sidebar-autohide .drawer-content:not(.fillLeft) { left: 0 !important; }
+body.ccm-sidebar-autohide .drawer-content:not(.fillLeft):not(.rt-is-dragged) { left: 0 !important; }
 
 /* ── Deployable API Models Picker ─────────────────────────────── */
 .rt-models-panel {

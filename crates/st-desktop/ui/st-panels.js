@@ -2363,13 +2363,22 @@ function initDraggableModals() {
         if (!handle) return;
 
         const resetBtn = modal.querySelector('.rt-drawer-reset-pos');
+        const setDraggedPos = (x, y) => {
+            modal.classList.add('rt-is-dragged');
+            modal.style.setProperty('left', `${Math.round(x)}px`, 'important');
+            modal.style.setProperty('top', `${Math.round(y)}px`, 'important');
+            modal.style.setProperty('right', 'auto', 'important');
+            modal.style.setProperty('bottom', 'auto', 'important');
+            modal.style.setProperty('margin', '0', 'important');
+        };
+
         const resetPos = () => {
             modal.classList.remove('rt-is-dragged');
-            modal.style.left = '';
-            modal.style.top = '';
-            modal.style.right = '';
-            modal.style.bottom = '';
-            modal.style.margin = '';
+            modal.style.removeProperty('left');
+            modal.style.removeProperty('top');
+            modal.style.removeProperty('right');
+            modal.style.removeProperty('bottom');
+            modal.style.removeProperty('margin');
             try {
                 localStorage.removeItem(`rt_pos_${modal.id}`);
             } catch { /* ignore */ }
@@ -2385,13 +2394,12 @@ function initDraggableModals() {
             if (raw) {
                 const pos = JSON.parse(raw);
                 if (typeof pos.x === 'number' && typeof pos.y === 'number') {
-                    const maxX = Math.max(10, window.innerWidth - 80);
-                    const maxY = Math.max(10, window.innerHeight - 60);
-                    const clampedX = Math.min(Math.max(10, pos.x), maxX);
-                    const clampedY = Math.min(Math.max(10, pos.y), maxY);
-                    modal.classList.add('rt-is-dragged');
-                    modal.style.left = `${clampedX}px`;
-                    modal.style.top = `${clampedY}px`;
+                    const maxX = Math.max(12, window.innerWidth - 140);
+                    const maxY = Math.max(12, window.innerHeight - 64);
+                    setDraggedPos(
+                        Math.min(Math.max(12, pos.x), maxX),
+                        Math.min(Math.max(12, pos.y), maxY),
+                    );
                 }
             }
         } catch { /* ignore */ }
@@ -2407,7 +2415,6 @@ function initDraggableModals() {
             // Ignore clicks directly on interactive buttons/inputs inside handle
             if (e.target.closest('button, input, select, textarea, a, .ccm-pill')) return;
             isDragging = true;
-            modal.classList.add('rt-is-dragged');
 
             const rect = modal.getBoundingClientRect();
             initialLeft = rect.left;
@@ -2415,8 +2422,7 @@ function initDraggableModals() {
             startX = e.clientX;
             startY = e.clientY;
 
-            modal.style.left = `${initialLeft}px`;
-            modal.style.top = `${initialTop}px`;
+            setDraggedPos(initialLeft, initialTop);
 
             window.addEventListener('pointermove', onPointerMove, { passive: false });
             window.addEventListener('pointerup', onPointerUp);
@@ -2429,15 +2435,14 @@ function initDraggableModals() {
             const dx = e.clientX - startX;
             const dy = e.clientY - startY;
 
-            const modalW = modal.offsetWidth || 400;
-            const maxX = Math.max(10, window.innerWidth - modalW - 10);
-            const maxY = Math.max(10, window.innerHeight - 80);
+            const modalW = modal.offsetWidth || 640;
+            const maxX = Math.max(12, window.innerWidth - Math.min(modalW, window.innerWidth - 24) - 12);
+            const maxY = Math.max(12, window.innerHeight - 64);
 
-            const nextX = Math.min(Math.max(10, initialLeft + dx), Math.max(10, window.innerWidth - 100));
-            const nextY = Math.min(Math.max(10, initialTop + dy), maxY);
+            const nextX = Math.min(Math.max(12, initialLeft + dx), maxX);
+            const nextY = Math.min(Math.max(12, initialTop + dy), maxY);
 
-            modal.style.left = `${nextX}px`;
-            modal.style.top = `${nextY}px`;
+            setDraggedPos(nextX, nextY);
         };
 
         const onPointerUp = () => {
