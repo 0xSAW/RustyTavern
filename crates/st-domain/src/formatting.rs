@@ -697,6 +697,8 @@ pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
         text.truncate(pos);
     }
 
+    text = strip_leaked_instruct_tokens(&text, fmt);
+
     if fmt.context.single_line
         && let Some(line) = text.lines().find(|l| !l.trim().is_empty())
     {
@@ -741,6 +743,73 @@ fn split_leading_reasoning(raw: &str) -> (Option<String>, &str) {
         }
     }
     (None, raw)
+}
+
+fn strip_leaked_instruct_tokens(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
+    let mut text = raw.to_string();
+
+    const CONTROL_TOKENS: &[&str] = &[
+        "</s>",
+        "<s>",
+        "<eos>",
+        "<bos>",
+        "[EOS]",
+        "[BOS]",
+        "<|im_end|>",
+        "<|im_start|>assistant",
+        "<|im_start|>user",
+        "<|im_start|>system",
+        "<|im_start|>",
+        "<|eot_id|>",
+        "<|end_of_text|>",
+        "<|begin_of_text|>",
+        "<end_of_turn>",
+        "<start_of_turn>model",
+        "<start_of_turn>user",
+        "<start_of_turn>",
+        "<|endoftext|>",
+        "<｜end of sentence｜>",
+        "<｜begin of sentence｜>",
+        "<｜end▁of▁sentence｜>",
+        "<｜begin▁of▁sentence｜>",
+        "<|user|>",
+        "<|assistant|>",
+        "<|system|>",
+        "[/INST]",
+        "[INST]",
+        "<</SYS>>",
+        "<<SYS>>",
+    ];
+    for tok in CONTROL_TOKENS {
+        if text.contains(tok) {
+            text = text.replace(tok, "");
+        }
+    }
+
+    let inst = &fmt.instruct;
+    let sequences = [
+        inst.output_sequence.as_str(),
+        inst.output_suffix.as_str(),
+        inst.first_output_sequence.as_str(),
+        inst.last_output_sequence.as_str(),
+        inst.input_sequence.as_str(),
+        inst.input_suffix.as_str(),
+        inst.first_input_sequence.as_str(),
+        inst.last_input_sequence.as_str(),
+        inst.system_sequence.as_str(),
+        inst.system_suffix.as_str(),
+        inst.last_system_sequence.as_str(),
+        inst.stop_sequence.as_str(),
+        inst.story_string_prefix.as_str(),
+        inst.story_string_suffix.as_str(),
+    ];
+    for seq in sequences {
+        let trimmed = seq.trim();
+        if trimmed.len() >= 2 && text.contains(trimmed) {
+            text = text.replace(trimmed, "");
+        }
+    }
+    text
 }
 
 fn trim_incomplete_sentence(text: &str) -> String {
