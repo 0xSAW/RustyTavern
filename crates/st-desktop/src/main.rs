@@ -1709,7 +1709,14 @@ async fn summarize_chat(
         Err(err) => return Err(err.to_string()),
     };
 
-    let summary_text = post_process_reply(&output.text, &formatting).trim().to_string();
+    let cleaned_no_think = strip_reasoning_blocks(
+        &output.text,
+        formatting.reasoning.prefix.as_str(),
+        formatting.reasoning.suffix.as_str(),
+    );
+    let summary_text = post_process_reply(&cleaned_no_think, &formatting)
+        .trim()
+        .to_string();
     if summary_text.is_empty() {
         return Err("Model returned an empty summary.".to_string());
     }
@@ -1823,7 +1830,7 @@ async fn impersonate_user(
         )
     };
     let imp_instruction = format!(
-        "[IMPERSONATION MODE — STRICT ROLE OVERRIDE]\nStop writing as {char_name}. You are NO LONGER playing {char_name}.\nRight now you must play ONLY as {user_name} (the user) and write {user_name}'s next message responding to the scene.{persona_block}{custom_imp}\n\nMandatory rules:\n- Speak, act, and think strictly as {user_name}, matching {user_name}'s persona and established voice.\n- NEVER write dialogue, thoughts, or actions for {char_name}.\n- Output ONLY {user_name}'s reply text directly (no speaker prefix like \"{user_name}:\").",
+        "[IMPERSONATION MODE — STRICT ROLE OVERRIDE]\nStop writing as {char_name}. You are NO LONGER playing {char_name}.\nRight now you must play ONLY as {user_name} (the user) and write ONE single reply from {user_name} responding to the scene.{persona_block}{custom_imp}\n\nMandatory rules:\n- Write ONLY a single turn as {user_name}, matching {user_name}'s persona and established voice.\n- NEVER write dialogue, thoughts, or actions for {char_name}, and NEVER continue into multiple turns.\n- Output ONLY {user_name}'s reply text directly (no speaker prefix like \"{user_name}:\").",
         char_name = card.data.name,
         user_name = settings.user_name,
     );
@@ -1853,9 +1860,14 @@ async fn impersonate_user(
             stop_strings.push(s);
         }
     }
-    let char_stop = format!("\n{}:", card.data.name);
-    if !stop_strings.contains(&char_stop) {
-        stop_strings.push(char_stop);
+    for extra_stop in [
+        format!("\n{}:", card.data.name),
+        format!("\n**{}:", card.data.name),
+        format!("\n{}:", settings.user_name),
+    ] {
+        if !extra_stop.trim().is_empty() && !stop_strings.contains(&extra_stop) {
+            stop_strings.push(extra_stop);
+        }
     }
 
     let llm_req = GenerationRequest {
@@ -1906,10 +1918,26 @@ async fn impersonate_user(
         Err(err) => return Err(err.to_string()),
     };
 
-    let mut reply_text = post_process_reply(&output.text, &formatting).trim().to_string();
+    let no_think = strip_reasoning_blocks(
+        &output.text,
+        imp_formatting.reasoning.prefix.as_str(),
+        imp_formatting.reasoning.suffix.as_str(),
+    );
+    let mut reply_text = post_process_reply(&no_think, &imp_formatting)
+        .trim()
+        .to_string();
     let user_prefix = format!("{}:", settings.user_name);
     if let Some(stripped) = reply_text.strip_prefix(&user_prefix) {
         reply_text = stripped.trim_start().to_string();
+    }
+    for marker in [
+        format!("\n{}:", card.data.name),
+        format!("\n**{}:", card.data.name),
+    ] {
+        if let Some(pos) = reply_text.find(&marker) {
+            reply_text.truncate(pos);
+            reply_text = reply_text.trim_end().to_string();
+        }
     }
     Ok(reply_text)
 }
