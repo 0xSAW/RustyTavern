@@ -518,11 +518,16 @@ fn append_user_message(
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
+    let active_persona_id = store.load_ui_state().ok().and_then(|u| u.active_persona);
     let mut transcript = store
         .load_chat(&character_file, &chat_file)
         .map_err(map_err)?;
 
     let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    if let Some(pid) = active_persona_id {
+        msg.extra
+            .insert("persona_id".to_string(), Value::String(pid));
+    }
     if let Some(atts) = attachments
         && !atts.is_empty()
     {
@@ -1569,6 +1574,40 @@ fn update_chat_summary(
 }
 
 #[tauri::command]
+fn update_pinned_memories(
+    state: State<AppState>,
+    character_file: Option<String>,
+    group_id: Option<String>,
+    chat_file: String,
+    memories: Vec<String>,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = load_transcript_target(
+        &store,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &chat_file,
+    )?;
+    transcript.set_pinned_memories(memories);
+    save_transcript_target(
+        &store,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &chat_file,
+        &transcript,
+    )?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+fn count_text_tokens(state: State<AppState>, text: String) -> Result<usize, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    let formatting = store.load_formatting().map_err(map_err)?;
+    Ok(count_tokens_for(&text, formatting.tokenizer, &settings.model))
+}
+
+#[tauri::command]
 async fn summarize_chat(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -1993,8 +2032,13 @@ fn append_group_user_message(
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
+    let active_persona_id = store.load_ui_state().ok().and_then(|u| u.active_persona);
     let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
     let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+    if let Some(pid) = active_persona_id {
+        msg.extra
+            .insert("persona_id".to_string(), Value::String(pid));
+    }
     if let Some(atts) = attachments
         && !atts.is_empty()
     {
@@ -2736,6 +2780,8 @@ fn main() {
             generate_reply,
             toggle_message_hidden,
             update_chat_summary,
+            update_pinned_memories,
+            count_text_tokens,
             summarize_chat,
             impersonate_user,
             list_groups,

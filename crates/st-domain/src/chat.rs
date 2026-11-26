@@ -134,6 +134,39 @@ impl ChatTranscript {
         }
     }
 
+    /// Returns pinned specific memories stored in `chat_metadata["pinned_memories"]`.
+    pub fn pinned_memories(&self) -> Vec<String> {
+        self.header
+            .chat_metadata
+            .get("pinned_memories")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Updates or clears `chat_metadata["pinned_memories"]`.
+    pub fn set_pinned_memories(&mut self, memories: Vec<String>) {
+        let cleaned: Vec<Value> = memories
+            .into_iter()
+            .map(|m| m.trim().to_string())
+            .filter(|m| !m.is_empty())
+            .map(Value::String)
+            .collect();
+        if cleaned.is_empty() {
+            self.header.chat_metadata.remove("pinned_memories");
+        } else {
+            self.header
+                .chat_metadata
+                .insert("pinned_memories".to_string(), Value::Array(cleaned));
+        }
+    }
+
     /// Parses a SillyTavern `.jsonl` string into a `ChatTranscript`.
     pub fn from_jsonl(input: &str) -> Result<Self, DomainError> {
         let mut lines = input

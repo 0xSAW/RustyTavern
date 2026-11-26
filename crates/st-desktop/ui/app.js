@@ -404,6 +404,38 @@ function getPrefs() {
     return state.uiState.prefs;
 }
 
+const avatarBlobPool = new Map();
+function internDataUrl(key, dataUrl) {
+    if (!dataUrl || !dataUrl.startsWith('data:')) return dataUrl;
+    const prev = avatarBlobPool.get(key);
+    if (prev && prev.src === dataUrl) return prev.blobUrl;
+    try {
+        const comma = dataUrl.indexOf(',');
+        if (comma === -1) return dataUrl;
+        const meta = dataUrl.slice(5, comma);
+        const mime = meta.split(';')[0] || 'image/png';
+        const bin = atob(dataUrl.slice(comma + 1));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blobUrl = URL.createObjectURL(new Blob([bytes], { type: mime }));
+        if (prev?.blobUrl) URL.revokeObjectURL(prev.blobUrl);
+        avatarBlobPool.set(key, { src: dataUrl, blobUrl });
+        return blobUrl;
+    } catch {
+        return dataUrl;
+    }
+}
+
+function internCollectionAvatars(items, keyField, prefix) {
+    if (!Array.isArray(items)) return items;
+    for (const item of items) {
+        if (item && item[keyField] && item.avatar_data_url) {
+            item.avatar_data_url = internDataUrl(`${prefix}:${item[keyField]}`, item.avatar_data_url);
+        }
+    }
+    return items;
+}
+
 function getActivePersona() {
     return state.personas.find(p => p.is_active) || state.personas[0] || null;
 }
@@ -658,8 +690,10 @@ function renderGroupTurnBar() {
 function syncSummaryIndicator() {
     const dot = document.getElementById('rt-sum-dot');
     if (!dot) return;
-    const hasSum = Boolean(String(state.transcript?.header?.chat_metadata?.summary || '').trim());
-    dot.classList.toggle('hidden', !hasSum);
+    const meta = state.transcript?.header?.chat_metadata || {};
+    const hasSum = Boolean(String(meta.summary || '').trim());
+    const hasPinned = Array.isArray(meta.pinned_memories) && meta.pinned_memories.some(m => String(m || '').trim());
+    dot.classList.toggle('hidden', !hasSum && !hasPinned);
 }
 
 function syncChatShellVisibility() {
@@ -891,6 +925,20 @@ function stripThinkingTags(raw) {
     return s.trimStart();
 }
 
+function resolveUserMsgPersona(msg) {
+    const pid = msg?.extra?.persona_id;
+    if (pid) {
+        const byId = state.personas.find(p => p.avatar_id === pid);
+        if (byId) return byId;
+    }
+    if (msg?.name) {
+        const lower = msg.name.toLowerCase();
+        const byName = state.personas.find(p => (p.name || '').toLowerCase() === lower);
+        if (byName) return byName;
+    }
+    return getActivePersona();
+}
+
 function renderChatMessages({ preserveScroll = false } = {}) {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
@@ -905,13 +953,16 @@ function renderChatMessages({ preserveScroll = false } = {}) {
 
     state.transcript.messages.forEach((msg, index) => {
         const isUser = Boolean(msg.is_user);
+        const msgPersona = isUser ? resolveUserMsgPersona(msg) : null;
         const speaker = isUser ? null : resolveAssistantMsgSpeaker(msg);
-        const msgAvatar = isUser ? userAvatar : (speaker?.avatar_data_url || defaultSpeaker.avatar_data_url);
+        const msgAvatar = isUser
+            ? (msgPersona?.avatar_data_url || userAvatar)
+            : (speaker?.avatar_data_url || defaultSpeaker.avatar_data_url);
         const macroCharName = isUser ? (defaultSpeaker.name || '') : (speaker?.name || msg.name || '');
         const isLastAssistant = !isUser && index === msgTotal - 1;
         const isInPlaceRegen = isLastAssistant && state.isGenerating && state.generatingAsSwipe;
         const authorUid = isUser
-            ? (persona ? `${AUTHOR_TYPE.PERSONA}|${persona.avatar_id}` : '')
+            ? (msgPersona ? `${AUTHOR_TYPE.PERSONA}|${msgPersona.avatar_id}` : '')
             : (speaker?.file_name ? `${AUTHOR_TYPE.CHAR}|${speaker.file_name}` : '');
 
         const swipes = msg.swipes || [];
@@ -1450,17 +1501,40 @@ function openSummarizerModal() {
     const msgs = state.transcript?.messages || [];
     const activeCount = msgs.filter(m => !m.extra?.is_hidden).length;
     const hiddenCount = msgs.length - activeCount;
-    const curSummary = String(state.transcript?.header?.chat_metadata?.summary || '');
+    const meta = state.transcript?.header?.chat_metadata || {};
+    const curSummary = String(meta.summary || '');
+    let pinnedList = Array.isArray(meta.pinned_memories)
+        ? meta.pinned_memories.map(m => String(m || '').trim()).filter(Boolean)
+        : [];
 
     showDialog(`
         <div class="ccm-dlg-content ccm-dlg-left">
             <h3>📖 Chat Memory &amp; Summarizer</h3>
-            <p class="ccm-muted" style="font-size:0.82rem;margin:4px 0 12px">
-                Active messages in context: <strong>${activeCount}</strong> · Summarized / hidden (👻): <strong>${hiddenCount}</strong>
-            </p>
-            <label class="ccm-form-label" style="width:100%">Current Story Memory (always included in AI prompt)
-                <textarea id="rt-sum-text" class="ccm-field-edit" rows="6" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
-            </label>
+            <div class="rt-sum-head-row">
+                <span class="ccm-muted" style="font-size:0.82rem">
+                    Active: <strong>${activeCount}</strong> · Hidden (👻): <strong>${hiddenCount}</strong>
+                </span>
+                <span id="rt-mem-total-tok" class="rt-sum-tok-pill">Memory: … tok</span>
+            </div>
+
+            <div class="rt-pin-section">
+                <div class="rt-pin-head">
+                    <span>📌 Pinned Memories (Always Remembered)</span>
+                    <span id="rt-pin-tok-pill" class="rt-sum-tok-pill">0 tok</span>
+                </div>
+                <div id="rt-pin-list" class="rt-pin-list"></div>
+                <div class="rt-pin-add-row">
+                    <input type="text" id="rt-pin-inp" class="ccm-field-input" placeholder="Add a specific fact/memory the AI must always remember…" />
+                    <button type="button" id="rt-pin-add-btn" class="ccm-btn-primary ccm-btn-xs" style="height:34px;white-space:nowrap">＋ Add</button>
+                </div>
+            </div>
+
+            <div class="rt-pin-head" style="margin-bottom:6px">
+                <span>📝 Story Summary</span>
+                <span id="rt-sum-tok-pill" class="rt-sum-tok-pill">0 tok</span>
+            </div>
+            <textarea id="rt-sum-text" class="ccm-field-edit" rows="5" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
+
             <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0">
                 <label class="ccm-form-label" style="flex:1;min-width:160px">Keep recent messages in context
                     <input type="number" id="rt-sum-keep" class="ccm-field-input" min="0" max="50" value="0" title="0 = summarize and hide all messages up to this point" />
@@ -1468,10 +1542,10 @@ function openSummarizerModal() {
                 <button type="button" id="rt-sum-run" class="ccm-btn-primary" style="height:38px;white-space:nowrap">✨ Summarize Context Now</button>
             </div>
             <div class="ccm-dlg-actions" style="justify-content:space-between;flex-wrap:wrap;margin-top:12px">
-                <button type="button" id="rt-sum-clear" class="ccm-btn-sm ccm-btn-danger-ghost">Clear Memory</button>
+                <button type="button" id="rt-sum-clear" class="ccm-btn-sm ccm-btn-danger-ghost">Clear Summary</button>
                 <div style="display:flex;gap:8px">
                     <button type="button" id="rt-sum-close" class="ccm-btn-secondary">Close</button>
-                    <button type="button" id="rt-sum-save" class="ccm-btn-primary">Save Memory</button>
+                    <button type="button" id="rt-sum-save" class="ccm-btn-primary">Save Summary</button>
                 </div>
             </div>
         </div>
@@ -1480,6 +1554,88 @@ function openSummarizerModal() {
     const textEl = document.getElementById('rt-sum-text');
     const keepEl = document.getElementById('rt-sum-keep');
     const runBtn = document.getElementById('rt-sum-run');
+    const pinListEl = document.getElementById('rt-pin-list');
+    const pinInp = document.getElementById('rt-pin-inp');
+    const pinTokEl = document.getElementById('rt-pin-tok-pill');
+    const sumTokEl = document.getElementById('rt-sum-tok-pill');
+    const totalTokEl = document.getElementById('rt-mem-total-tok');
+
+    let tokTimer = 0;
+    const updateMemoryTokenPills = async () => {
+        const pinText = pinnedList.length ? pinnedList.map(m => `- ${m}`).join('\n') : '';
+        const sumText = (textEl?.value || '').trim();
+        try {
+            const [pinTok, sumTok] = await Promise.all([
+                pinText ? invoke('count_text_tokens', { text: pinText }) : Promise.resolve(0),
+                sumText ? invoke('count_text_tokens', { text: sumText }) : Promise.resolve(0),
+            ]);
+            if (pinTokEl) pinTokEl.textContent = `${pinTok} tok`;
+            if (sumTokEl) sumTokEl.textContent = `${sumTok} tok`;
+            if (totalTokEl) {
+                const maxCtx = state.settings?.max_context_tokens || 4096;
+                totalTokEl.textContent = `Memory: ${pinTok + sumTok} tok · Max Ctx: ${maxCtx.toLocaleString()}`;
+            }
+        } catch { /* ignore */ }
+    };
+
+    const persistPinned = async () => {
+        state.transcript = await invoke('update_pinned_memories', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+            memories: pinnedList,
+        });
+        syncSummaryIndicator();
+        await refreshTokenCounter();
+        await updateMemoryTokenPills();
+    };
+
+    const renderPinnedList = () => {
+        if (!pinListEl) return;
+        if (!pinnedList.length) {
+            pinListEl.innerHTML = `<div class="ccm-muted" style="font-size:0.79rem;padding:2px 0">No pinned memories yet.</div>`;
+            return;
+        }
+        pinListEl.innerHTML = pinnedList.map((m, i) => `
+            <div class="rt-pin-item">
+                <span>• ${esc(m)}</span>
+                <button type="button" class="rt-pin-del" data-pin-idx="${i}" title="Remove memory">✕</button>
+            </div>
+        `).join('');
+        pinListEl.querySelectorAll('.rt-pin-del').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                const idx = Number(btn.dataset.pinIdx);
+                pinnedList.splice(idx, 1);
+                renderPinnedList();
+                await persistPinned();
+            });
+        });
+    };
+
+    const addPinnedMemory = async () => {
+        const val = (pinInp?.value || '').trim();
+        if (!val) return;
+        pinnedList.push(val);
+        if (pinInp) pinInp.value = '';
+        renderPinnedList();
+        await persistPinned();
+        showToast('Pinned memory added ✓');
+    };
+
+    renderPinnedList();
+    updateMemoryTokenPills();
+
+    document.getElementById('rt-pin-add-btn')?.addEventListener('click', addPinnedMemory);
+    pinInp?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            addPinnedMemory();
+        }
+    });
+    textEl?.addEventListener('input', () => {
+        clearTimeout(tokTimer);
+        tokTimer = setTimeout(updateMemoryTokenPills, 180);
+    });
 
     document.getElementById('rt-sum-close')?.addEventListener('click', () => {
         if (state.isSummarizing) invoke('abort_generation').catch(() => {});
@@ -1510,7 +1666,8 @@ function openSummarizerModal() {
         });
         syncSummaryIndicator();
         await refreshTokenCounter();
-        showToast('Chat memory cleared');
+        await updateMemoryTokenPills();
+        showToast('Story summary cleared');
     });
 
     runBtn?.addEventListener('click', async () => {
@@ -1538,6 +1695,7 @@ function openSummarizerModal() {
             syncSummaryIndicator();
             renderChatMessages();
             await refreshTokenCounter();
+            await updateMemoryTokenPills();
             showToast('Context summarized & older messages hidden 👻');
         } catch (err) {
             showToast(String(err), true);
@@ -2152,6 +2310,10 @@ function closeManager() {
     state.tagEditorOpen = false;
     state.gridSelectMode = false;
     state.gridSelectedChars.clear();
+    state.charGallery = null;
+    state.charChats = null;
+    state.selectedCard = null;
+    state.lightboxItems = [];
     updateSidebarState();
 }
 
@@ -4053,7 +4215,7 @@ async function loadUiStateOnly() {
     state.uiState = await invoke('get_ui_state');
 }
 async function refreshCharacters() {
-    state.characters = await invoke('list_characters');
+    state.characters = internCollectionAvatars(await invoke('list_characters'), 'file_name', 'char');
     await ensureEmbeddedCardTags(false);
 }
 async function reloadAllState({ resetChat = false } = {}) {
@@ -4063,8 +4225,8 @@ async function reloadAllState({ resetChat = false } = {}) {
     state.settings = await invoke('get_settings');
     state.uiState = await invoke('get_ui_state');
     state.formatting = await invoke('get_formatting');
-    state.characters = await invoke('list_characters');
-    state.personas = await invoke('list_personas');
+    state.characters = internCollectionAvatars(await invoke('list_characters'), 'file_name', 'char');
+    state.personas = internCollectionAvatars(await invoke('list_personas'), 'avatar_id', 'persona');
     state.worlds = await invoke('list_worlds');
     state.groups = await invoke('list_groups');
     await ensureEmbeddedCardTags(true);
@@ -4115,7 +4277,7 @@ async function refreshPersonasAndSettings() {
         invoke('get_settings'),
         invoke('get_ui_state'),
     ]);
-    state.personas = personas;
+    state.personas = internCollectionAvatars(personas, 'avatar_id', 'persona');
     state.settings = settings;
     state.uiState = uiState;
     syncPanelsFromState();
@@ -4141,7 +4303,7 @@ async function bootstrap() {
         invoke('list_personas'),
     ]);
     state.uiState = uiRes;
-    state.personas = personasRes;
+    state.personas = internCollectionAvatars(personasRes, 'avatar_id', 'persona');
 
     setBoot(72, 'Loading library & presets…');
     const [charsRes, worldsRes, fmtRes, groupsRes] = await Promise.all([
@@ -4150,7 +4312,7 @@ async function bootstrap() {
         invoke('get_formatting'),
         invoke('list_groups'),
     ]);
-    state.characters = charsRes;
+    state.characters = internCollectionAvatars(charsRes, 'file_name', 'char');
     state.worlds = worldsRes;
     state.formatting = fmtRes;
     state.groups = groupsRes;
