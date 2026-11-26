@@ -78,7 +78,9 @@ const state = {
     generatingAsSwipe: false,
     streamingText: '',
     isImpersonating: false,
+    impersonateRaw: '',
     isSummarizing: false,
+    summarizeRaw: '',
     autoModeActive: false,
     autoModeRemaining: 0,
     autoModeTotal: 0,
@@ -882,9 +884,17 @@ function resolveAssistantMsgSpeaker(msg) {
     return state.characters.find(c => c.file_name === firstFile) || state.characters[0] || { name: msg?.name || 'Character', file_name: '', avatar_data_url: '' };
 }
 
-function renderChatMessages() {
+function stripThinkingTags(raw) {
+    let s = String(raw || '');
+    s = s.replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>\s*/gi, '');
+    s = s.replace(/<(think|thought|reasoning)>[\s\S]*$/gi, '');
+    return s.trimStart();
+}
+
+function renderChatMessages({ preserveScroll = false } = {}) {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
+    const prevScrollTop = chatEl.scrollTop;
 
     const persona = getActivePersona();
     const isGroup = Boolean(state.activeGroup);
@@ -996,7 +1006,7 @@ function renderChatMessages() {
                 chatFile: state.activeChatFile,
                 index,
             });
-            renderChatMessages();
+            renderChatMessages({ preserveScroll: true });
             await refreshTokenCounter();
         });
         row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
@@ -1086,7 +1096,11 @@ function renderChatMessages() {
     }
 
     chatEl.replaceChildren(frag);
-    chatEl.scrollTop = chatEl.scrollHeight;
+    if (preserveScroll) {
+        chatEl.scrollTop = prevScrollTop;
+    } else {
+        chatEl.scrollTop = chatEl.scrollHeight;
+    }
     updateDialogueStyles();
     updateScrollBottomPill();
 }
@@ -1334,6 +1348,7 @@ async function runImpersonate({ intoComposer = true } = {}) {
         composer.style.height = 'auto';
     }
     state.isImpersonating = true;
+    state.impersonateRaw = '';
     state.streamingText = '';
     setGenerating(true, 'Impersonating…');
     renderChatMessages();
@@ -1355,6 +1370,7 @@ async function runImpersonate({ intoComposer = true } = {}) {
         generated = '';
     } finally {
         state.isImpersonating = false;
+        state.impersonateRaw = '';
         state.streamingText = '';
         setGenerating(false, '');
         renderChatMessages();
@@ -1362,8 +1378,8 @@ async function runImpersonate({ intoComposer = true } = {}) {
     return generated;
 }
 
-async function startAutoMode(turns) {
-    const total = Math.max(1, Math.min(100, parseInt(turns, 10) || 5));
+async function startAutoMode(totalMessages) {
+    const total = Math.max(1, Math.min(100, parseInt(totalMessages, 10) || 5));
     const isGroup = Boolean(state.activeGroup);
     const startChatFile = state.activeChatFile;
     if ((!state.activeChar && !isGroup) || !startChatFile || state.isGenerating) return;
@@ -1372,7 +1388,7 @@ async function startAutoMode(turns) {
     state.autoModeTotal = total;
     state.autoModeRemaining = total;
     updateAutoModeUi();
-    showToast(`Auto-Mode started (${total} turns) ⚡`);
+    showToast(`Auto-Mode started (${total} messages) ⚡`);
 
     try {
         while (state.autoModeActive && state.autoModeRemaining > 0) {
@@ -1380,9 +1396,9 @@ async function startAutoMode(turns) {
 
             const msgs = state.transcript?.messages || [];
             const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
-            const lastWasUser = Boolean(lastMsg && lastMsg.is_user);
+            const isUserTurn = !lastMsg || !lastMsg.is_user;
 
-            if (!lastWasUser) {
+            if (isUserTurn) {
                 const userText = await runImpersonate({ intoComposer: false });
                 if (!state.autoModeActive || !userText || !userText.trim()) break;
                 if (state.activeChatFile !== startChatFile) break;
@@ -1401,31 +1417,29 @@ async function startAutoMode(turns) {
                         attachments: null,
                     });
                 renderChatMessages();
-            }
-
-            if (!state.autoModeActive || state.activeChatFile !== startChatFile) break;
-
-            await runGeneration(false);
-
-            const afterMsgs = state.transcript?.messages || [];
-            const afterLast = afterMsgs.length ? afterMsgs[afterMsgs.length - 1] : null;
-            if (!afterLast || afterLast.is_user) {
-                // Generation failed or was aborted
-                break;
+                await refreshTokenCounter();
+            } else {
+                const beforeLen = msgs.length;
+                await runGeneration(false);
+                const afterMsgs = state.transcript?.messages || [];
+                const afterLast = afterMsgs.length ? afterMsgs[afterMsgs.length - 1] : null;
+                if (afterMsgs.length <= beforeLen || !afterLast || afterLast.is_user) {
+                    break;
+                }
             }
 
             state.autoModeRemaining = Math.max(0, state.autoModeRemaining - 1);
             updateAutoModeUi();
 
             if (state.autoModeActive && state.autoModeRemaining > 0) {
-                await new Promise(r => setTimeout(r, 350));
+                await new Promise(r => setTimeout(r, 400));
             }
         }
     } finally {
         const completed = state.autoModeActive && state.autoModeRemaining === 0;
         stopAutoMode(false);
         if (completed) {
-            showToast('Auto-Mode finished ✓');
+            showToast(`Auto-Mode finished (${total}/${total} messages) ✓`);
         }
     }
 }
@@ -1502,7 +1516,11 @@ function openSummarizerModal() {
     runBtn?.addEventListener('click', async () => {
         if (state.isSummarizing || state.isGenerating) return;
         const keepLastN = Math.max(0, parseInt(keepEl?.value || '0', 10) || 0);
-        if (textEl) textEl.value = '';
+        if (textEl) {
+            textEl.value = '';
+            textEl.placeholder = 'Thinking & summarizing…';
+        }
+        state.summarizeRaw = '';
         state.isSummarizing = true;
         runBtn.disabled = true;
         runBtn.textContent = 'Summarizing…';
@@ -1526,6 +1544,8 @@ function openSummarizerModal() {
             if (textEl && !textEl.value) textEl.value = curSummary;
         } finally {
             state.isSummarizing = false;
+            state.summarizeRaw = '';
+            if (textEl) textEl.placeholder = 'No summary yet. Generate one below or write your own story memory…';
             runBtn.disabled = false;
             runBtn.textContent = '✨ Summarize Context Now';
         }
@@ -4378,11 +4398,13 @@ async function bootstrap() {
 
     await listen('impersonate-delta', (event) => {
         if (!state.isImpersonating) return;
-        state.streamingText += event.payload.delta;
+        state.impersonateRaw += event.payload.delta;
+        const clean = stripThinkingTags(state.impersonateRaw);
+        state.streamingText = clean;
         scheduleStreamRender();
         const comp = document.getElementById('send_textarea');
         if (comp && !state.autoModeActive) {
-            comp.value += event.payload.delta;
+            comp.value = clean;
             comp.style.height = 'auto';
             comp.style.height = `${Math.min(180, comp.scrollHeight)}px`;
         }
@@ -4390,9 +4412,10 @@ async function bootstrap() {
 
     await listen('summarize-delta', (event) => {
         if (!state.isSummarizing) return;
+        state.summarizeRaw += event.payload.delta;
         const sumEl = document.getElementById('rt-sum-text');
         if (sumEl) {
-            sumEl.value += event.payload.delta;
+            sumEl.value = stripThinkingTags(state.summarizeRaw);
             sumEl.scrollTop = sumEl.scrollHeight;
         }
     });
