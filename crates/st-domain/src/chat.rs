@@ -85,6 +85,24 @@ impl ChatMessage {
             MessageRole::Assistant
         }
     }
+
+    /// Returns true if this message is excluded from AI prompt context (e.g. summarized/hidden).
+    pub fn is_hidden(&self) -> bool {
+        self.extra
+            .get("is_hidden")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    }
+
+    /// Marks or unmarks this message as excluded from AI prompt context.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if hidden {
+            self.extra
+                .insert("is_hidden".to_string(), Value::Bool(true));
+        } else {
+            self.extra.remove("is_hidden");
+        }
+    }
 }
 
 /// Full in-memory representation of a `.jsonl` chat transcript.
@@ -95,6 +113,27 @@ pub struct ChatTranscript {
 }
 
 impl ChatTranscript {
+    /// Returns the stored chat summary memory (if any) from `chat_metadata["summary"]`.
+    pub fn summary(&self) -> &str {
+        self.header
+            .chat_metadata
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+    }
+
+    /// Updates or clears `chat_metadata["summary"]`.
+    pub fn set_summary(&mut self, summary: &str) {
+        let trimmed = summary.trim();
+        if trimmed.is_empty() {
+            self.header.chat_metadata.remove("summary");
+        } else {
+            self.header
+                .chat_metadata
+                .insert("summary".to_string(), Value::String(trimmed.to_string()));
+        }
+    }
+
     /// Parses a SillyTavern `.jsonl` string into a `ChatTranscript`.
     pub fn from_jsonl(input: &str) -> Result<Self, DomainError> {
         let mut lines = input

@@ -835,6 +835,9 @@ export function syncPanelsFromState() {
         setChk('rt-opt-feat-attach', prefs.enable_attach_image !== false);
         setChk('rt-opt-feat-imggen', prefs.enable_image_gen !== false);
         setChk('rt-opt-feat-tts', prefs.enable_tts !== false);
+        const autoTurns = Math.max(1, Math.min(100, Number(prefs.auto_mode_turns ?? 5)));
+        setVal('rt-opt-auto-turns', String(autoTurns));
+        setVal('rt-auto-turns-inp', String(autoTurns));
 
         const ttsProv = prefs.tts_provider || 'browser';
         setVal('rt-opt-tts-provider', ttsProv);
@@ -1976,6 +1979,14 @@ export function initStPanels(depObj) {
     document.getElementById('rt-opt-feat-attach')?.addEventListener('change', (e) => { deps.getPrefs().enable_attach_image = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-feat-imggen')?.addEventListener('change', (e) => { deps.getPrefs().enable_image_gen = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-feat-tts')?.addEventListener('change', (e) => { deps.getPrefs().enable_tts = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-auto-turns')?.addEventListener('change', (e) => {
+        const val = Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 5));
+        e.target.value = String(val);
+        deps.getPrefs().auto_mode_turns = val;
+        const popInp = document.getElementById('rt-auto-turns-inp');
+        if (popInp) popInp.value = String(val);
+        deps.saveUiState();
+    });
 
     // TTS Settings
     const populateTtsVoices = () => {

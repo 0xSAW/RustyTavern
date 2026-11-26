@@ -99,11 +99,15 @@ pub fn assemble_prompt_with_stats(
     }
     books.extend_from_slice(extra_books);
 
-    let recent_slice_start = transcript
+    let active_messages: Vec<&crate::ChatMessage> = transcript
         .messages
+        .iter()
+        .filter(|m| !m.is_hidden())
+        .collect();
+    let recent_slice_start = active_messages
         .len()
         .saturating_sub(cfg.lorebook_scan_depth);
-    let recent_texts: Vec<&str> = transcript.messages[recent_slice_start..]
+    let recent_texts: Vec<&str> = active_messages[recent_slice_start..]
         .iter()
         .map(|m| m.mes.as_str())
         .collect();
@@ -386,6 +390,18 @@ pub fn assemble_prompt_with_stats(
         }
     }
 
+    let summary_text = transcript.summary().trim();
+    if !summary_text.is_empty() {
+        let expanded_summary = expand(summary_text);
+        let content = format!("[Memory / Story Summary]\n{expanded_summary}");
+        entry_tokens.insert("chatSummary".to_string(), count_tok(&content));
+        pre_history_msgs.push(PromptMessage {
+            role: MessageRole::System,
+            content,
+            images: Vec::new(),
+        });
+    }
+
     let fixed_tokens: usize = pre_history_msgs
         .iter()
         .chain(post_history_msgs.iter())
@@ -426,6 +442,9 @@ pub fn assemble_prompt_with_stats(
 
     if marker_history_enabled {
         for (rev_idx, msg) in transcript.messages.iter().rev().enumerate() {
+            if msg.is_hidden() {
+                continue;
+            }
             let mut content = expand(&msg.mes);
             if msg.role() == MessageRole::Assistant && !include_reasoning {
                 content = strip_reasoning_blocks(&content, rsn_pre, rsn_suf);
@@ -470,6 +489,7 @@ pub fn assemble_prompt_with_stats(
             .messages
             .iter()
             .rev()
+            .filter(|m| !m.is_hidden())
             .take(2)
             .map(|m| m.mes.as_str())
             .collect::<Vec<_>>()
@@ -691,5 +711,34 @@ mod tests {
         assert_eq!(prompt[2].content, "End note.");
         assert!(entry_tokens.get("charDescription").copied().unwrap_or(0) > 0);
         assert!(entry_tokens.get("chatHistory").copied().unwrap_or(0) > 0);
+    }
+
+    #[test]
+    fn summary_is_injected_and_hidden_messages_are_excluded() {
+        let card = CharacterCard::new("Lyra", "Alchemist.", "Hello.", CardSpec::V2).unwrap();
+        let mut transcript = ChatTranscript::default();
+        let mut old_user = ChatMessage::new(MessageRole::User, "Alex", "Old secret message.");
+        old_user.set_hidden(true);
+        let mut old_bot = ChatMessage::new(MessageRole::Assistant, "Lyra", "Old reply.");
+        old_bot.set_hidden(true);
+        let active_user = ChatMessage::new(MessageRole::User, "Alex", "Current question.");
+        transcript.messages = vec![old_user, old_bot, active_user];
+        transcript.set_summary("Alex and Lyra discovered the hidden vault earlier.");
+
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            ..Default::default()
+        };
+        let (prompt, entry_tokens) = assemble_prompt_with_stats(&card, &[], &transcript, &cfg);
+        let joined = prompt
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(joined.contains("discovered the hidden vault earlier"));
+        assert!(joined.contains("Current question."));
+        assert!(!joined.contains("Old secret message."));
+        assert!(!joined.contains("Old reply."));
+        assert!(entry_tokens.get("chatSummary").copied().unwrap_or(0) > 0);
     }
 }

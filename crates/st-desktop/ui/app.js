@@ -77,6 +77,11 @@ const state = {
     isGenerating: false,
     generatingAsSwipe: false,
     streamingText: '',
+    isImpersonating: false,
+    isSummarizing: false,
+    autoModeActive: false,
+    autoModeRemaining: 0,
+    autoModeTotal: 0,
     genStartMs: 0,
     genTimerId: 0,
     // Fullscreen manager state
@@ -648,18 +653,27 @@ function renderGroupTurnBar() {
     document.getElementById('rt-group-auto-turn')?.addEventListener('click', () => runGeneration(false, null));
 }
 
+function syncSummaryIndicator() {
+    const dot = document.getElementById('rt-sum-dot');
+    if (!dot) return;
+    const hasSum = Boolean(String(state.transcript?.header?.chat_metadata?.summary || '').trim());
+    dot.classList.toggle('hidden', !hasSum);
+}
+
 function syncChatShellVisibility() {
     const inChat = Boolean((state.activeChar || state.activeGroup) && state.activeChatFile);
     document.getElementById('rt-chat-topbar').classList.toggle('hidden', !inChat);
     document.getElementById('form_sheld').classList.toggle('hidden', !inChat);
     if (!inChat) {
         document.getElementById('rt-scroll-bottom')?.classList.add('hidden');
+        document.getElementById('rt-auto-popover')?.classList.add('hidden');
         renderMainMenu();
     } else {
         document.getElementById('ccm-main-menu')?.remove();
         syncTopbarPersonaSelector();
         renderGroupTurnBar();
         updateChatClock();
+        syncSummaryIndicator();
     }
     updateSidebarState();
 }
@@ -756,12 +770,14 @@ async function openGroupSession(group) {
 }
 
 function closeActiveChat() {
+    stopAutoMode(false);
     state.activeChar = null;
     state.activeGroup = null;
     state.activeChatFile = null;
     state.transcript = null;
     state.pendingAttachments = [];
     renderComposerAttachments();
+    syncSummaryIndicator();
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (state.activeTtsAudio) { state.activeTtsAudio.pause(); state.activeTtsAudio = null; }
     applyActiveCharacterBackground();
@@ -934,9 +950,11 @@ function renderChatMessages() {
         const attachmentsHtml = attachments.length
             ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
             : '';
+        const isHidden = Boolean(msg.extra?.is_hidden);
+        const ghostBtn = `<button class="mes_btn ${isHidden ? 'rt-ghost-active' : ''}" data-action="ghost" title="${isHidden ? 'Out of AI context (summarized / hidden) — Click to restore' : 'Exclude message from AI context'}">${UI_ICONS.ghost}</button>`;
 
         const row = document.createElement('div');
-        row.className = 'mes';
+        row.className = isHidden ? 'mes rt-mes-hidden' : 'mes';
         row.setAttribute('is_user', String(isUser));
         row.setAttribute('is_system', String(Boolean(msg.is_system)));
         if (authorUid) row.setAttribute('data-ccm-author', authorUid);
@@ -950,6 +968,7 @@ function renderChatMessages() {
                     <span class="name_text">${esc(msg.name)}</span>
                     <div class="mes_buttons">
                         ${swipeControls}
+                        ${ghostBtn}
                         ${ttsBtn}
                         ${regenBtn}
                         <button class="mes_btn" data-action="edit" title="Edit">${UI_ICONS.edit}</button>
@@ -970,6 +989,16 @@ function renderChatMessages() {
             });
         });
 
+        row.querySelector('[data-action="ghost"]')?.addEventListener('click', async () => {
+            state.transcript = await invoke('toggle_message_hidden', {
+                characterFile: isGroup ? null : state.activeChar.file_name,
+                groupId: isGroup ? state.activeGroup.id : null,
+                chatFile: state.activeChatFile,
+                index,
+            });
+            renderChatMessages();
+            await refreshTokenCounter();
+        });
         row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
             speakAssistantText(substituteCardMacros(msg.mes, macroCharName));
         });
@@ -1257,6 +1286,237 @@ async function runImagineGeneration(prompt) {
     } finally {
         setGenerating(false, '');
     }
+}
+
+function updateAutoModeUi() {
+    const btn = document.getElementById('btn-auto-mode');
+    const badge = document.getElementById('rt-auto-badge');
+    if (!btn || !badge) return;
+    btn.classList.toggle('rt-auto-active', state.autoModeActive);
+    if (state.autoModeActive) {
+        const done = Math.max(0, state.autoModeTotal - state.autoModeRemaining);
+        badge.textContent = `${done}/${state.autoModeTotal}`;
+        badge.classList.remove('hidden');
+        btn.title = `Auto-Mode active (${state.autoModeRemaining} turns left) — Click to stop`;
+    } else {
+        badge.textContent = '';
+        badge.classList.add('hidden');
+        btn.title = 'Auto-Mode (automatic User + Char replies)';
+    }
+}
+
+function stopAutoMode(notify = false) {
+    const wasActive = state.autoModeActive;
+    state.autoModeActive = false;
+    state.autoModeRemaining = 0;
+    state.autoModeTotal = 0;
+    updateAutoModeUi();
+    if (wasActive && notify) {
+        showToast('Auto-Mode stopped');
+    }
+}
+
+async function runImpersonate({ intoComposer = true } = {}) {
+    const isGroup = Boolean(state.activeGroup);
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return '';
+    const composer = document.getElementById('send_textarea');
+    if (intoComposer && composer) {
+        composer.value = '';
+        composer.style.height = 'auto';
+    }
+    state.isImpersonating = intoComposer;
+    setGenerating(true, 'Impersonating…');
+    let generated = '';
+    try {
+        generated = await invoke('impersonate_user', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+        });
+        if (intoComposer && composer && generated) {
+            composer.value = generated;
+            composer.style.height = 'auto';
+            composer.style.height = `${Math.min(180, composer.scrollHeight)}px`;
+            composer.focus();
+        }
+    } catch (err) {
+        showToast(String(err), true);
+        generated = '';
+    } finally {
+        state.isImpersonating = false;
+        setGenerating(false, '');
+    }
+    return generated;
+}
+
+async function startAutoMode(turns) {
+    const total = Math.max(1, Math.min(100, parseInt(turns, 10) || 5));
+    const isGroup = Boolean(state.activeGroup);
+    const startChatFile = state.activeChatFile;
+    if ((!state.activeChar && !isGroup) || !startChatFile || state.isGenerating) return;
+
+    state.autoModeActive = true;
+    state.autoModeTotal = total;
+    state.autoModeRemaining = total;
+    updateAutoModeUi();
+    showToast(`Auto-Mode started (${total} turns) ⚡`);
+
+    try {
+        while (state.autoModeActive && state.autoModeRemaining > 0) {
+            if (state.activeChatFile !== startChatFile || (!state.activeChar && !state.activeGroup)) break;
+
+            const msgs = state.transcript?.messages || [];
+            const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+            const lastWasUser = Boolean(lastMsg && lastMsg.is_user);
+
+            if (!lastWasUser) {
+                const userText = await runImpersonate({ intoComposer: false });
+                if (!state.autoModeActive || !userText || !userText.trim()) break;
+                if (state.activeChatFile !== startChatFile) break;
+
+                state.transcript = isGroup
+                    ? await invoke('append_group_user_message', {
+                        groupId: state.activeGroup.id,
+                        chatFile: state.activeChatFile,
+                        content: userText.trim(),
+                        attachments: null,
+                    })
+                    : await invoke('append_user_message', {
+                        characterFile: state.activeChar.file_name,
+                        chatFile: state.activeChatFile,
+                        content: userText.trim(),
+                        attachments: null,
+                    });
+                renderChatMessages();
+            }
+
+            if (!state.autoModeActive || state.activeChatFile !== startChatFile) break;
+
+            await runGeneration(false);
+
+            const afterMsgs = state.transcript?.messages || [];
+            const afterLast = afterMsgs.length ? afterMsgs[afterMsgs.length - 1] : null;
+            if (!afterLast || afterLast.is_user) {
+                // Generation failed or was aborted
+                break;
+            }
+
+            state.autoModeRemaining = Math.max(0, state.autoModeRemaining - 1);
+            updateAutoModeUi();
+
+            if (state.autoModeActive && state.autoModeRemaining > 0) {
+                await new Promise(r => setTimeout(r, 350));
+            }
+        }
+    } finally {
+        const completed = state.autoModeActive && state.autoModeRemaining === 0;
+        stopAutoMode(false);
+        if (completed) {
+            showToast('Auto-Mode finished ✓');
+        }
+    }
+}
+
+function openSummarizerModal() {
+    const isGroup = Boolean(state.activeGroup);
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile) return;
+    const msgs = state.transcript?.messages || [];
+    const activeCount = msgs.filter(m => !m.extra?.is_hidden).length;
+    const hiddenCount = msgs.length - activeCount;
+    const curSummary = String(state.transcript?.header?.chat_metadata?.summary || '');
+
+    showDialog(`
+        <div class="ccm-dlg-content" style="max-width:580px;width:92vw">
+            <h3>📖 Chat Memory &amp; Summarizer</h3>
+            <p class="ccm-muted" style="font-size:0.82rem;margin:4px 0 10px">
+                Active messages in context: <strong>${activeCount}</strong> · Summarized / hidden (👻): <strong>${hiddenCount}</strong>
+            </p>
+            <label class="ccm-form-label">Current Story Memory (always included in AI prompt)
+                <textarea id="rt-sum-text" class="ccm-field-edit" rows="6" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
+            </label>
+            <div class="rt-num-grid" style="margin:10px 0;align-items:end">
+                <label class="ccm-form-label">Keep recent messages in context
+                    <input type="number" id="rt-sum-keep" class="ccm-field-input" min="0" max="50" value="0" title="0 = summarize and hide all messages up to this point" />
+                </label>
+                <button type="button" id="rt-sum-run" class="ccm-btn-primary" style="height:36px">✨ Summarize Context Now</button>
+            </div>
+            <div class="ccm-dlg-actions" style="justify-content:space-between;margin-top:8px">
+                <button type="button" id="rt-sum-clear" class="ccm-btn-sm ccm-btn-danger-ghost">Clear Memory</button>
+                <div style="display:flex;gap:8px">
+                    <button type="button" id="rt-sum-close" class="ccm-btn-secondary">Close</button>
+                    <button type="button" id="rt-sum-save" class="ccm-btn-primary">Save Memory</button>
+                </div>
+            </div>
+        </div>
+    `);
+
+    const textEl = document.getElementById('rt-sum-text');
+    const keepEl = document.getElementById('rt-sum-keep');
+    const runBtn = document.getElementById('rt-sum-run');
+
+    document.getElementById('rt-sum-close')?.addEventListener('click', () => {
+        if (state.isSummarizing) invoke('abort_generation').catch(() => {});
+        state.isSummarizing = false;
+        closeDialog();
+    });
+
+    document.getElementById('rt-sum-save')?.addEventListener('click', async () => {
+        state.transcript = await invoke('update_chat_summary', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+            summary: textEl?.value || '',
+        });
+        syncSummaryIndicator();
+        await refreshTokenCounter();
+        closeDialog();
+        showToast('Chat memory updated ✓');
+    });
+
+    document.getElementById('rt-sum-clear')?.addEventListener('click', async () => {
+        if (textEl) textEl.value = '';
+        state.transcript = await invoke('update_chat_summary', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+            summary: '',
+        });
+        syncSummaryIndicator();
+        await refreshTokenCounter();
+        showToast('Chat memory cleared');
+    });
+
+    runBtn?.addEventListener('click', async () => {
+        if (state.isSummarizing || state.isGenerating) return;
+        const keepLastN = Math.max(0, parseInt(keepEl?.value || '0', 10) || 0);
+        if (textEl) textEl.value = '';
+        state.isSummarizing = true;
+        runBtn.disabled = true;
+        runBtn.textContent = 'Summarizing…';
+        try {
+            state.transcript = await invoke('summarize_chat', {
+                characterFile: isGroup ? null : state.activeChar.file_name,
+                groupId: isGroup ? state.activeGroup.id : null,
+                chatFile: state.activeChatFile,
+                keepLastN,
+                customPrompt: null,
+            });
+            if (textEl) {
+                textEl.value = state.transcript?.header?.chat_metadata?.summary || '';
+            }
+            syncSummaryIndicator();
+            renderChatMessages();
+            await refreshTokenCounter();
+            showToast('Context summarized & older messages hidden 👻');
+        } catch (err) {
+            showToast(String(err), true);
+            if (textEl && !textEl.value) textEl.value = curSummary;
+        } finally {
+            state.isSummarizing = false;
+            runBtn.disabled = false;
+            runBtn.textContent = '✨ Summarize Context Now';
+        }
+    });
 }
 
 async function sendMessage() {
@@ -3995,7 +4255,37 @@ async function bootstrap() {
         showToast(`Persona: ${active?.name || 'Updated'} ✓`);
     });
     document.getElementById('btn-send')?.addEventListener('click', sendMessage);
-    document.getElementById('btn-stop')?.addEventListener('click', () => invoke('abort_generation'));
+    document.getElementById('btn-stop')?.addEventListener('click', () => {
+        stopAutoMode(false);
+        invoke('abort_generation');
+    });
+    document.getElementById('btn-summarize')?.addEventListener('click', openSummarizerModal);
+    document.getElementById('btn-impersonate')?.addEventListener('click', () => runImpersonate({ intoComposer: true }));
+    document.getElementById('btn-auto-mode')?.addEventListener('click', () => {
+        if (state.autoModeActive) {
+            stopAutoMode(true);
+            invoke('abort_generation').catch(() => {});
+            return;
+        }
+        const pop = document.getElementById('rt-auto-popover');
+        const inp = document.getElementById('rt-auto-turns-inp');
+        if (inp) inp.value = String(Math.max(1, Number(getPrefs().auto_mode_turns ?? 5)));
+        pop?.classList.toggle('hidden');
+    });
+    document.getElementById('rt-auto-close-btn')?.addEventListener('click', () => {
+        document.getElementById('rt-auto-popover')?.classList.add('hidden');
+    });
+    document.getElementById('rt-auto-start-btn')?.addEventListener('click', async () => {
+        const pop = document.getElementById('rt-auto-popover');
+        const inp = document.getElementById('rt-auto-turns-inp');
+        const turns = Math.max(1, Math.min(100, parseInt(inp?.value || '5', 10) || 5));
+        getPrefs().auto_mode_turns = turns;
+        const optInp = document.getElementById('rt-opt-auto-turns');
+        if (optInp) optInp.value = String(turns);
+        await persistUiState();
+        pop?.classList.add('hidden');
+        await startAutoMode(turns);
+    });
     const attachInput = document.getElementById('chat-attach-input');
     document.getElementById('btn-attach-img')?.addEventListener('click', () => attachInput?.click());
     attachInput?.addEventListener('change', async (e) => {
@@ -4064,6 +4354,24 @@ async function bootstrap() {
         if (!state.isGenerating) return;
         state.streamingText += event.payload.delta;
         scheduleStreamRender();
+    });
+
+    await listen('impersonate-delta', (event) => {
+        if (!state.isImpersonating) return;
+        const comp = document.getElementById('send_textarea');
+        if (!comp) return;
+        comp.value += event.payload.delta;
+        comp.style.height = 'auto';
+        comp.style.height = `${Math.min(180, comp.scrollHeight)}px`;
+    });
+
+    await listen('summarize-delta', (event) => {
+        if (!state.isSummarizing) return;
+        const sumEl = document.getElementById('rt-sum-text');
+        if (sumEl) {
+            sumEl.value += event.payload.delta;
+            sumEl.scrollTop = sumEl.scrollHeight;
+        }
     });
 
     await listen('llm-usage', (event) => {
