@@ -311,6 +311,12 @@ pub struct UiPrefs {
     pub enable_attach_image: bool,
     #[serde(default = "default_world_enabled")]
     pub enable_image_gen: bool,
+    #[serde(default = "default_auto_mode_turns")]
+    pub auto_mode_turns: u32,
+}
+
+fn default_auto_mode_turns() -> u32 {
+    5
 }
 
 fn default_sidebar_pos() -> String {
@@ -384,6 +390,7 @@ impl Default for UiPrefs {
             tts_auto_play: false,
             enable_attach_image: true,
             enable_image_gen: true,
+            auto_mode_turns: default_auto_mode_turns(),
         }
     }
 }

@@ -292,6 +292,7 @@ export async function renderMainMenu() {
     root.innerHTML = `
         <header class="ccm-mm-header">
             <div class="ccm-mm-brand">
+                <img src="icon.png" alt="RustyTavern" class="ccm-mm-logo" style="width:36px;height:36px;object-fit:contain;border-radius:8px;flex-shrink:0" />
                 <div class="ccm-mm-titleblock">
                     <h2>Recent Conversations</h2>
                     <span class="ccm-muted">${grouped.length} character${grouped.length === 1 ? '' : 's'} with saved chats</span>
