@@ -207,6 +207,49 @@ body.ccm-sidebar-right:not(.ccm-sidebar-autohide) #sheld { left: 0 !important; r
 .rt-auto-pop-title { font-weight: 700; color: #ffd166; }
 .rt-auto-pop-lbl { display: inline-flex; align-items: center; gap: 6px; color: var(--ccm-muted); font-weight: 600; }
 .rt-auto-pop-lbl input { width: 58px; padding: 3px 6px; text-align: center; }
+
+/* Pinned Memories & Token Indicator inside Summarizer modal */
+.rt-sum-head-row {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap; margin: 4px 0 10px;
+}
+.rt-sum-tok-pill {
+    font-size: 0.74rem; font-weight: 700; font-variant-numeric: tabular-nums;
+    padding: 3px 9px; border-radius: 999px;
+    background: rgba(124, 142, 245, 0.14);
+    border: 1px solid rgba(124, 142, 245, 0.35);
+    color: var(--ccm-text);
+}
+.rt-pin-section {
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid var(--ccm-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+}
+.rt-pin-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    font-size: 0.82rem; font-weight: 700; color: var(--ccm-text); margin-bottom: 8px;
+}
+.rt-pin-list {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: 140px; overflow-y: auto; margin-bottom: 8px;
+}
+.rt-pin-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 6px 9px; border-radius: 8px;
+    background: rgba(14, 16, 26, 0.75);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-size: 0.81rem; color: var(--ccm-text); line-height: 1.35;
+}
+.rt-pin-item span { flex: 1; min-width: 0; word-break: break-word; }
+.rt-pin-del {
+    flex-shrink: 0; background: transparent; border: none; color: var(--ccm-muted);
+    cursor: pointer; font-size: 0.85rem; padding: 2px 5px; border-radius: 5px;
+}
+.rt-pin-del:hover { color: var(--ccm-red); background: rgba(232, 108, 122, 0.15); }
+.rt-pin-add-row { display: flex; gap: 8px; align-items: center; }
+.rt-pin-add-row input { flex: 1; min-width: 0; }
 .rt-persona-swap-pill { padding: 3px 10px 3px 4px; gap: 6px; }
 .rt-persona-mini-avatar { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; border: 1px solid rgba(255,255,255,0.25); }
 .rt-persona-select {

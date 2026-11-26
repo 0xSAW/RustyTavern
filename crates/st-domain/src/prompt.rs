@@ -390,6 +390,21 @@ pub fn assemble_prompt_with_stats(
         }
     }
 
+    let pinned_memories = transcript.pinned_memories();
+    if !pinned_memories.is_empty() {
+        let lines: Vec<String> = pinned_memories
+            .into_iter()
+            .map(|m| format!("- {}", expand(&m)))
+            .collect();
+        let content = format!("[Pinned / Permanent Memories]\n{}", lines.join("\n"));
+        entry_tokens.insert("pinnedMemories".to_string(), count_tok(&content));
+        pre_history_msgs.push(PromptMessage {
+            role: MessageRole::System,
+            content,
+            images: Vec::new(),
+        });
+    }
+
     let summary_text = transcript.summary().trim();
     if !summary_text.is_empty() {
         let expanded_summary = expand(summary_text);
@@ -724,6 +739,7 @@ mod tests {
         let active_user = ChatMessage::new(MessageRole::User, "Alex", "Current question.");
         transcript.messages = vec![old_user, old_bot, active_user];
         transcript.set_summary("Alex and Lyra discovered the hidden vault earlier.");
+        transcript.set_pinned_memories(vec!["Alex carries a silver compass.".to_string()]);
 
         let cfg = PromptAssemblyConfig {
             user_name: "Alex".to_string(),
@@ -735,10 +751,12 @@ mod tests {
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        assert!(joined.contains("Alex carries a silver compass."));
         assert!(joined.contains("discovered the hidden vault earlier"));
         assert!(joined.contains("Current question."));
         assert!(!joined.contains("Old secret message."));
         assert!(!joined.contains("Old reply."));
+        assert!(entry_tokens.get("pinnedMemories").copied().unwrap_or(0) > 0);
         assert!(entry_tokens.get("chatSummary").copied().unwrap_or(0) > 0);
     }
 }
