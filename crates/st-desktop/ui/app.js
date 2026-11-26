@@ -1054,20 +1054,29 @@ function renderChatMessages() {
     });
 
     if (state.isGenerating && !state.generatingAsSwipe) {
+        const isImp = Boolean(state.isImpersonating);
+        const persona = getActivePersona();
+        const draftName = isImp ? (persona?.name || state.settings?.user_name || 'User') : defaultSpeaker.name;
+        const draftAvatar = isImp
+            ? (persona?.avatar_data_url || defaultSpeaker.avatar_data_url)
+            : defaultSpeaker.avatar_data_url;
+        const draftAuthor = isImp
+            ? (persona ? `${AUTHOR_TYPE.PERSONA}|${persona.avatar_id}` : '')
+            : (defaultSpeaker.file_name ? `${AUTHOR_TYPE.CHAR}|${defaultSpeaker.file_name}` : '');
         const draft = document.createElement('div');
         draft.id = 'streaming-bubble';
         const isTyping = !state.streamingText;
         draft.className = `mes ccm-generating ${isTyping ? 'ccm-typing' : ''}`;
-        draft.setAttribute('is_user', 'false');
-        if (defaultSpeaker.file_name) {
-            draft.setAttribute('data-ccm-author', `${AUTHOR_TYPE.CHAR}|${defaultSpeaker.file_name}`);
+        draft.setAttribute('is_user', isImp ? 'true' : 'false');
+        if (draftAuthor) {
+            draft.setAttribute('data-ccm-author', draftAuthor);
         }
         draft.innerHTML = `
             <div class="mesAvatarWrapper">
-                <div class="avatar"><img src="${defaultSpeaker.avatar_data_url}" alt="${esc(defaultSpeaker.name)}" loading="lazy" decoding="async" /></div>
+                <div class="avatar"><img src="${draftAvatar}" alt="${esc(draftName)}" loading="lazy" decoding="async" /></div>
             </div>
             <div class="mes_block">
-                <div class="ch_name"><span class="name_text">${esc(defaultSpeaker.name)}</span></div>
+                <div class="ch_name"><span class="name_text">${esc(draftName)}</span></div>
                 <div class="mes_text">${renderMessageText(state.streamingText, defaultSpeaker.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
                 <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0s…</span></span></div>
@@ -1324,8 +1333,10 @@ async function runImpersonate({ intoComposer = true } = {}) {
         composer.value = '';
         composer.style.height = 'auto';
     }
-    state.isImpersonating = intoComposer;
+    state.isImpersonating = true;
+    state.streamingText = '';
     setGenerating(true, 'Impersonating…');
+    renderChatMessages();
     let generated = '';
     try {
         generated = await invoke('impersonate_user', {
@@ -1344,7 +1355,9 @@ async function runImpersonate({ intoComposer = true } = {}) {
         generated = '';
     } finally {
         state.isImpersonating = false;
+        state.streamingText = '';
         setGenerating(false, '');
+        renderChatMessages();
     }
     return generated;
 }
@@ -1426,21 +1439,21 @@ function openSummarizerModal() {
     const curSummary = String(state.transcript?.header?.chat_metadata?.summary || '');
 
     showDialog(`
-        <div class="ccm-dlg-content" style="max-width:580px;width:92vw">
+        <div class="ccm-dlg-content ccm-dlg-left">
             <h3>📖 Chat Memory &amp; Summarizer</h3>
-            <p class="ccm-muted" style="font-size:0.82rem;margin:4px 0 10px">
+            <p class="ccm-muted" style="font-size:0.82rem;margin:4px 0 12px">
                 Active messages in context: <strong>${activeCount}</strong> · Summarized / hidden (👻): <strong>${hiddenCount}</strong>
             </p>
-            <label class="ccm-form-label">Current Story Memory (always included in AI prompt)
-                <textarea id="rt-sum-text" class="ccm-field-edit" rows="6" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
+            <label class="ccm-form-label" style="width:100%">Current Story Memory (always included in AI prompt)
+                <textarea id="rt-sum-text" class="ccm-field-edit" rows="6" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
             </label>
-            <div class="rt-num-grid" style="margin:10px 0;align-items:end">
-                <label class="ccm-form-label">Keep recent messages in context
+            <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0">
+                <label class="ccm-form-label" style="flex:1;min-width:160px">Keep recent messages in context
                     <input type="number" id="rt-sum-keep" class="ccm-field-input" min="0" max="50" value="0" title="0 = summarize and hide all messages up to this point" />
                 </label>
-                <button type="button" id="rt-sum-run" class="ccm-btn-primary" style="height:36px">✨ Summarize Context Now</button>
+                <button type="button" id="rt-sum-run" class="ccm-btn-primary" style="height:38px;white-space:nowrap">✨ Summarize Context Now</button>
             </div>
-            <div class="ccm-dlg-actions" style="justify-content:space-between;margin-top:8px">
+            <div class="ccm-dlg-actions" style="justify-content:space-between;flex-wrap:wrap;margin-top:12px">
                 <button type="button" id="rt-sum-clear" class="ccm-btn-sm ccm-btn-danger-ghost">Clear Memory</button>
                 <div style="display:flex;gap:8px">
                     <button type="button" id="rt-sum-close" class="ccm-btn-secondary">Close</button>
@@ -1448,7 +1461,7 @@ function openSummarizerModal() {
                 </div>
             </div>
         </div>
-    `);
+    `, true);
 
     const textEl = document.getElementById('rt-sum-text');
     const keepEl = document.getElementById('rt-sum-keep');
@@ -4077,9 +4090,16 @@ async function reloadAllState({ resetChat = false } = {}) {
 }
 
 async function refreshPersonasAndSettings() {
-    state.personas = await invoke('list_personas');
-    state.settings = await invoke('get_settings');
+    const [personas, settings, uiState] = await Promise.all([
+        invoke('list_personas'),
+        invoke('get_settings'),
+        invoke('get_ui_state'),
+    ]);
+    state.personas = personas;
+    state.settings = settings;
+    state.uiState = uiState;
     syncPanelsFromState();
+    syncTopbarPersonaSelector();
     updateSidebarState();
 }
 
@@ -4358,11 +4378,14 @@ async function bootstrap() {
 
     await listen('impersonate-delta', (event) => {
         if (!state.isImpersonating) return;
+        state.streamingText += event.payload.delta;
+        scheduleStreamRender();
         const comp = document.getElementById('send_textarea');
-        if (!comp) return;
-        comp.value += event.payload.delta;
-        comp.style.height = 'auto';
-        comp.style.height = `${Math.min(180, comp.scrollHeight)}px`;
+        if (comp && !state.autoModeActive) {
+            comp.value += event.payload.delta;
+            comp.style.height = 'auto';
+            comp.style.height = `${Math.min(180, comp.scrollHeight)}px`;
+        }
     });
 
     await listen('summarize-delta', (event) => {
