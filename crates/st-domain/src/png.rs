@@ -96,6 +96,37 @@ fn encode_text_chunk(keyword: &str, text: &str) -> PngChunk {
     }
 }
 
+fn decode_payload_permissive(raw: &str) -> Result<String, DomainError> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        return Ok(trimmed.to_string());
+    }
+
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(trimmed)
+        && let Ok(s) = String::from_utf8(bytes)
+    {
+        return Ok(s);
+    }
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD_NO_PAD.decode(trimmed)
+        && let Ok(s) = String::from_utf8(bytes)
+    {
+        return Ok(s);
+    }
+    if let Ok(bytes) = base64::engine::general_purpose::URL_SAFE.decode(trimmed)
+        && let Ok(s) = String::from_utf8(bytes)
+    {
+        return Ok(s);
+    }
+    if let Ok(bytes) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed)
+        && let Ok(s) = String::from_utf8(bytes)
+    {
+        return Ok(s);
+    }
+
+    let decoded = base64::engine::general_purpose::STANDARD.decode(trimmed)?;
+    Ok(String::from_utf8(decoded)?)
+}
+
 /// Extracts raw character JSON from a PNG card buffer (`ccv3` takes precedence over `chara`).
 pub fn read_card_json_from_png(png_bytes: &[u8]) -> Result<String, DomainError> {
     let chunks = parse_chunks(png_bytes)?;
@@ -108,8 +139,7 @@ pub fn read_card_json_from_png(png_bytes: &[u8]) -> Result<String, DomainError> 
         if let Some((keyword, text)) = decode_text_chunk(&chunk.data) {
             let lower = keyword.to_ascii_lowercase();
             if lower == "ccv3" {
-                let decoded = BASE64.decode(text.trim())?;
-                return Ok(String::from_utf8(decoded)?);
+                return decode_payload_permissive(&text);
             } else if lower == "chara" && chara_payload.is_none() {
                 chara_payload = Some(text);
             }
@@ -117,8 +147,7 @@ pub fn read_card_json_from_png(png_bytes: &[u8]) -> Result<String, DomainError> 
     }
 
     let payload = chara_payload.ok_or(DomainError::MissingCardMetadata)?;
-    let decoded = BASE64.decode(payload.trim())?;
-    Ok(String::from_utf8(decoded)?)
+    decode_payload_permissive(&payload)
 }
 
 /// Parses a `CharacterCard` directly from a PNG buffer.

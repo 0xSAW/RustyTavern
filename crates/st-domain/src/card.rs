@@ -172,30 +172,117 @@ impl CharacterCard {
 
     /// Parses raw JSON from a PNG `chara` or `ccv3` chunk (V1, V2, or V3).
     pub fn from_card_json(json_str: &str) -> Result<Self, DomainError> {
-        let envelope: TavernCardEnvelope = serde_json::from_str(json_str)?;
-        let card = match envelope {
-            TavernCardEnvelope::V2OrV3 { spec, data, .. } => {
-                let parsed_spec = if spec == "chara_card_v3" {
-                    CardSpec::V3
-                } else {
-                    CardSpec::V2
-                };
-                Self {
-                    spec: parsed_spec,
-                    data,
+        // Fast path: try strict schema
+        if let Ok(envelope) = serde_json::from_str::<TavernCardEnvelope>(json_str) {
+            let card = match envelope {
+                TavernCardEnvelope::V2OrV3 { spec, data, .. } => {
+                    let parsed_spec = if spec == "chara_card_v3" {
+                        CardSpec::V3
+                    } else {
+                        CardSpec::V2
+                    };
+                    Self {
+                        spec: parsed_spec,
+                        data,
+                    }
                 }
+                TavernCardEnvelope::V1(data) => Self {
+                    spec: CardSpec::V1,
+                    data,
+                },
+            };
+
+            if !card.data.name.trim().is_empty() {
+                return Ok(card);
             }
-            TavernCardEnvelope::V1(data) => Self {
-                spec: CardSpec::V1,
-                data,
-            },
+        }
+
+        // Permissive fallback: handles Chub.ai, Venus, SillyTavern, Jan cards
+        // with explicit null fields, non-string position/id, array extensions, numeric spec_version, etc.
+        let val: Value = serde_json::from_str(json_str)?;
+        Self::from_value_permissive(&val)
+    }
+
+    /// Permissively extracts a `CharacterCard` from a dynamic JSON value.
+    pub fn from_value_permissive(val: &Value) -> Result<Self, DomainError> {
+        let root_spec = val.get("spec").and_then(|v| v.as_str()).unwrap_or("");
+        let is_v3 = root_spec.eq_ignore_ascii_case("chara_card_v3");
+        let has_data_obj = val.get("data").is_some_and(|d| d.is_object());
+
+        let spec = if is_v3 {
+            CardSpec::V3
+        } else if has_data_obj || root_spec.eq_ignore_ascii_case("chara_card_v2") {
+            CardSpec::V2
+        } else {
+            CardSpec::V1
         };
 
-        if card.data.name.trim().is_empty() {
+        let data_val = if has_data_obj {
+            val.get("data").unwrap()
+        } else {
+            val
+        };
+
+        let name = val_opt_str(data_val.get("name"))
+            .or_else(|| val_opt_str(val.get("name")))
+            .or_else(|| val_opt_str(data_val.get("char_name")))
+            .or_else(|| val_opt_str(val.get("char_name")))
+            .unwrap_or_default();
+
+        if name.trim().is_empty() {
             return Err(DomainError::EmptyCharacterName);
         }
 
-        Ok(card)
+        let description = val_opt_str(data_val.get("description"))
+            .or_else(|| val_opt_str(data_val.get("char_persona")))
+            .unwrap_or_default();
+
+        let personality = val_opt_str(data_val.get("personality")).unwrap_or_default();
+
+        let scenario = val_opt_str(data_val.get("scenario"))
+            .or_else(|| val_opt_str(data_val.get("world_scenario")))
+            .unwrap_or_default();
+
+        let first_mes = val_opt_str(data_val.get("first_mes"))
+            .or_else(|| val_opt_str(data_val.get("char_greeting")))
+            .unwrap_or_default();
+
+        let mes_example = val_opt_str(data_val.get("mes_example"))
+            .or_else(|| val_opt_str(data_val.get("example_dialogue")))
+            .unwrap_or_default();
+
+        let creator_notes = val_opt_str(data_val.get("creator_notes")).unwrap_or_default();
+        let system_prompt = val_opt_str(data_val.get("system_prompt")).unwrap_or_default();
+        let post_history_instructions = val_opt_str(data_val.get("post_history_instructions")).unwrap_or_default();
+        let alternate_greetings = val_vec_str(data_val.get("alternate_greetings"));
+        let tags = val_vec_str(data_val.get("tags"));
+        let creator = val_opt_str(data_val.get("creator")).unwrap_or_default();
+        let character_version = val_opt_str(data_val.get("character_version")).unwrap_or_default();
+        let extensions = val_extensions(data_val.get("extensions"));
+
+        let book_val = data_val.get("character_book").or_else(|| val.get("character_book"));
+        let character_book = book_val.and_then(parse_character_book_permissive);
+
+        Ok(Self {
+            spec,
+            data: CharacterCardData {
+                name,
+                description,
+                personality,
+                scenario,
+                first_mes,
+                mes_example,
+                creator_notes,
+                system_prompt,
+                post_history_instructions,
+                alternate_greetings,
+                character_book,
+                tags,
+                creator,
+                character_version,
+                extensions,
+            },
+        })
     }
 
     /// Serializes this card as a SillyTavern-compatible V2 JSON envelope.
@@ -217,6 +304,153 @@ impl CharacterCard {
         };
         Ok(serde_json::to_string(&envelope)?)
     }
+}
+
+fn val_str(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn val_opt_str(v: Option<&Value>) -> Option<String> {
+    v.and_then(val_str)
+}
+
+fn val_vec_str(v: Option<&Value>) -> Vec<String> {
+    match v {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|item| match item {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .collect(),
+        Some(Value::String(s)) if !s.trim().is_empty() => {
+            if s.contains(',') {
+                s.split(',')
+                    .map(|p| p.trim().to_string())
+                    .filter(|p| !p.is_empty())
+                    .collect()
+            } else {
+                vec![s.clone()]
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn val_extensions(v: Option<&Value>) -> BTreeMap<String, Value> {
+    match v {
+        Some(Value::Object(map)) => map.clone().into_iter().collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+fn parse_character_book_permissive(v: &Value) -> Option<CharacterBook> {
+    let obj = v.as_object()?;
+    let name = obj.get("name").and_then(val_str);
+    let description = obj.get("description").and_then(val_str);
+    let scan_depth = obj.get("scan_depth").and_then(|v| {
+        v.as_u64()
+            .map(|n| n as u32)
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    });
+    let token_budget = obj.get("token_budget").and_then(|v| {
+        v.as_u64()
+            .map(|n| n as u32)
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+    });
+    let recursive_scanning = obj
+        .get("recursive_scanning")
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)));
+    let extensions = val_extensions(obj.get("extensions"));
+
+    let entries = obj
+        .get("entries")
+        .and_then(|e| e.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let entry_obj = item.as_object()?;
+                    let keys = val_vec_str(entry_obj.get("keys"));
+                    let content = val_opt_str(entry_obj.get("content")).unwrap_or_default();
+                    let extensions = val_extensions(entry_obj.get("extensions"));
+                    let enabled = entry_obj
+                        .get("enabled")
+                        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+                        .unwrap_or(true);
+                    let insertion_order = entry_obj
+                        .get("insertion_order")
+                        .and_then(|v| {
+                            v.as_i64()
+                                .map(|n| n as i32)
+                                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                        })
+                        .unwrap_or(0);
+                    let case_sensitive = entry_obj.get("case_sensitive").and_then(|v| v.as_bool());
+                    let name = entry_obj.get("name").and_then(val_str);
+                    let priority = entry_obj.get("priority").and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n as i32)
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    });
+                    let id = entry_obj
+                        .get("id")
+                        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                    let comment = entry_obj.get("comment").and_then(val_str);
+                    let selective = entry_obj.get("selective").and_then(|v| v.as_bool());
+                    let secondary_keys = entry_obj
+                        .get("secondary_keys")
+                        .map(|sk| val_vec_str(Some(sk)));
+                    let constant = entry_obj.get("constant").and_then(|v| v.as_bool());
+                    let position = entry_obj.get("position").and_then(|pos| {
+                        if let Some(s) = pos.as_str() {
+                            Some(s.to_string())
+                        } else if let Some(n) = pos.as_i64() {
+                            match n {
+                                0 => Some("before_char".to_string()),
+                                1 => Some("after_char".to_string()),
+                                _ => Some(n.to_string()),
+                            }
+                        } else {
+                            None
+                        }
+                    });
+
+                    Some(CharacterBookEntry {
+                        keys,
+                        content,
+                        extensions,
+                        enabled,
+                        insertion_order,
+                        case_sensitive,
+                        name,
+                        priority,
+                        id,
+                        comment,
+                        selective,
+                        secondary_keys,
+                        constant,
+                        position,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(CharacterBook {
+        name,
+        description,
+        scan_depth,
+        token_budget,
+        recursive_scanning,
+        extensions,
+        entries,
+    })
 }
 
 #[cfg(test)]
@@ -248,5 +482,65 @@ mod tests {
         let parsed_v3 = CharacterCard::from_card_json(&v3_json).unwrap();
         assert_eq!(parsed_v3.spec, CardSpec::V3);
         assert_eq!(parsed_v3.data.name, "Alice");
+    }
+
+    #[test]
+    fn parses_chub_and_quirky_v2_cards_with_nulls_and_arrays() {
+        let quirky_chub_json = r#"{
+            "spec": "chara_card_v2",
+            "spec_version": 2.0,
+            "data": {
+                "name": "Vicki",
+                "description": "Goth dancer.",
+                "personality": null,
+                "scenario": null,
+                "first_mes": "Hey there...",
+                "mes_example": null,
+                "creator_notes": null,
+                "system_prompt": null,
+                "post_history_instructions": null,
+                "alternate_greetings": null,
+                "tags": null,
+                "creator": "chub_user",
+                "character_version": 1.0,
+                "extensions": [],
+                "character_book": {
+                    "name": "Vicki Lore",
+                    "description": null,
+                    "scan_depth": "10",
+                    "token_budget": 500,
+                    "recursive_scanning": 1,
+                    "extensions": [],
+                    "entries": [
+                        {
+                            "keys": "dancer, goth, club",
+                            "content": "She works at the club.",
+                            "extensions": [],
+                            "enabled": 1,
+                            "insertion_order": "5",
+                            "id": "101",
+                            "position": 0,
+                            "secondary_keys": null
+                        }
+                    ]
+                }
+            }
+        }"#;
+
+        let card = CharacterCard::from_card_json(quirky_chub_json)
+            .expect("permissive parser should successfully parse Chub card");
+        assert_eq!(card.data.name, "Vicki");
+        assert_eq!(card.data.description, "Goth dancer.");
+        assert_eq!(card.data.personality, "");
+        assert_eq!(card.data.alternate_greetings.len(), 0);
+        let book = card.data.character_book.expect("has character book");
+        assert_eq!(book.scan_depth, Some(10));
+        assert_eq!(book.entries.len(), 1);
+        let entry = &book.entries[0];
+        assert_eq!(entry.keys, vec!["dancer", "goth", "club"]);
+        assert_eq!(entry.position, Some("before_char".to_string()));
+        assert_eq!(entry.id, Some(101));
+        assert_eq!(entry.insertion_order, 5);
+        assert!(entry.enabled);
     }
 }
