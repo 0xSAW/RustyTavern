@@ -475,12 +475,12 @@ body.ccm-sidebar-autohide #top-settings-holder { left: 0; }
 }
 .rt-pt-icon-btn:hover:not(:disabled) { color: var(--ccm-text); background: rgba(255, 255, 255, 0.09); }
 .rt-pt-icon-btn:disabled { opacity: 0.25; cursor: default; }
-#left-nav-panel input[type="number"]::-webkit-inner-spin-button,
-#left-nav-panel input[type="number"]::-webkit-outer-spin-button {
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
     -webkit-appearance: none;
     margin: 0;
 }
-#left-nav-panel input[type="number"] {
+input[type="number"] {
     -moz-appearance: textfield;
 }
 .rt-pt-del:hover { color: var(--ccm-red) !important; }

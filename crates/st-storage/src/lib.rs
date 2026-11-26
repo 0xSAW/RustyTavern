@@ -1715,7 +1715,8 @@ impl UserStore {
         }
         let mut ui = self.load_ui_state()?;
         ui.personas.retain(|p| p.avatar_id != safe_id);
-        if ui.active_persona.as_deref() == Some(safe_id.as_str()) {
+        let was_active = ui.active_persona.as_deref() == Some(safe_id.as_str());
+        if was_active {
             ui.active_persona = ui.personas.first().map(|p| p.avatar_id.clone());
         }
         if ui.default_persona.as_deref() == Some(safe_id.as_str()) {
@@ -1723,6 +1724,21 @@ impl UserStore {
         }
         ui.prefs.persona_dialogue_colors.remove(&safe_id);
         self.save_ui_state(&ui)?;
+
+        if was_active {
+            let mut settings = self.load_settings()?;
+            if let Some(next_p) = ui
+                .active_persona
+                .as_deref()
+                .and_then(|id| ui.personas.iter().find(|p| p.avatar_id == id))
+            {
+                settings.user_name = next_p.name.clone();
+                settings.persona_description = next_p.description.clone();
+            } else {
+                settings.persona_description.clear();
+            }
+            self.save_settings(&settings)?;
+        }
         Ok(())
     }
 

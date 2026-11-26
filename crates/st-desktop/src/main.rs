@@ -87,8 +87,13 @@ fn get_ui_state(state: State<AppState>) -> Result<UiState, String> {
 }
 
 #[tauri::command]
-fn save_ui_state(state: State<AppState>, ui_state: UiState) -> Result<(), String> {
+fn save_ui_state(state: State<AppState>, mut ui_state: UiState) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
+    if let Ok(existing) = store.load_ui_state() {
+        ui_state.personas = existing.personas;
+        ui_state.active_persona = existing.active_persona;
+        ui_state.default_persona = existing.default_persona;
+    }
     store.save_ui_state(&ui_state).map_err(map_err)
 }
 
@@ -1772,6 +1777,15 @@ async fn impersonate_user(
         }
     }
 
+    // Build a dedicated user-POV card/formatting snapshot so character-forcing
+    // post-history instructions, jailbreaks, and assistant prefills cannot override USER role.
+    let mut imp_card = card.clone();
+    imp_card.data.post_history_instructions.clear();
+    let mut imp_formatting = formatting.clone();
+    imp_formatting.chat_settings.assistant_prefill.clear();
+    imp_formatting.chat_settings.continue_prefill = false;
+    imp_formatting.chat_prompts.retain(|p| p.identifier != "jailbreak");
+
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let prompt_cfg = PromptAssemblyConfig {
         system_prompt: settings.system_prompt.clone(),
@@ -1780,23 +1794,39 @@ async fn impersonate_user(
         model_name: settings.model.clone(),
         max_context_tokens: settings.max_context_tokens,
         max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: formatting.lorebook_scan_depth,
-        lorebook_recursive: formatting.lorebook_recursive,
-        formatting: Some(formatting.clone()),
+        lorebook_budget_tokens: imp_formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: imp_formatting.lorebook_scan_depth,
+        lorebook_recursive: imp_formatting.lorebook_recursive,
+        formatting: Some(imp_formatting.clone()),
     };
 
     let (mut messages, _) =
-        assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
+        assemble_prompt_with_stats(&imp_card, &extra_refs, &transcript, &prompt_cfg);
     let macro_ctx =
-        MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
+        MacroContext::from_card(&imp_card, &settings.user_name, &settings.persona_description);
 
-    let imp_raw = if formatting.chat_settings.impersonation_prompt.trim().is_empty() {
-        "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]"
+    let persona_block = if settings.persona_description.trim().is_empty() {
+        String::new()
     } else {
-        formatting.chat_settings.impersonation_prompt.as_str()
+        format!(
+            "\n\n[Active User Persona — {}]\n{}",
+            settings.user_name,
+            settings.persona_description.trim()
+        )
     };
-    let imp_instruction = substitute_macros(imp_raw, &macro_ctx);
+    let custom_imp = if formatting.chat_settings.impersonation_prompt.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n{}",
+            substitute_macros(formatting.chat_settings.impersonation_prompt.trim(), &macro_ctx)
+        )
+    };
+    let imp_instruction = format!(
+        "[IMPERSONATION MODE — STRICT ROLE OVERRIDE]\nStop writing as {char_name}. You are NO LONGER playing {char_name}.\nRight now you must play ONLY as {user_name} (the user) and write {user_name}'s next message responding to the scene.{persona_block}{custom_imp}\n\nMandatory rules:\n- Speak, act, and think strictly as {user_name}, matching {user_name}'s persona and established voice.\n- NEVER write dialogue, thoughts, or actions for {char_name}.\n- Output ONLY {user_name}'s reply text directly (no speaker prefix like \"{user_name}:\").",
+        char_name = card.data.name,
+        user_name = settings.user_name,
+    );
     messages.push(PromptMessage {
         role: MessageRole::System,
         content: imp_instruction,
@@ -1804,10 +1834,10 @@ async fn impersonate_user(
     });
 
     let provider = ProviderKind::from_setting(&settings.api_provider);
-    let use_text = formatting.use_text_completion
+    let use_text = imp_formatting.use_text_completion
         && st_llm::provider_supports_text_completion(&settings.api_provider);
     let raw_prompt = if use_text {
-        let mut p = format_completion_prompt(&messages, &formatting, &macro_ctx);
+        let mut p = format_completion_prompt(&messages, &imp_formatting, &macro_ctx);
         if !p.ends_with('\n') {
             p.push('\n');
         }
@@ -1817,7 +1847,7 @@ async fn impersonate_user(
         None
     };
 
-    let mut stop_strings = collect_stop_strings(&formatting, &macro_ctx);
+    let mut stop_strings = collect_stop_strings(&imp_formatting, &macro_ctx);
     for s in extra_stops {
         if !s.is_empty() && !stop_strings.contains(&s) {
             stop_strings.push(s);
