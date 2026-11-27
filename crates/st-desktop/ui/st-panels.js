@@ -21,6 +21,7 @@ import {
     saveCustomNotificationSound,
     playNotificationSound,
 } from './notifications.js';
+import { UI_ICONS, getProviderIconSvg } from './icons.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -92,6 +93,7 @@ const LOCAL_TEXTGEN_DEFAULT_PROVIDERS = new Set([
 
 let deps = {};
 let gatherEndpointModels = null;
+let refreshTtsVoiceOptions = null;
 let lastPromptStats = null;
 let promptFilterText = '';
 
@@ -121,11 +123,14 @@ export async function toggleDrawer(drawerId) {
             const keyEl = document.getElementById('api-key');
             if (keyEl) keyEl.value = k || '';
             updateApiKeyMaskPill();
-            await refreshMachineSecretsInfo();
             const curEp = document.getElementById('api-endpoint')?.value?.trim();
             if (curEp && (KEYLESS_PROVIDERS.has(curProv) || (k && k.trim()))) {
                 gatherEndpointModels?.({ silent: true, autoOpen: false });
             }
+        }
+        if (drawerId === 'rm_extensions_block') {
+            syncPanelsFromState();
+            refreshTtsVoiceOptions?.();
         }
         if (drawerId === 'AdvancedFormatting' || drawerId === 'left-nav-panel') {
             await refreshPresetDropdowns();
@@ -215,20 +220,20 @@ async function openWorldEditorModal(fileName) {
     const renderModal = () => {
         const rows = entries.map(([key, e], idx) => `
             <div class="rt-wi-entry" data-idx="${idx}">
-                <div style="display:flex;gap:6px;align-items:center">
-                    <input type="text" class="ccm-field-input rt-we-comment" placeholder="Title / Comment" value="${deps.esc(e.comment || '')}" style="flex:1" />
+                <div class="rt-we-row-top">
+                    <input type="text" class="ccm-field-input rt-we-comment" placeholder="Title / Comment" value="${deps.esc(e.comment || '')}" />
                     <label class="rt-check-row"><input type="checkbox" class="rt-we-constant" ${e.constant ? 'checked' : ''} /><span>Constant</span></label>
                     <label class="rt-check-row"><input type="checkbox" class="rt-we-enabled" ${!e.disable ? 'checked' : ''} /><span>Active</span></label>
-                    <button type="button" class="ccm-btn-xs ccm-btn-danger-ghost rt-we-del" data-idx="${idx}">✕</button>
+                    <button type="button" class="ccm-btn-xs ccm-btn-danger-ghost rt-we-del" data-idx="${idx}" title="Delete entry">✕</button>
                 </div>
-                <div class="ccm-per-options-grid">
+                <div class="rt-we-row-meta">
                     <input type="text" class="ccm-field-input rt-af-code rt-we-keys" placeholder="Keys (comma-separated, or /regex/i)" value="${deps.esc((e.key || []).join(', '))}" />
-                    <div style="display:flex;gap:6px">
+                    <div class="rt-we-pos-wrap">
                         <select class="ccm-field-input rt-we-pos">
                             <option value="0" ${(e.position ?? 0) === 0 ? 'selected' : ''}>Before Char</option>
                             <option value="1" ${e.position === 1 ? 'selected' : ''}>After Char</option>
                         </select>
-                        <input type="number" class="ccm-field-input rt-we-order" style="width:76px" value="${Number(e.order ?? 100)}" title="Insertion order" />
+                        <input type="number" class="ccm-field-input rt-we-order" value="${Number(e.order ?? 100)}" title="Insertion order" />
                     </div>
                 </div>
                 <textarea class="ccm-field-edit rt-we-content" rows="2" placeholder="Lorebook entry content…">${deps.esc(e.content || '')}</textarea>
@@ -236,10 +241,10 @@ async function openWorldEditorModal(fileName) {
         `).join('');
 
         deps.showDialog(`
-            <div class="ccm-dlg-content ccm-dlg-left" style="width:min(94vw,680px)">
+            <div class="ccm-dlg-content ccm-dlg-left rt-we-dialog">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
-                    <h3 style="margin:0">📖 ${deps.esc(book.name || fileName)}</h3>
-                    <button type="button" id="rt-we-add" class="ccm-btn-xs">＋ Add Entry</button>
+                    <h3 style="margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📖 ${deps.esc(book.name || fileName)}</h3>
+                    <button type="button" id="rt-we-add" class="ccm-btn-xs" style="flex-shrink:0">＋ Add Entry</button>
                 </div>
                 <div class="rt-wi-entries" id="rt-we-list">${rows || '<p class="ccm-muted">No entries yet.</p>'}</div>
                 <div class="ccm-dlg-actions">
@@ -392,20 +397,200 @@ export function updateLastTokenUsage(usage) {
 
 export async function refreshTokenCounter() {
     const charFile = deps.getPreviewCharacterFile?.() || null;
+    const groupId = deps.getActiveGroupId?.() || null;
     const chatFile = deps.getActiveChatFile?.() || null;
     try {
         const stats = await invoke('count_prompt_tokens', {
-            characterFile: charFile,
+            characterFile: groupId ? null : charFile,
+            groupId,
             chatFile,
         });
         lastPromptStats = stats;
+
+        // 1) Isolated Model Pill (Icon + hover name)
+        const modelIconEl = document.getElementById('rt-model-icon');
+        const modelNameEl = document.getElementById('rt-model-name-slide');
+        const modelPill = document.getElementById('rt-model-pill');
+        if (modelIconEl) modelIconEl.innerHTML = getProviderIconSvg(stats.provider, stats.model);
+        if (modelNameEl) modelNameEl.textContent = stats.model || 'No model';
+        if (modelPill) {
+            modelPill.title = `${stats.model || 'No model'} (${stats.provider || 'API'} · ${stats.mode}) — Click for API Connections`;
+        }
+
+        // 2) Active Lorebooks Indicator + Hover Card
+        const loreBooks = Array.isArray(stats.active_lorebooks) ? stats.active_lorebooks : [];
+        const loreInd = document.getElementById('rt-lore-indicator');
+        const loreIconEl = document.getElementById('rt-lore-icon');
+        const loreBadgeEl = document.getElementById('rt-lore-badge');
+        const lorePop = document.getElementById('rt-lore-popover');
+        if (loreIconEl) loreIconEl.innerHTML = UI_ICONS.lorebook;
+        if (loreInd) {
+            loreInd.classList.toggle('rt-lore-active', loreBooks.length > 0);
+            loreInd.classList.toggle('rt-lore-idle', loreBooks.length === 0);
+        }
+        if (loreBadgeEl) {
+            loreBadgeEl.textContent = String(loreBooks.length);
+            loreBadgeEl.classList.toggle('hidden', loreBooks.length === 0);
+        }
+        if (lorePop) {
+            const activeChar = deps.getActiveChar?.();
+            const transcript = deps.getActiveTranscript?.();
+            const allWorlds = deps.getWorlds?.() || [];
+            const isSingleCharChat = Boolean(charFile && chatFile && !groupId && activeChar);
+
+            if (isSingleCharChat) {
+                const meta = transcript?.header?.chat_metadata || {};
+                const disableCharLore = Boolean(meta.disable_char_lorebook);
+                const chatLorebooks = Array.isArray(meta.chat_lorebooks) ? meta.chat_lorebooks : [];
+                const globalWorlds = allWorlds.filter(w => w.enabled);
+                const perChatWorlds = allWorlds.filter(w => !w.enabled);
+
+                let html = `<div class="rt-hc-title">📖 In-Chat Lorebooks (${loreBooks.length})</div>`;
+                if (activeChar.has_lorebook) {
+                    html += `
+                        <div class="rt-lore-sec-title">Character Card</div>
+                        <div class="rt-lore-toggle-list">
+                            <label class="rt-lore-toggle-row">
+                                <input type="checkbox" id="rt-lore-toggle-card" ${!disableCharLore ? 'checked' : ''} />
+                                <span class="rt-lore-toggle-name">${deps.esc(activeChar.name)}</span>
+                                <span class="rt-lore-tag">Card</span>
+                            </label>
+                        </div>`;
+                }
+                if (perChatWorlds.length) {
+                    html += `<div class="rt-lore-sec-title">Per-Chat Lorebooks</div><div class="rt-lore-toggle-list">`;
+                    html += perChatWorlds.map(w => `
+                        <label class="rt-lore-toggle-row">
+                            <input type="checkbox" class="rt-lore-toggle-chat" data-file="${deps.esc(w.file_name)}" ${chatLorebooks.includes(w.file_name) ? 'checked' : ''} />
+                            <span class="rt-lore-toggle-name">${deps.esc(w.name || w.file_name)}</span>
+                            <span class="rt-lore-tag">Chat</span>
+                        </label>`).join('');
+                    html += `</div>`;
+                }
+                if (globalWorlds.length) {
+                    html += `<div class="rt-lore-sec-title">Global Lorebooks</div><div class="rt-lore-toggle-list">`;
+                    html += globalWorlds.map(w => `
+                        <div class="rt-lore-toggle-row" style="cursor:default;opacity:0.85">
+                            <span class="rt-lore-dot"></span>
+                            <span class="rt-lore-toggle-name">${deps.esc(w.name || w.file_name)}</span>
+                            <span class="rt-lore-tag rt-lore-tag-global">Global</span>
+                        </div>`).join('');
+                    html += `</div>`;
+                }
+                if (!activeChar.has_lorebook && !allWorlds.length) {
+                    html += `<div class="rt-hc-muted">No lorebooks available.</div>`;
+                }
+                html += `<div class="rt-hc-foot">Lore tokens injected: <strong>${stats.lorebook_tokens || 0}</strong> tok</div>`;
+                lorePop.innerHTML = html;
+
+                const syncLorePrefs = async () => {
+                    const cardChk = document.getElementById('rt-lore-toggle-card');
+                    const nextDisableCard = cardChk ? !cardChk.checked : disableCharLore;
+                    const nextChatBooks = [...lorePop.querySelectorAll('.rt-lore-toggle-chat:checked')]
+                        .map(el => el.dataset.file)
+                        .filter(Boolean);
+                    try {
+                        const updated = await invoke('set_chat_lorebook_prefs', {
+                            characterFile: charFile,
+                            chatFile,
+                            disableCharLorebook: nextDisableCard,
+                            chatLorebooks: nextChatBooks,
+                        });
+                        deps.setActiveTranscript?.(updated);
+                        await refreshTokenCounter();
+                    } catch (err) {
+                        deps.showToast?.(`Lorebook toggle failed: ${err}`, true);
+                    }
+                };
+                document.getElementById('rt-lore-toggle-card')?.addEventListener('change', syncLorePrefs);
+                lorePop.querySelectorAll('.rt-lore-toggle-chat').forEach(chk => {
+                    chk.addEventListener('change', syncLorePrefs);
+                });
+            } else {
+                lorePop.innerHTML = loreBooks.length
+                    ? `<div class="rt-hc-title">📖 Active Lorebooks (${loreBooks.length})</div>
+                       <ul class="rt-lore-list">${loreBooks.map(name => `<li><span class="rt-lore-dot"></span><span>${deps.esc(name)}</span></li>`).join('')}</ul>
+                       <div class="rt-hc-foot">Lore tokens injected: <strong>${stats.lorebook_tokens || 0}</strong> tok</div>`
+                    : `<div class="rt-hc-title">📖 Lorebooks</div><div class="rt-hc-muted">No active lorebooks in this session.</div>`;
+            }
+        }
+
+        // 3) Memory Pill + Rich Context Breakdown Tooltip
         const pill = document.getElementById('rt-token-pill');
+        const maxCtx = Math.max(1, Number(stats.max_context_tokens || 4096));
+        const totalTok = Number(stats.prompt_tokens || 0);
+        const pct = Math.min(100, Math.round((totalTok / maxCtx) * 100));
         if (pill) {
+            pill.textContent = `${totalTok.toLocaleString()} / ${maxCtx.toLocaleString()} tok`;
+        }
+        const tokPop = document.getElementById('rt-token-popover');
+        if (tokPop) {
+            const baseTok = Number(stats.base_profile_tokens || 0);
+            const genTok = Number(stats.gen_prompts_tokens || 0);
+            const charTok = Number(stats.character_tokens || 0);
+            const loreTok = Number(stats.lorebook_tokens || 0);
+            const memTok = Number(stats.memory_tokens || 0);
+            const sumTok = Number(stats.summary_tokens || 0);
+            const qmTok = Number(stats.quick_memory_tokens || 0);
+            const histTok = Number(stats.history_tokens || 0);
+            const denom = Math.max(1, totalTok);
+            const segPct = (n) => ((n / denom) * 100).toFixed(1);
+            const profileName = stats.guidance_profile === 'sillytavern-legacy'
+                ? 'SillyTavern-Legacy'
+                : 'Rusty-Tavern-Guidance';
             const matchesActiveModel = lastUsageStats && lastUsageStats.model === stats.model;
-            const lastStr = matchesActiveModel
-                ? ` · Last ${lastUsageStats.estimated ? '~' : ''}${lastUsageStats.prompt_tokens}+${lastUsageStats.completion_tokens}`
+            const lastLine = matchesActiveModel
+                ? `<div class="rt-hc-foot">Last reply API usage: <strong>${lastUsageStats.estimated ? '~' : ''}${lastUsageStats.prompt_tokens} in + ${lastUsageStats.completion_tokens} out</strong></div>`
                 : '';
-            pill.textContent = `${stats.model || 'No model'} · ~${stats.prompt_tokens}/${stats.max_context_tokens} tok${lastStr}`;
+
+            tokPop.innerHTML = `
+                <div class="rt-hc-head-row">
+                    <div>
+                        <div class="rt-hc-title">Context Window Breakdown</div>
+                        <div class="rt-hc-sub">${deps.esc(stats.mode)} · <span>${deps.esc(profileName)}</span></div>
+                    </div>
+                    <span class="rt-hc-pct ${pct > 88 ? 'rt-hc-warn' : ''}">${pct}%</span>
+                </div>
+                <div class="rt-tok-meter" title="${totalTok.toLocaleString()} / ${maxCtx.toLocaleString()} tokens">
+                    <span class="rt-seg-base" style="width:${segPct(baseTok)}%"></span>
+                    <span class="rt-seg-gen" style="width:${segPct(genTok)}%"></span>
+                    <span class="rt-seg-char" style="width:${segPct(charTok)}%"></span>
+                    <span class="rt-seg-lore" style="width:${segPct(loreTok)}%"></span>
+                    <span class="rt-seg-mem" style="width:${segPct(memTok)}%"></span>
+                    <span class="rt-seg-hist" style="width:${segPct(histTok)}%"></span>
+                </div>
+                <div class="rt-tok-grid">
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-base"></i>Base Profile <small>(${deps.esc(profileName)})</small></span>
+                        <strong>${baseTok.toLocaleString()} tok</strong>
+                    </div>
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-gen"></i>Gen Settings Prompts</span>
+                        <strong>${genTok.toLocaleString()} tok</strong>
+                    </div>
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-char"></i>Character &amp; Persona</span>
+                        <strong>${charTok.toLocaleString()} tok</strong>
+                    </div>
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-lore"></i>Lorebooks <small>(${loreBooks.length} active)</small></span>
+                        <strong>${loreTok.toLocaleString()} tok</strong>
+                    </div>
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-mem"></i>Memories <small>(Sum ${sumTok} · Quick ${qmTok})</small></span>
+                        <strong>${memTok.toLocaleString()} tok</strong>
+                    </div>
+                    <div class="rt-tok-row">
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-hist"></i>Chat Messages <small>(${stats.active_msg_count ?? 0} active · ${stats.hidden_msg_count ?? 0} 👻)</small></span>
+                        <strong>${histTok.toLocaleString()} tok</strong>
+                    </div>
+                </div>
+                <div class="rt-hc-foot rt-hc-foot-split">
+                    <span>Total Prompt: <strong>${totalTok.toLocaleString()}</strong></span>
+                    <span>Max Ctx: <strong>${maxCtx.toLocaleString()}</strong> · Max Out: <strong>${stats.max_response_tokens}</strong></span>
+                </div>
+                ${lastLine}
+            `;
         }
         renderChatPresetPrompts();
     } catch { /* ignore when state not ready */ }
@@ -669,6 +854,22 @@ function intOr(val, fallback) {
     return Number.isFinite(n) ? n : fallback;
 }
 
+function updateGuidanceDescription(mode) {
+    const box = document.getElementById('rt-guidance-desc');
+    if (!box) return;
+    if (mode === 'sillytavern-legacy') {
+        box.innerHTML = `
+            <strong>SillyTavern-Legacy</strong> · Classic minimal SillyTavern base instructions.<br />
+            <span class="ccm-muted">Uses the original short 1-line Main Prompt, empty Post-History slot, and classic utility nudges (Impersonate, Continue, Group). Reversible anytime.</span>
+        `;
+    } else {
+        box.innerHTML = `
+            <strong>Rusty-Tavern-AI-Guidance</strong> · Deep Roleplay &amp; Narrative Core.<br />
+            <span class="ccm-muted">Enforces strict Character Card voice fidelity, anti-godmodding user agency, Show-Don't-Tell sensory grounding, spatial/memory continuity, anti-repetition, and a Post-History response anchor.</span>
+        `;
+    }
+}
+
 export function syncPanelsFromState() {
     const s = deps.getSettings();
     const prefs = deps.getPrefs();
@@ -808,6 +1009,10 @@ export function syncPanelsFromState() {
         setChk('af-rsn-prompts', fmt.reasoning_add_to_prompts);
         setVal('af-rsn-pre', rsn.prefix);
         setVal('af-rsn-suf', rsn.suffix);
+
+        const gMode = fmt.prompt_guidance_mode === 'sillytavern-legacy' ? 'sillytavern-legacy' : 'rusty-guidance';
+        setVal('rt-opt-guidance-mode', gMode);
+        updateGuidanceDescription(gMode);
     }
 
     if (prefs) {
@@ -842,7 +1047,8 @@ export function syncPanelsFromState() {
         const ttsProv = prefs.tts_provider || 'browser';
         setVal('rt-opt-tts-provider', ttsProv);
         setVal('rt-opt-tts-endpoint', prefs.tts_endpoint || '');
-        setVal('rt-opt-tts-voice', prefs.tts_voice || 'alloy');
+        refreshTtsVoiceOptions?.();
+        setVal('rt-opt-tts-voice', prefs.tts_voice ?? '');
         const rate = Number(prefs.tts_rate ?? 1.0);
         setVal('rt-opt-tts-rate', String(rate));
         const rateLbl = document.getElementById('rt-opt-tts-rate-val');
@@ -863,6 +1069,17 @@ export function syncPanelsFromState() {
             staticBtn.style.backgroundColor = hex;
             staticBtn.dataset.hex = hex;
         }
+        const hlBtn = document.getElementById('rt-opt-hl-color');
+        if (hlBtn) {
+            const hlHex = prefs.highlight_color || '#f5c55a';
+            hlBtn.style.backgroundColor = hlHex;
+            hlBtn.dataset.hex = hlHex;
+        }
+        const ghostOp = Math.max(5, Math.min(75, Number(prefs.memory_ghost_opacity ?? 14)));
+        setVal('rt-opt-mem-opacity', String(ghostOp));
+        const memOpLbl = document.getElementById('rt-opt-mem-opacity-val');
+        if (memOpLbl) memOpLbl.textContent = `${ghostOp}%`;
+        document.documentElement.style.setProperty('--rt-qm-ghost-opacity', (ghostOp / 100).toFixed(2));
     }
     syncChatCompletionLock();
 }
@@ -904,31 +1121,7 @@ function updateApiKeyMaskPill() {
 }
 
 export async function refreshMachineSecretsInfo() {
-    const badge = document.getElementById('api-machine-badge');
-    const pathEl = document.getElementById('api-machine-path');
-    const listEl = document.getElementById('api-machine-providers');
-    if (!badge || !listEl) return;
-    try {
-        const info = await invoke('get_machine_info');
-        badge.textContent = info.machine_name;
-        badge.title = info.machine_id;
-        if (pathEl) pathEl.textContent = info.secrets_path;
-        const active = new Set([
-            ...(info.configured_providers || []),
-            ...(info.dev_override_providers || []),
-        ]);
-        if (!active.size) {
-            listEl.innerHTML = '<span class="ccm-muted" style="font-size:0.75rem">No saved keys</span>';
-            return;
-        }
-        listEl.innerHTML = [...active].sort().map(id => {
-            const dev = info.dev_override_providers?.includes(id);
-            const tag = dev ? 'Env Override' : 'Saved';
-            return `<span class="ccm-pill rt-pill-ok">${deps.esc(id)}: ${tag}</span>`;
-        }).join('');
-    } catch (err) {
-        badge.textContent = 'Unavailable';
-    }
+    // Secrets isolation path panel removed from API drawer.
 }
 
 export function syncChatCompletionLock() {
@@ -1243,6 +1436,13 @@ function bindSliderNumber(rangeId, numId) {
 
 export function initStPanels(depObj) {
     deps = depObj;
+
+    document.querySelectorAll('[data-rt-icon]').forEach(btn => {
+        const iconSvg = UI_ICONS[btn.dataset.rtIcon];
+        if (!iconSvg) return;
+        const label = btn.textContent.trim();
+        btn.innerHTML = label ? `${iconSvg}<span>${deps.esc(label)}</span>` : iconSvg;
+    });
 
     document.querySelectorAll('.rt-drawer-close').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -1920,7 +2120,35 @@ export function initStPanels(depObj) {
         deps.showToast('Cleared global background');
     });
 
-    // Working Settings Controls
+    // Working Settings Controls + Sub-menu Navigation
+    document.querySelectorAll('#rm_extensions_block .rt-set-nav-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const tab = btn.dataset.setTab;
+            document.querySelectorAll('#rm_extensions_block .rt-set-nav-btn').forEach(b => b.classList.toggle('active', b === btn));
+            document.querySelectorAll('#rm_extensions_block .rt-set-pane').forEach(p => p.classList.toggle('active', p.dataset.setPane === tab));
+        });
+    });
+
+    document.getElementById('rt-opt-open-gen-cfg')?.addEventListener('click', () => toggleDrawer('left-nav-panel'));
+    document.getElementById('rt-opt-open-af')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));
+    document.getElementById('rt-opt-guidance-mode')?.addEventListener('change', async (e) => {
+        const mode = e.target.value === 'sillytavern-legacy' ? 'sillytavern-legacy' : 'rusty-guidance';
+        try {
+            const res = await invoke('set_prompt_guidance_mode', { mode, force: true });
+            if (res?.settings) deps.setSettings?.(res.settings);
+            if (res?.formatting) deps.setFormatting?.(res.formatting);
+            syncPanelsFromState();
+            await refreshTokenCounter();
+            deps.showToast(
+                mode === 'sillytavern-legacy'
+                    ? 'Switched base prompts to SillyTavern-Legacy ✓'
+                    : 'Switched base prompts to Rusty-Tavern-AI-Guidance ✓'
+            );
+        } catch (err) {
+            deps.showToast(`Failed to switch prompt guidance: ${err}`, true);
+        }
+    });
+
     let staticSaveTimer = null;
     const saveAndApply = async () => {
         await deps.saveUiState();
@@ -1989,22 +2217,69 @@ export function initStPanels(depObj) {
     });
 
     // TTS Settings
+    let cachedSapiVoices = [];
+    invoke('list_system_tts_voices')
+        .then(list => {
+            if (Array.isArray(list)) {
+                cachedSapiVoices = list;
+                refreshTtsVoiceOptions?.();
+            }
+        })
+        .catch(() => {});
+
     const populateTtsVoices = () => {
-        const dl = document.getElementById('rt-tts-voice-list');
-        if (!dl) return;
-        const voices = ['alloy', 'echo', 'fable', 'onyx', 'nova', 'shimmer'];
-        const sysVoices = (window.speechSynthesis?.getVoices?.() || []).map(v => v.name);
-        dl.innerHTML = [...new Set([...sysVoices, ...voices])]
-            .map(v => `<option value="${deps.esc(v)}"></option>`)
-            .join('');
+        const sel = document.getElementById('rt-opt-tts-voice');
+        if (!sel) return;
+        const prefs = deps.getPrefs?.() || {};
+        const mode = document.getElementById('rt-opt-tts-provider')?.value || prefs.tts_provider || 'browser';
+        const curVoice = String(prefs.tts_voice || '');
+
+        if (mode === 'api') {
+            const apiVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
+            sel.innerHTML = apiVoices
+                .map(v => `<option value="${deps.esc(v)}">${deps.esc(v)}</option>`)
+                .join('');
+            sel.value = apiVoices.includes(curVoice) ? curVoice : 'alloy';
+            return;
+        }
+
+        const merged = new Map();
+        const webVoices = window.speechSynthesis?.getVoices?.() || [];
+        for (const v of webVoices) {
+            if (!v?.name) continue;
+            merged.set(v.name, `${v.name}${v.lang ? ` (${v.lang})` : ''}`);
+        }
+        for (const sv of cachedSapiVoices) {
+            if (!sv?.name || merged.has(sv.name)) continue;
+            const meta = [sv.culture, sv.gender].filter(Boolean).join(', ');
+            merged.set(sv.name, meta ? `${sv.name} (${meta})` : sv.name);
+        }
+
+        const opts = [`<option value="">System Default Voice</option>`];
+        for (const [name, label] of merged.entries()) {
+            opts.push(`<option value="${deps.esc(name)}">${deps.esc(label)}</option>`);
+        }
+        sel.innerHTML = opts.join('');
+        if (curVoice && merged.has(curVoice)) {
+            sel.value = curVoice;
+        } else if (curVoice) {
+            const fuzzy = [...merged.keys()].find(k => k.toLowerCase().includes(curVoice.toLowerCase()));
+            sel.value = fuzzy || '';
+        } else {
+            sel.value = '';
+        }
     };
+    refreshTtsVoiceOptions = populateTtsVoices;
     populateTtsVoices();
+    setTimeout(populateTtsVoices, 350);
+    setTimeout(populateTtsVoices, 1200);
     if (window.speechSynthesis && 'onvoiceschanged' in window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = populateTtsVoices;
     }
     document.getElementById('rt-opt-tts-provider')?.addEventListener('change', (e) => {
         deps.getPrefs().tts_provider = e.target.value;
         document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', e.target.value !== 'api');
+        populateTtsVoices();
         deps.saveUiState();
     });
     document.getElementById('rt-opt-tts-endpoint')?.addEventListener('change', (e) => { deps.getPrefs().tts_endpoint = e.target.value.trim(); deps.saveUiState(); });
@@ -2020,8 +2295,14 @@ export function initStPanels(depObj) {
         deps.saveUiState();
     });
     document.getElementById('rt-opt-tts-auto')?.addEventListener('change', (e) => { deps.getPrefs().tts_auto_play = e.target.checked; deps.saveUiState(); });
-    document.getElementById('rt-opt-tts-test')?.addEventListener('click', () => {
-        deps.speakAssistantText?.('Text to speech preview is ready.');
+    document.getElementById('rt-opt-tts-test')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (deps.isTtsPlaying?.() && deps.getTtsState?.()?.source === 'test') {
+            deps.stopAllTtsPlayback?.();
+            return;
+        }
+        deps.speakAssistantText?.('Text to speech preview is ready.', { restart: true, force: true, msgIndex: null, source: 'test' });
     });
     document.getElementById('ccm-opt-dc-mode')?.addEventListener('change', (e) => { deps.getPrefs().dialogue_color_mode = e.target.value; saveAndApply(); });
     document.getElementById('ccm-opt-dc-target')?.addEventListener('change', (e) => { deps.getPrefs().dialogue_color_target = Number(e.target.value); saveAndApply(); });
@@ -2047,6 +2328,39 @@ export function initStPanels(depObj) {
             },
         });
     });
+
+    const hlBtn = document.getElementById('rt-opt-hl-color');
+    let hlSaveTimer = null;
+    hlBtn?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const current = hlBtn.dataset.hex || deps.getPrefs().highlight_color || '#f5c55a';
+        deps.openColorPopover?.(hlBtn, current, {
+            onInput: (hex) => {
+                deps.getPrefs().highlight_color = hex;
+                hlBtn.style.backgroundColor = hex;
+                hlBtn.dataset.hex = hex;
+                clearTimeout(hlSaveTimer);
+                hlSaveTimer = setTimeout(() => deps.saveUiState(), 160);
+            },
+            onCommit: (hex) => {
+                clearTimeout(hlSaveTimer);
+                deps.getPrefs().highlight_color = hex;
+                hlBtn.style.backgroundColor = hex;
+                hlBtn.dataset.hex = hex;
+                deps.saveUiState();
+            },
+        });
+    });
+
+    const memOpRange = document.getElementById('rt-opt-mem-opacity');
+    const memOpLbl = document.getElementById('rt-opt-mem-opacity-val');
+    memOpRange?.addEventListener('input', () => {
+        const v = Math.max(5, Math.min(75, Number(memOpRange.value) || 14));
+        if (memOpLbl) memOpLbl.textContent = `${v}%`;
+        deps.getPrefs().memory_ghost_opacity = v;
+        document.documentElement.style.setProperty('--rt-qm-ghost-opacity', (v / 100).toFixed(2));
+    });
+    memOpRange?.addEventListener('change', () => deps.saveUiState());
     document.getElementById('rt-opt-notify-unfocused')?.addEventListener('change', (e) => {
         deps.getPrefs().notify_only_unfocused = e.target.checked;
         deps.saveUiState();
@@ -2096,6 +2410,8 @@ export function initStPanels(depObj) {
     });
     document.getElementById('rt-st-import-open')?.addEventListener('click', openSillyTavernImportModal);
     document.getElementById('rt-purge-open')?.addEventListener('click', openPurgeAllDataModal);
+    document.getElementById('rt-profile-export-open')?.addEventListener('click', openProfileExportModal);
+    document.getElementById('rt-profile-import-open')?.addEventListener('click', openProfileImportModal);
 
     // Multi-User Profiles & Server Config (config.yaml + Browser Launcher)
     const refreshProfilesAndServerConfig = async () => {
@@ -2337,19 +2653,231 @@ function openSillyTavernImportModal() {
     });
 }
 
+function openProfileExportModal() {
+    deps.showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left rt-import-dlg">
+            <h3 style="margin:0 0 8px">📤 Export Profile Bundle</h3>
+            <p class="ccm-muted" style="margin:0 0 12px;font-size:0.82rem">
+                Packages your selected profile data into a portable <code>.rtprofile.json</code> file. Unmodified bundled default presets and machine API keys are excluded automatically.
+            </p>
+            <div class="rt-st-checks">
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-chars" checked /><span>Custom Characters &amp; Galleries</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-presets" checked /><span>Custom Generation Profiles &amp; Presets</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-fmt" checked /><span>Custom Formatting (AI &amp; UI Styling)</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-lore" checked /><span>Custom Lorebooks (World Info)</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-bg" checked /><span>Custom Backgrounds</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-personas" checked /><span>Custom Personas &amp; Avatars</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-chats" checked /><span>Chats, Story Summaries &amp; Quick Memories</span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pex-settings" checked /><span>General Generation Settings (Model &amp; Provider, no API keys)</span></label>
+            </div>
+            <div class="ccm-dlg-actions">
+                <button type="button" id="rt-pex-run" class="ccm-btn-primary">Export Profile (.rtprofile.json)</button>
+                <button type="button" id="rt-pex-cancel" class="ccm-btn-secondary">Cancel</button>
+            </div>
+        </div>
+    `, true);
+
+    document.getElementById('rt-pex-cancel')?.addEventListener('click', deps.closeDialog);
+    document.getElementById('rt-pex-run')?.addEventListener('click', async () => {
+        const runBtn = document.getElementById('rt-pex-run');
+        if (runBtn) {
+            runBtn.disabled = true;
+            runBtn.textContent = 'Exporting…';
+        }
+        const options = {
+            include_characters: Boolean(document.getElementById('rt-pex-chars')?.checked),
+            include_presets: Boolean(document.getElementById('rt-pex-presets')?.checked),
+            include_formatting: Boolean(document.getElementById('rt-pex-fmt')?.checked),
+            include_lorebooks: Boolean(document.getElementById('rt-pex-lore')?.checked),
+            include_backgrounds: Boolean(document.getElementById('rt-pex-bg')?.checked),
+            include_personas: Boolean(document.getElementById('rt-pex-personas')?.checked),
+            include_chats: Boolean(document.getElementById('rt-pex-chats')?.checked),
+            include_settings: Boolean(document.getElementById('rt-pex-settings')?.checked),
+        };
+        try {
+            const activeHandle = document.getElementById('rt-user-select')?.value || 'profile';
+            const savedPath = await invoke('export_profile_bundle_to_dialog', {
+                options,
+                defaultName: `${activeHandle}.rtprofile.json`,
+            });
+            if (savedPath) {
+                deps.closeDialog();
+                deps.showToast(`Profile exported ✓`);
+                return;
+            }
+            // Fallback for browsers / non-Windows if dialog was cancelled or unavailable
+            const jsonStr = await invoke('export_profile_bundle_json', { options });
+            const blob = new Blob([jsonStr], { type: 'application/json' });
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(blob);
+            a.download = `${activeHandle}.rtprofile.json`;
+            a.click();
+            URL.revokeObjectURL(a.href);
+            deps.closeDialog();
+            deps.showToast('Profile bundle downloaded ✓');
+        } catch (err) {
+            deps.showToast(`Export failed: ${err}`, true);
+            if (runBtn) {
+                runBtn.disabled = false;
+                runBtn.textContent = 'Export Profile (.rtprofile.json)';
+            }
+        }
+    });
+}
+
+function openProfileImportModal() {
+    let loadedJsonStr = '';
+    let loadedSummary = null;
+
+    deps.showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left rt-import-dlg">
+            <h3 style="margin:0 0 8px">📥 Import Profile Bundle</h3>
+            <p class="ccm-muted" style="margin:0 0 10px;font-size:0.82rem">
+                Import a <code>.rtprofile.json</code> backup. Bundled default presets and identical backgrounds are deduplicated automatically.
+            </p>
+            <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px">
+                <button type="button" id="rt-pim-pick" class="ccm-btn-secondary">Choose .rtprofile.json File…</button>
+                <span id="rt-pim-fname" class="ccm-muted" style="font-size:0.8rem">No file selected</span>
+                <input type="file" id="rt-pim-file" accept=".json,.rtprofile.json" hidden />
+            </div>
+            <div id="rt-pim-summary" class="rt-st-scan-box">
+                <span class="ccm-muted">Select a RustyTavern profile bundle to inspect contents.</span>
+            </div>
+            <div class="rt-st-checks">
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-chars" checked /><span>Custom Characters <em id="rt-pcnt-chars" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-presets" checked /><span>Custom Generation Profiles &amp; Presets <em id="rt-pcnt-presets" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-fmt" checked /><span>Custom Formatting <em id="rt-pcnt-fmt" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-lore" checked /><span>Custom Lorebooks <em id="rt-pcnt-lore" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-bg" checked /><span>Custom Backgrounds (deduplicated) <em id="rt-pcnt-bg" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-personas" checked /><span>Custom Personas <em id="rt-pcnt-personas" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-chats" checked /><span>Chats &amp; Memories <em id="rt-pcnt-chats" class="ccm-muted"></em></span></label>
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-settings" checked /><span>General Generation Settings <em id="rt-pcnt-settings" class="ccm-muted"></em></span></label>
+                <hr class="rt-hr" />
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-new-profile" /><span>Import into a brand-new User Profile handle:</span></label>
+                <input type="text" id="rt-pim-new-handle" class="ccm-field-input hidden" placeholder="e.g. imported-profile" style="margin-top:2px" />
+                <label class="rt-check-row"><input type="checkbox" id="rt-pim-overwrite" checked /><span>Overwrite items with matching names in target profile</span></label>
+            </div>
+            <div class="ccm-dlg-actions">
+                <button type="button" id="rt-pim-run" class="ccm-btn-primary" disabled>Import Profile</button>
+                <button type="button" id="rt-pim-cancel" class="ccm-btn-secondary">Close</button>
+            </div>
+        </div>
+    `, true);
+
+    const fileInp = document.getElementById('rt-pim-file');
+    const fnameEl = document.getElementById('rt-pim-fname');
+    const sumBox = document.getElementById('rt-pim-summary');
+    const runBtn = document.getElementById('rt-pim-run');
+    const newProfChk = document.getElementById('rt-pim-new-profile');
+    const newHandleInp = document.getElementById('rt-pim-new-handle');
+
+    newProfChk?.addEventListener('change', () => {
+        newHandleInp?.classList.toggle('hidden', !newProfChk.checked);
+        if (newProfChk.checked && !newHandleInp.value.trim() && loadedSummary?.source_handle) {
+            newHandleInp.value = `${loadedSummary.source_handle}-import`;
+        }
+    });
+
+    document.getElementById('rt-pim-pick')?.addEventListener('click', () => fileInp?.click());
+    document.getElementById('rt-pim-cancel')?.addEventListener('click', deps.closeDialog);
+
+    fileInp?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        e.target.value = '';
+        if (!file) return;
+        if (fnameEl) fnameEl.textContent = file.name;
+        sumBox.innerHTML = '<span class="ccm-muted">Inspecting profile bundle…</span>';
+        runBtn.disabled = true;
+        try {
+            loadedJsonStr = await file.text();
+            loadedSummary = await invoke('inspect_profile_bundle_json', { jsonStr: loadedJsonStr });
+            const setC = (id, text) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = text;
+            };
+            setC('rt-pcnt-chars', `(${loadedSummary.characters})`);
+            setC('rt-pcnt-presets', `(${loadedSummary.custom_presets} custom)`);
+            setC('rt-pcnt-fmt', loadedSummary.has_formatting ? '(included)' : '(none)');
+            setC('rt-pcnt-lore', `(${loadedSummary.lorebooks})`);
+            setC('rt-pcnt-bg', `(${loadedSummary.backgrounds})`);
+            setC('rt-pcnt-personas', `(${loadedSummary.personas})`);
+            setC('rt-pcnt-chats', `(${loadedSummary.chats} chats, ${loadedSummary.groups} groups)`);
+            setC('rt-pcnt-settings', loadedSummary.has_settings ? '(included)' : '(none)');
+            sumBox.innerHTML = `<strong>✓ Valid RustyTavern Profile</strong> · Source: <code>${deps.esc(loadedSummary.source_handle || 'unknown')}</code><br><span class="ccm-muted" style="font-size:0.78rem">${loadedSummary.characters} chars · ${loadedSummary.custom_presets} presets · ${loadedSummary.lorebooks} lorebooks · ${loadedSummary.backgrounds} backgrounds · ${loadedSummary.personas} personas · ${loadedSummary.chats} chats</span>`;
+            runBtn.disabled = false;
+        } catch (err) {
+            loadedJsonStr = '';
+            loadedSummary = null;
+            sumBox.innerHTML = `<span style="color:var(--ccm-red)">Invalid profile bundle: ${deps.esc(String(err))}</span>`;
+        }
+    });
+
+    runBtn?.addEventListener('click', async () => {
+        if (!loadedJsonStr) return;
+        runBtn.disabled = true;
+        runBtn.textContent = 'Importing…';
+        try {
+            if (newProfChk?.checked) {
+                const targetHandle = newHandleInp?.value.trim();
+                if (!targetHandle) {
+                    deps.showToast('Enter a handle for the new profile first', true);
+                    runBtn.disabled = false;
+                    runBtn.textContent = 'Import Profile';
+                    return;
+                }
+                await invoke('create_user_profile', { userHandle: targetHandle });
+            }
+            const options = {
+                overwrite_existing: Boolean(document.getElementById('rt-pim-overwrite')?.checked),
+                import_characters: Boolean(document.getElementById('rt-pim-chars')?.checked),
+                import_presets: Boolean(document.getElementById('rt-pim-presets')?.checked),
+                import_formatting: Boolean(document.getElementById('rt-pim-fmt')?.checked),
+                import_lorebooks: Boolean(document.getElementById('rt-pim-lore')?.checked),
+                import_backgrounds: Boolean(document.getElementById('rt-pim-bg')?.checked),
+                import_personas: Boolean(document.getElementById('rt-pim-personas')?.checked),
+                import_chats: Boolean(document.getElementById('rt-pim-chats')?.checked),
+                import_settings: Boolean(document.getElementById('rt-pim-settings')?.checked),
+            };
+            const report = await invoke('import_profile_bundle_json', { jsonStr: loadedJsonStr, options });
+            deps.clearBackgroundsCache?.();
+            await deps.reloadAllState?.({ resetChat: Boolean(newProfChk?.checked) });
+            await refreshWorldInfoDrawer();
+            await refreshBackgroundsDrawer();
+            const dupNote = report.backgrounds_skipped_duplicates + report.presets_skipped_defaults;
+            sumBox.innerHTML = `
+                <strong>✓ Profile Imported Cleanly (${dupNote} defaults/duplicates skipped):</strong>
+                <div style="font-size:0.8rem;margin-top:4px">
+                    Characters: <strong>${report.characters_imported}</strong> ·
+                    Custom Presets: <strong>${report.presets_imported}</strong> ·
+                    Lorebooks: <strong>${report.lorebooks_imported}</strong> ·
+                    Backgrounds: <strong>${report.backgrounds_imported}</strong> ·
+                    Personas: <strong>${report.personas_imported}</strong> ·
+                    Chats &amp; Memories: <strong>${report.chats_imported}</strong>
+                </div>`;
+            deps.showToast('Profile imported cleanly ✓');
+            runBtn.textContent = 'Imported ✓';
+            runBtn.disabled = false;
+        } catch (err) {
+            deps.showToast(`Profile import failed: ${err}`, true);
+            runBtn.textContent = 'Import Profile';
+            runBtn.disabled = false;
+        }
+    });
+}
+
 function openPurgeAllDataModal() {
     deps.showDialog(`
         <div class="ccm-dlg-content ccm-dlg-left">
             <h3 style="margin:0 0 6px;color:var(--ccm-red)">🗑️ Purge All Data &amp; Reset Defaults</h3>
             <p style="margin:0 0 10px;font-size:0.86rem">
-                This will permanently delete all RustyTavern <strong>Characters, Chats, Personas, Backgrounds, LoreBooks, Images, Custom Presets, UI State, and Settings</strong> and restore fresh bundled defaults.
+                This will permanently delete all RustyTavern <strong>Characters, Groups, Chats &amp; Memories, Personas, Backgrounds, LoreBooks, Images, Custom Presets, Formatting, Local Caches, UI State, and Settings</strong> and restore vanilla factory defaults.
             </p>
             <label class="rt-check-row" style="margin:8px 0 14px">
                 <input type="checkbox" id="rt-purge-secrets" />
                 <span>Also delete saved per-machine API keys</span>
             </label>
             <div class="ccm-dlg-actions">
-                <button type="button" id="rt-purge-confirm" class="ccm-btn-danger">Yes, Purge All Data</button>
+                <button type="button" id="rt-purge-confirm" class="ccm-btn-danger">Yes, Purge Everything</button>
                 <button type="button" id="rt-purge-cancel" class="ccm-btn-secondary">Cancel</button>
             </div>
         </div>
@@ -2359,11 +2887,14 @@ function openPurgeAllDataModal() {
         const purgeSecrets = Boolean(document.getElementById('rt-purge-secrets')?.checked);
         try {
             const report = await invoke('purge_all_data', { purgeSecrets });
+            deps.clearAllClientCachesOnPurge?.();
             deps.closeDialog();
             closeAllDrawers(null);
             await deps.reloadAllState?.({ resetChat: true });
+            await refreshWorldInfoDrawer();
+            await refreshBackgroundsDrawer();
             await refreshMachineSecretsInfo();
-            deps.showToast(`Purged ${report.removed_entries} items — defaults restored ✓`);
+            deps.showToast(`Purged ${report.removed_entries} items — vanilla defaults restored ✓`);
         } catch (err) {
             deps.showToast(`Purge failed: ${err}`, true);
         }
@@ -2371,10 +2902,10 @@ function openPurgeAllDataModal() {
 }
 
 /**
- * Initializes draggable modal behavior on `.rt-floating-modal` elements.
+ * Initializes draggable modal behavior on all `.rt-floating-modal` & `.rt-movable-drawer` elements.
  */
 function initDraggableModals() {
-    document.querySelectorAll('.rt-floating-modal').forEach((modal) => {
+    document.querySelectorAll('.drawer-content').forEach((modal) => {
         const handle = modal.querySelector('.rt-drag-handle') || modal.querySelector('.rt-drawer-head');
         if (!handle) return;
 

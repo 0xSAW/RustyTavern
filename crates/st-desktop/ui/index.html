@@ -32,63 +32,90 @@
   <div id="top-settings-holder">
 
     <!-- Generation / AI Response Configuration + Sampler Profiles -->
-    <div id="left-nav-panel" class="drawer-content fillLeft closedDrawer" aria-label="Generation Settings">
-      <div class="rt-drawer-head">
-        <h3>🎛️ AI Response Configuration</h3>
+    <div id="left-nav-panel" class="drawer-content rt-movable-drawer rt-left-float closedDrawer" aria-label="Generation Settings">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>🎛️ AI Response Configuration</h3>
+        </div>
         <span id="gen-mode-pill" class="ccm-pill">Chat Completion</span>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
-      <div class="rt-drawer-body">
-        <div class="rt-panel-section">
-          <div id="gen-chat-preset-group" class="rt-form-stack">
-            <div class="rt-section-title">Chat Completion Presets</div>
-            <div class="rt-af-preset-row">
-              <select id="gen-chat-preset" class="ccm-field-input"></select>
-              <button type="button" id="gen-chat-save" class="ccm-btn-xs" title="Save preset">💾</button>
-              <button type="button" id="gen-chat-rename" class="ccm-btn-xs" title="Rename preset">✎</button>
-              <button type="button" id="gen-chat-saveas" class="ccm-btn-xs" title="Save as new preset">＋</button>
-              <button type="button" id="gen-chat-import" class="ccm-btn-xs" title="Import JSON">📥</button>
-              <button type="button" id="gen-chat-export" class="ccm-btn-xs" title="Export JSON">📤</button>
-              <button type="button" id="gen-chat-restore" class="ccm-btn-xs" title="Restore default">↺</button>
-              <button type="button" id="gen-chat-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete preset">🗑</button>
-            </div>
-            <input type="file" id="gen-chat-import-file" accept=".json" hidden />
+      <div class="rt-drawer-body rt-gen-body">
+        <!-- Card 1: Chat Completion / Text Generation Preset Manager -->
+        <div id="gen-chat-preset-group" class="rt-panel-section rt-gen-card">
+          <div class="rt-section-title">
+            <span>Chat Completion Preset</span>
+            <span class="rt-gen-sub">Prompt Profile</span>
           </div>
-
-          <div id="gen-sampler-preset-group" class="rt-form-stack hidden">
-            <div class="rt-section-title">Text Generation Sampler</div>
-            <div class="rt-af-preset-row">
-              <select id="gen-sampler-preset" class="ccm-field-input"></select>
-              <button type="button" id="gen-sampler-save" class="ccm-btn-xs" title="Save preset">💾</button>
-              <button type="button" id="gen-sampler-rename" class="ccm-btn-xs" title="Rename preset">✎</button>
-              <button type="button" id="gen-sampler-saveas" class="ccm-btn-xs" title="Save as new preset">＋</button>
-              <button type="button" id="gen-sampler-import" class="ccm-btn-xs" title="Import JSON">📥</button>
-              <button type="button" id="gen-sampler-export" class="ccm-btn-xs" title="Export JSON">📤</button>
-              <button type="button" id="gen-sampler-restore" class="ccm-btn-xs" title="Restore default">↺</button>
-              <button type="button" id="gen-sampler-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete preset">🗑</button>
+          <div class="rt-preset-stack">
+            <select id="gen-chat-preset" class="ccm-field-input rt-preset-select"></select>
+            <div class="rt-preset-toolbar">
+              <div class="rt-preset-btn-group">
+                <button type="button" id="gen-chat-save" class="rt-preset-btn" data-rt-icon="save" title="Save preset">Save</button>
+                <button type="button" id="gen-chat-saveas" class="rt-preset-btn" data-rt-icon="plus" title="Save as new preset">New</button>
+                <button type="button" id="gen-chat-rename" class="rt-preset-btn" data-rt-icon="rename" title="Rename preset">Rename</button>
+              </div>
+              <div class="rt-preset-btn-group">
+                <button type="button" id="gen-chat-import" class="rt-preset-btn" data-rt-icon="importFile" title="Import preset JSON"></button>
+                <button type="button" id="gen-chat-export" class="rt-preset-btn" data-rt-icon="exportFile" title="Export preset JSON"></button>
+                <button type="button" id="gen-chat-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore bundled default"></button>
+                <button type="button" id="gen-chat-del" class="rt-preset-btn rt-preset-btn-danger" data-rt-icon="trash" title="Delete preset"></button>
+              </div>
             </div>
-            <input type="file" id="gen-sampler-import-file" accept=".json" hidden />
-            <button type="button" id="gen-open-af-btn" class="ccm-btn-secondary ccm-btn-wide">𝐀 Open Advanced Text Formatting</button>
           </div>
+          <input type="file" id="gen-chat-import-file" accept=".json" hidden />
+        </div>
 
-          <label id="gen-unlocked-row" class="rt-check-row">
-            <input type="checkbox" id="gen-unlocked-ctx" />
-            <span>Unlocked Context Size</span>
-          </label>
+        <div id="gen-sampler-preset-group" class="rt-panel-section rt-gen-card hidden">
+          <div class="rt-section-title">
+            <span>Text Generation Sampler</span>
+            <span class="rt-gen-sub">Local LLM</span>
+          </div>
+          <div class="rt-preset-stack">
+            <select id="gen-sampler-preset" class="ccm-field-input rt-preset-select"></select>
+            <div class="rt-preset-toolbar">
+              <div class="rt-preset-btn-group">
+                <button type="button" id="gen-sampler-save" class="rt-preset-btn" data-rt-icon="save" title="Save preset">Save</button>
+                <button type="button" id="gen-sampler-saveas" class="rt-preset-btn" data-rt-icon="plus" title="Save as new preset">New</button>
+                <button type="button" id="gen-sampler-rename" class="rt-preset-btn" data-rt-icon="rename" title="Rename preset">Rename</button>
+              </div>
+              <div class="rt-preset-btn-group">
+                <button type="button" id="gen-sampler-import" class="rt-preset-btn" data-rt-icon="importFile" title="Import JSON"></button>
+                <button type="button" id="gen-sampler-export" class="rt-preset-btn" data-rt-icon="exportFile" title="Export JSON"></button>
+                <button type="button" id="gen-sampler-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore default"></button>
+                <button type="button" id="gen-sampler-del" class="rt-preset-btn rt-preset-btn-danger" data-rt-icon="trash" title="Delete preset"></button>
+              </div>
+            </div>
+          </div>
+          <input type="file" id="gen-sampler-import-file" accept=".json" hidden />
+          <button type="button" id="gen-open-af-btn" class="ccm-btn-secondary ccm-btn-wide">Open Advanced Text Formatting</button>
+        </div>
+
+        <!-- Card 2: Context & Sampling Parameters -->
+        <div class="rt-panel-section rt-gen-card">
+          <div class="rt-section-title"><span>Context &amp; Sampling</span></div>
 
           <div class="rt-num-grid">
-            <label class="ccm-form-label">Context Size (tokens)
+            <label class="ccm-form-label">Context Size (tok)
               <input type="number" id="gen-ctx" class="ccm-field-input" min="256" max="2000000" step="1" value="4096" />
             </label>
-            <label class="ccm-form-label">Max Response Length
+            <label class="ccm-form-label">Max Response (tok)
               <input type="number" id="gen-max" class="ccm-field-input" min="1" max="131072" step="1" value="512" />
             </label>
           </div>
 
-          <label class="rt-check-row rt-stream-row">
-            <input type="checkbox" id="gen-stream" checked />
-            <span>Streaming</span>
-          </label>
+          <div class="rt-switch-grid">
+            <label class="ccm-ext-row rt-compact-switch" id="gen-unlocked-row">
+              <span>Unlocked Context</span>
+              <span class="rt-switch"><input type="checkbox" id="gen-unlocked-ctx" /><span class="rt-switch-track"></span></span>
+            </label>
+            <label class="ccm-ext-row rt-compact-switch">
+              <span>Streaming</span>
+              <span class="rt-switch"><input type="checkbox" id="gen-stream" checked /><span class="rt-switch-track"></span></span>
+            </label>
+          </div>
 
           <div class="rt-slider-row">
             <div class="rt-slider-head"><span>Temperature</span></div>
@@ -152,8 +179,47 @@
               </div>
             </details>
           </div>
+        </div>
 
-          <div id="gen-chat-only-sections" class="rt-form-stack">
+        <!-- Card 3: Chat Completion Behavior & Prompts -->
+        <div id="gen-chat-only-sections" class="rt-form-stack">
+          <div class="rt-panel-section rt-gen-card">
+            <div class="rt-section-title"><span>Behavior &amp; Reasoning</span></div>
+
+            <div class="rt-form-stack" style="gap:6px">
+              <div class="ccm-ext-row">
+                <label for="gen-cc-cont-prefill">Continue prefill</label>
+                <label class="rt-switch"><input type="checkbox" id="gen-cc-cont-prefill" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="gen-cc-squash">Squash system messages</label>
+                <label class="rt-switch"><input type="checkbox" id="gen-cc-squash" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="gen-cc-reason">Request model reasoning</label>
+                <label class="rt-switch"><input type="checkbox" id="gen-cc-reason" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="gen-cc-effort">Reasoning Effort</label>
+                <select id="gen-cc-effort" class="rt-inline-select">
+                  <option value="auto">Auto</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="xhigh">Maximum (xhigh)</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="gen-cc-names">Character Names</label>
+                <select id="gen-cc-names" class="rt-inline-select">
+                  <option value="0">Default</option>
+                  <option value="1">Completion</option>
+                  <option value="2">Message Content</option>
+                  <option value="-1">None</option>
+                </select>
+              </div>
+            </div>
+
             <details class="rt-af-details">
               <summary>Utility Prompts</summary>
               <div class="rt-form-stack">
@@ -176,63 +242,37 @@
             </details>
 
             <details class="rt-af-details">
-              <summary>Character Names Behavior</summary>
-              <select id="gen-cc-names" class="ccm-field-input">
-                <option value="0">Default</option>
-                <option value="1">Completion</option>
-                <option value="2">Message Content</option>
-                <option value="-1">None</option>
-              </select>
-            </details>
-
-            <details class="rt-af-details">
               <summary>Continue Postfix</summary>
-              <div class="rt-radio-col">
+              <div class="rt-radio-grid">
                 <label class="rt-check-row"><input type="radio" name="gen-cc-postfix" value="" /><span>None</span></label>
                 <label class="rt-check-row"><input type="radio" name="gen-cc-postfix" value=" " checked /><span>Space</span></label>
                 <label class="rt-check-row"><input type="radio" name="gen-cc-postfix" value="\n" /><span>Newline</span></label>
                 <label class="rt-check-row"><input type="radio" name="gen-cc-postfix" value="\n\n" /><span>Double Newline</span></label>
               </div>
             </details>
-
-            <div class="rt-af-checks">
-              <label class="rt-check-row"><input type="checkbox" id="gen-cc-cont-prefill" /><span>Continue prefill</span></label>
-              <label class="rt-check-row"><input type="checkbox" id="gen-cc-squash" /><span>Squash system messages</span></label>
-              <label class="rt-check-row"><input type="checkbox" id="gen-cc-reason" /><span>Request model reasoning</span></label>
-            </div>
-            <div class="ccm-ext-row" style="padding:0">
-              <label for="gen-cc-effort">Reasoning Effort</label>
-              <select id="gen-cc-effort">
-                <option value="auto">Auto</option>
-                <option value="low">Low</option>
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-                <option value="xhigh">Maximum (xhigh)</option>
-              </select>
-            </div>
-
-            <div id="gen-chat-prompts-panel" class="rt-prompts-wrap">
-              <div class="rt-prompts-header">
-                <span>Prompts</span>
-                <span class="rt-prompts-total">Total Tokens: <strong id="gen-prompts-total-tok">0</strong></span>
-              </div>
-              <div class="rt-prompts-toolbar">
-                <input type="search" id="gen-prompt-filter" class="ccm-field-input rt-prompt-filter" placeholder="Filter prompts…" />
-                <button type="button" id="gen-prompts-all-on" class="ccm-btn-xs" title="Enable all filtered prompts">All On</button>
-                <button type="button" id="gen-prompts-all-off" class="ccm-btn-xs" title="Disable all non-marker prompts">All Off</button>
-                <button type="button" id="gen-prompts-reset" class="ccm-btn-xs" title="Reload prompts from preset">↺</button>
-                <button type="button" id="gen-prompts-add" class="ccm-btn-xs" title="Add custom prompt">＋</button>
-              </div>
-              <div class="rt-pt-thead">
-                <span>Name</span>
-                <span>Tokens</span>
-              </div>
-              <div id="gen-chat-prompts-list" class="rt-prompts-table"></div>
-            </div>
           </div>
 
-          <button type="button" id="gen-save-btn" class="ccm-btn-primary ccm-btn-wide">Save Generation Settings</button>
+          <div id="gen-chat-prompts-panel" class="rt-panel-section rt-gen-card">
+            <div class="rt-prompts-header">
+              <span class="rt-section-title" style="margin:0">Prompt Order</span>
+              <span class="rt-prompts-total">Total Tokens: <strong id="gen-prompts-total-tok">0</strong></span>
+            </div>
+            <div class="rt-prompts-toolbar">
+              <input type="search" id="gen-prompt-filter" class="ccm-field-input rt-prompt-filter" placeholder="Filter prompts…" />
+              <button type="button" id="gen-prompts-all-on" class="ccm-btn-xs" title="Enable all filtered prompts">All On</button>
+              <button type="button" id="gen-prompts-all-off" class="ccm-btn-xs" title="Disable all non-marker prompts">All Off</button>
+              <button type="button" id="gen-prompts-reset" class="ccm-btn-xs" data-rt-icon="restore" title="Reload prompts from preset"></button>
+              <button type="button" id="gen-prompts-add" class="ccm-btn-xs" data-rt-icon="plus" title="Add custom prompt"></button>
+            </div>
+            <div class="rt-pt-thead">
+              <span>Prompt Entry</span>
+              <span>Tokens</span>
+            </div>
+            <div id="gen-chat-prompts-list" class="rt-prompts-table"></div>
+          </div>
         </div>
+
+        <button type="button" id="gen-save-btn" class="ccm-btn-primary ccm-btn-wide rt-gen-save-sticky">Save Generation Settings</button>
       </div>
     </div>
 
@@ -248,24 +288,6 @@
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
       <div class="rt-drawer-body">
-        <div class="rt-panel-section">
-          <div class="rt-section-title">Quick-Fill Endpoints</div>
-          <div class="rt-quick-endpoints">
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openai" data-url="https://api.openai.com/v1">OpenAI</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="anthropic" data-url="https://api.anthropic.com/v1">Claude</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="gemini" data-url="https://generativelanguage.googleapis.com/v1beta">Gemini</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="deepseek" data-url="https://api.deepseek.com/v1">DeepSeek</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="openrouter" data-url="https://openrouter.ai/api/v1">OpenRouter</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="xai" data-url="https://api.x.ai/v1">xAI</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="groq" data-url="https://api.groq.com/openai/v1">Groq</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="mistralai" data-url="https://api.mistral.ai/v1">Mistral</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="ollama" data-url="http://127.0.0.1:11434/v1">Ollama</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="llamacpp" data-url="http://127.0.0.1:8080/v1">llama.cpp</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="lmstudio" data-url="http://127.0.0.1:1234/v1">LM Studio</button>
-            <button type="button" class="ccm-btn-sm rt-ep-preset" data-provider="koboldcpp" data-url="http://127.0.0.1:5001/v1">KoboldCpp</button>
-          </div>
-        </div>
-
         <form id="api-settings-form" class="rt-panel-section rt-form-stack">
           <div class="rt-section-title">
             <span>Connection Profile</span>
@@ -274,53 +296,53 @@
           <label class="ccm-form-label">API Provider
             <select id="api-provider" class="ccm-field-input">
               <optgroup label="Cloud — Chat Completion Only">
-                <option value="openai">OpenAI [Chat]</option>
-                <option value="anthropic">Anthropic Claude [Chat]</option>
-                <option value="gemini">Google AI Studio (Gemini) [Chat]</option>
-                <option value="vertexai">Google Vertex AI [Chat]</option>
-                <option value="deepseek">DeepSeek [Chat]</option>
-                <option value="xai">xAI (Grok) [Chat]</option>
-                <option value="groq">Groq [Chat]</option>
-                <option value="mistralai">Mistral AI [Chat]</option>
-                <option value="cohere">Cohere [Chat]</option>
-                <option value="perplexity">Perplexity [Chat]</option>
-                <option value="fireworks">Fireworks AI [Chat]</option>
-                <option value="chutes">Chutes [Chat]</option>
-                <option value="electronhub">Electron Hub [Chat]</option>
-                <option value="nanogpt">NanoGPT [Chat]</option>
-                <option value="siliconflow">SiliconFlow (Global) [Chat]</option>
-                <option value="siliconflow_cn">SiliconFlow (CN) [Chat]</option>
-                <option value="moonshot">Moonshot (Kimi) [Chat]</option>
-                <option value="minimax">MiniMax (Global) [Chat]</option>
-                <option value="minimax_cn">MiniMax (CN) [Chat]</option>
-                <option value="zai">Z.AI [Chat]</option>
-                <option value="zai_coding">Z.AI Coding [Chat]</option>
-                <option value="ai21">AI21 Studio [Chat]</option>
-                <option value="aimlapi">AI/ML API [Chat]</option>
-                <option value="pollinations">Pollinations [Chat]</option>
-                <option value="cometapi">CometAPI [Chat]</option>
-                <option value="workers_ai">Cloudflare Workers AI [Chat]</option>
-                <option value="azure_openai">Azure OpenAI [Chat]</option>
+                <option value="openai">OpenAI</option>
+                <option value="anthropic">Anthropic Claude</option>
+                <option value="gemini">Google AI Studio (Gemini)</option>
+                <option value="vertexai">Google Vertex AI</option>
+                <option value="deepseek">DeepSeek</option>
+                <option value="xai">xAI (Grok)</option>
+                <option value="groq">Groq</option>
+                <option value="mistralai">Mistral AI</option>
+                <option value="cohere">Cohere</option>
+                <option value="perplexity">Perplexity</option>
+                <option value="fireworks">Fireworks AI</option>
+                <option value="chutes">Chutes</option>
+                <option value="electronhub">Electron Hub</option>
+                <option value="nanogpt">NanoGPT</option>
+                <option value="siliconflow">SiliconFlow (Global)</option>
+                <option value="siliconflow_cn">SiliconFlow (CN)</option>
+                <option value="moonshot">Moonshot (Kimi)</option>
+                <option value="minimax">MiniMax (Global)</option>
+                <option value="minimax_cn">MiniMax (CN)</option>
+                <option value="zai">Z.AI</option>
+                <option value="zai_coding">Z.AI Coding</option>
+                <option value="ai21">AI21 Studio</option>
+                <option value="aimlapi">AI/ML API</option>
+                <option value="pollinations">Pollinations</option>
+                <option value="cometapi">CometAPI</option>
+                <option value="workers_ai">Cloudflare Workers AI</option>
+                <option value="azure_openai">Azure OpenAI</option>
               </optgroup>
               <optgroup label="Cloud — Chat or Text Completion">
-                <option value="openrouter">OpenRouter [Chat / Text]</option>
-                <option value="togetherai">Together AI [Chat / Text]</option>
-                <option value="featherless">Featherless AI [Chat / Text]</option>
-                <option value="infermaticai">Infermatic AI [Chat / Text]</option>
-                <option value="mancer">Mancer [Chat / Text]</option>
-                <option value="dreamgen">DreamGen [Chat / Text]</option>
-                <option value="huggingface">HuggingFace Inference [Chat / Text]</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="togetherai">Together AI</option>
+                <option value="featherless">Featherless AI</option>
+                <option value="infermaticai">Infermatic AI</option>
+                <option value="mancer">Mancer</option>
+                <option value="dreamgen">DreamGen</option>
+                <option value="huggingface">HuggingFace Inference</option>
               </optgroup>
               <optgroup label="Local — Text Generation (/completions)">
-                <option value="koboldcpp">KoboldCpp [Text Gen]</option>
-                <option value="llamacpp">llama.cpp [Text Gen]</option>
-                <option value="ooba">Text Generation WebUI (oobabooga) [Text Gen]</option>
-                <option value="ollama">Ollama [Text Gen]</option>
-                <option value="lmstudio">LM Studio [Text Gen]</option>
-                <option value="vllm">vLLM [Text Gen]</option>
-                <option value="aphrodite">Aphrodite Engine [Text Gen]</option>
-                <option value="tabby">TabbyAPI [Text Gen]</option>
-                <option value="openai-compatible">Custom (OpenAI-Compatible) [Chat / Text]</option>
+                <option value="koboldcpp">KoboldCpp</option>
+                <option value="llamacpp">llama.cpp</option>
+                <option value="ooba">Text Generation WebUI (oobabooga)</option>
+                <option value="ollama">Ollama</option>
+                <option value="lmstudio">LM Studio</option>
+                <option value="vllm">vLLM</option>
+                <option value="aphrodite">Aphrodite Engine</option>
+                <option value="tabby">TabbyAPI</option>
+                <option value="openai-compatible">Custom (OpenAI-Compatible)</option>
               </optgroup>
             </select>
           </label>
@@ -367,22 +389,16 @@
           </div>
           <div id="api-test-result" class="rt-test-result hidden"></div>
         </form>
-
-        <div id="api-machine-box" class="rt-panel-section">
-          <div class="rt-section-title">
-            <span>🔐 Per-Machine Secrets Isolation</span>
-            <span id="api-machine-badge" class="ccm-pill">Loading…</span>
-          </div>
-          <p id="api-machine-path" class="ccm-muted" style="margin:0;font-size:0.75rem;word-break:break-all"></p>
-          <div id="api-machine-providers" class="rt-quick-endpoints"></div>
-        </div>
       </div>
     </div>
 
     <!-- Advanced Formatting (Full SillyTavern 3-Column Port) -->
-    <div id="AdvancedFormatting" class="drawer-content rt-af-drawer closedDrawer" aria-label="Advanced Formatting">
-      <div class="rt-drawer-head">
-        <h3>𝐀 Advanced Text Formatting</h3>
+    <div id="AdvancedFormatting" class="drawer-content rt-floating-modal rt-af-drawer closedDrawer" aria-label="Advanced Formatting">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>𝐀 Advanced Text Formatting</h3>
+        </div>
         <span class="ccm-pill">Local LLM Profiles</span>
         <div class="rt-af-head-actions">
           <button type="button" id="af-preview-prompt" class="ccm-btn-sm">👁 Preview Prompt</button>
@@ -391,6 +407,7 @@
           <button type="button" id="af-save-all" class="ccm-btn-primary ccm-btn-sm-pad">Save Formatting</button>
         </div>
         <input type="file" id="af-master-import-file" accept=".json" hidden />
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
 
@@ -409,15 +426,21 @@
             <div class="rt-section-title">
               <span>Context Template</span>
             </div>
-            <div class="rt-af-preset-row">
-              <select id="af-ctx-preset" class="ccm-field-input"></select>
-              <button type="button" id="af-ctx-save" class="ccm-btn-xs" title="Save current template">💾</button>
-              <button type="button" id="af-ctx-rename" class="ccm-btn-xs" title="Rename template">✎</button>
-              <button type="button" id="af-ctx-saveas" class="ccm-btn-xs" title="Save as new template">＋</button>
-              <button type="button" id="af-ctx-import" class="ccm-btn-xs" title="Import JSON">📥</button>
-              <button type="button" id="af-ctx-export" class="ccm-btn-xs" title="Export JSON">📤</button>
-              <button type="button" id="af-ctx-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
-              <button type="button" id="af-ctx-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete template">🗑</button>
+            <div class="rt-preset-stack">
+              <select id="af-ctx-preset" class="ccm-field-input rt-preset-select"></select>
+              <div class="rt-preset-toolbar">
+                <div class="rt-preset-btn-group">
+                  <button type="button" id="af-ctx-save" class="rt-preset-btn" data-rt-icon="save" title="Save current template"></button>
+                  <button type="button" id="af-ctx-saveas" class="rt-preset-btn" data-rt-icon="plus" title="Save as new template"></button>
+                  <button type="button" id="af-ctx-rename" class="rt-preset-btn" data-rt-icon="rename" title="Rename template"></button>
+                </div>
+                <div class="rt-preset-btn-group">
+                  <button type="button" id="af-ctx-import" class="rt-preset-btn" data-rt-icon="importFile" title="Import JSON"></button>
+                  <button type="button" id="af-ctx-export" class="rt-preset-btn" data-rt-icon="exportFile" title="Export JSON"></button>
+                  <button type="button" id="af-ctx-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore bundled default"></button>
+                  <button type="button" id="af-ctx-del" class="rt-preset-btn rt-preset-btn-danger" data-rt-icon="trash" title="Delete template"></button>
+                </div>
+              </div>
             </div>
             <input type="file" id="af-ctx-import-file" accept=".json" hidden />
             <label class="ccm-form-label">Story String
@@ -473,15 +496,21 @@
               <button type="button" id="af-inst-enabled" class="ccm-toggle-pill ccm-btn-xs" title="Enable Instruct Mode">⏻ Instruct</button>
             </div>
           </div>
-          <div class="rt-af-preset-row">
-            <select id="af-inst-preset" class="ccm-field-input"></select>
-            <button type="button" id="af-inst-save" class="ccm-btn-xs" title="Save current template">💾</button>
-            <button type="button" id="af-inst-rename" class="ccm-btn-xs" title="Rename template">✎</button>
-            <button type="button" id="af-inst-saveas" class="ccm-btn-xs" title="Save as new template">＋</button>
-            <button type="button" id="af-inst-import" class="ccm-btn-xs" title="Import JSON">📥</button>
-            <button type="button" id="af-inst-export" class="ccm-btn-xs" title="Export JSON">📤</button>
-            <button type="button" id="af-inst-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
-            <button type="button" id="af-inst-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete template">🗑</button>
+          <div class="rt-preset-stack">
+            <select id="af-inst-preset" class="ccm-field-input rt-preset-select"></select>
+            <div class="rt-preset-toolbar">
+              <div class="rt-preset-btn-group">
+                <button type="button" id="af-inst-save" class="rt-preset-btn" data-rt-icon="save" title="Save current template"></button>
+                <button type="button" id="af-inst-saveas" class="rt-preset-btn" data-rt-icon="plus" title="Save as new template"></button>
+                <button type="button" id="af-inst-rename" class="rt-preset-btn" data-rt-icon="rename" title="Rename template"></button>
+              </div>
+              <div class="rt-preset-btn-group">
+                <button type="button" id="af-inst-import" class="rt-preset-btn" data-rt-icon="importFile" title="Import JSON"></button>
+                <button type="button" id="af-inst-export" class="rt-preset-btn" data-rt-icon="exportFile" title="Export JSON"></button>
+                <button type="button" id="af-inst-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore bundled default"></button>
+                <button type="button" id="af-inst-del" class="rt-preset-btn rt-preset-btn-danger" data-rt-icon="trash" title="Delete template"></button>
+              </div>
+            </div>
           </div>
           <input type="file" id="af-inst-import-file" accept=".json" hidden />
           <label class="ccm-form-label">Activation Regex
@@ -551,15 +580,21 @@
               <span>System Prompt Preset</span>
               <button type="button" id="af-sys-enabled" class="ccm-toggle-pill ccm-btn-xs" title="Enable System Prompt">⏻ Active</button>
             </div>
-            <div class="rt-af-preset-row">
-              <select id="af-sys-preset" class="ccm-field-input"></select>
-              <button type="button" id="af-sys-save" class="ccm-btn-xs" title="Save current prompt">💾</button>
-              <button type="button" id="af-sys-rename" class="ccm-btn-xs" title="Rename prompt">✎</button>
-              <button type="button" id="af-sys-saveas" class="ccm-btn-xs" title="Save as new prompt">＋</button>
-              <button type="button" id="af-sys-import" class="ccm-btn-xs" title="Import JSON">📥</button>
-              <button type="button" id="af-sys-export" class="ccm-btn-xs" title="Export JSON">📤</button>
-              <button type="button" id="af-sys-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
-              <button type="button" id="af-sys-del" class="ccm-btn-xs ccm-btn-danger-ghost" title="Delete prompt">🗑</button>
+            <div class="rt-preset-stack">
+              <select id="af-sys-preset" class="ccm-field-input rt-preset-select"></select>
+              <div class="rt-preset-toolbar">
+                <div class="rt-preset-btn-group">
+                  <button type="button" id="af-sys-save" class="rt-preset-btn" data-rt-icon="save" title="Save current prompt"></button>
+                  <button type="button" id="af-sys-saveas" class="rt-preset-btn" data-rt-icon="plus" title="Save as new prompt"></button>
+                  <button type="button" id="af-sys-rename" class="rt-preset-btn" data-rt-icon="rename" title="Rename prompt"></button>
+                </div>
+                <div class="rt-preset-btn-group">
+                  <button type="button" id="af-sys-import" class="rt-preset-btn" data-rt-icon="importFile" title="Import JSON"></button>
+                  <button type="button" id="af-sys-export" class="rt-preset-btn" data-rt-icon="exportFile" title="Export JSON"></button>
+                  <button type="button" id="af-sys-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore bundled default"></button>
+                  <button type="button" id="af-sys-del" class="rt-preset-btn rt-preset-btn-danger" data-rt-icon="trash" title="Delete prompt"></button>
+                </div>
+              </div>
             </div>
             <input type="file" id="af-sys-import-file" accept=".json" hidden />
             <label class="ccm-form-label">Prompt Content
@@ -596,9 +631,9 @@
 
           <div class="rt-section-title" style="margin-top:4px">Reasoning (Thinking Tags)</div>
           <div class="rt-af-preset-row">
-            <select id="af-rsn-preset" class="ccm-field-input"></select>
-            <button type="button" id="af-rsn-save" class="ccm-btn-xs" title="Save preset">💾</button>
-            <button type="button" id="af-rsn-restore" class="ccm-btn-xs" title="Restore bundled default">↺</button>
+            <select id="af-rsn-preset" class="ccm-field-input rt-preset-select"></select>
+            <button type="button" id="af-rsn-save" class="rt-preset-btn" data-rt-icon="save" title="Save preset"></button>
+            <button type="button" id="af-rsn-restore" class="rt-preset-btn" data-rt-icon="restore" title="Restore bundled default"></button>
           </div>
           <div class="rt-af-checks" style="grid-template-columns:1fr 1fr;display:grid;gap:4px">
             <label class="rt-check-row"><input type="checkbox" id="af-rsn-parse" /><span>Auto-Parse</span></label>
@@ -615,10 +650,14 @@
     </div>
 
     <!-- World Info / Lorebooks (Global Across All Profiles) -->
-    <div id="WorldInfo" class="drawer-content closedDrawer" aria-label="World Info and Lorebooks">
-      <div class="rt-drawer-head">
-        <h3>📖 Global Lorebooks</h3>
+    <div id="WorldInfo" class="drawer-content rt-floating-modal closedDrawer" aria-label="World Info and Lorebooks">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>📖 Global Lorebooks</h3>
+        </div>
         <span class="ccm-pill" id="wi-count-pill">0 books</span>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
       <div class="rt-drawer-body">
@@ -665,10 +704,14 @@
     </div>
 
     <!-- Backgrounds -->
-    <div id="Backgrounds" class="drawer-content closedDrawer" aria-label="Backgrounds">
-      <div class="rt-drawer-head">
-        <h3>🖼️ Backgrounds</h3>
+    <div id="Backgrounds" class="drawer-content rt-floating-modal closedDrawer" aria-label="Backgrounds">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>🖼️ Backgrounds</h3>
+        </div>
         <span class="ccm-pill" id="bg-count-pill">0</span>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
       <div class="rt-drawer-body">
@@ -683,221 +726,303 @@
       </div>
     </div>
 
-    <!-- Settings -->
-    <div id="rm_extensions_block" class="drawer-content closedDrawer" aria-label="Settings">
-      <div class="rt-drawer-head">
-        <h3>⚙️ Settings</h3>
+    <!-- Settings (Sub-menu Layout) -->
+    <div id="rm_extensions_block" class="drawer-content rt-floating-modal closedDrawer rt-settings-drawer" aria-label="Settings">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>⚙️ Settings</h3>
+        </div>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
-      <div class="rt-drawer-body rt-settings-grid">
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Workspace &amp; Navigation</div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-sidebar-pos">Sidebar Position</label>
-            <select id="ccm-opt-sidebar-pos">
-              <option value="left" selected>Left</option>
-              <option value="right">Right</option>
-            </select>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-autohide-sidebar">Auto-Hide Navigation Sidebar</label>
-            <label class="rt-switch"><input type="checkbox" id="ccm-opt-autohide-sidebar" /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-fullscreen">Fullscreen Window (F11)</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-fullscreen" /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-show-clock">Show Chat Top-Bar Clock</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-show-clock" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-clock-24h">24-Hour Clock Format</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-clock-24h" /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-columns">Grid Cards per Row</label>
-            <select id="ccm-opt-columns">
-              <option value="2">2</option>
-              <option value="3">3</option>
-              <option value="4" selected>4</option>
-              <option value="5">5</option>
-              <option value="6">6</option>
-              <option value="7">7</option>
-              <option value="8">8</option>
-              <option value="9">9</option>
-              <option value="10">10</option>
-              <option value="11">11</option>
-              <option value="12">12</option>
-            </select>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-sort">Default Sort</label>
-            <select id="ccm-opt-sort">
-              <option value="az">Name (A → Z)</option>
-              <option value="za">Name (Z → A)</option>
-              <option value="fav">Favorites First</option>
-              <option value="recent">Default Order</option>
-            </select>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-desc">Show Description Preview</label>
-            <label class="rt-switch"><input type="checkbox" id="ccm-opt-desc" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-overlay">Overlay Style Cards</label>
-            <label class="rt-switch"><input type="checkbox" id="ccm-opt-overlay" checked /><span class="rt-switch-track"></span></label>
-          </div>
-        </div>
+      <div class="rt-settings-shell">
+        <nav class="rt-set-nav" aria-label="Settings Categories">
+          <button type="button" class="rt-set-nav-btn active" data-set-tab="ai">🤖 <span>AI &amp; Guidance</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="ui">🖥️ <span>Interface &amp; Grid</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="visuals">🎨 <span>Visuals &amp; Dialogue</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="audio">🔊 <span>Audio, TTS &amp; Alerts</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="tools">🧩 <span>Composer &amp; Tools</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="system">👤 <span>Profiles &amp; Data</span></button>
+        </nav>
 
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Background Appearance</div>
-          <div class="rt-slider-row">
-            <div class="rt-slider-head"><span>Background Dim / Darken</span><span id="rt-opt-bg-dim-val" class="ccm-muted">35%</span></div>
-            <div class="rt-slider-ctrl">
-              <input type="range" id="rt-opt-bg-dim" min="0" max="90" step="1" value="35" />
+        <div class="rt-set-main">
+          <!-- Sub-Menu: AI & Guidance -->
+          <div class="rt-set-pane active" data-set-pane="ai">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Prompt Guidance Engine</div>
+              <label class="ccm-form-label">Base Roleplay Guidance Profile
+                <select id="rt-opt-guidance-mode" class="ccm-field-input" style="margin-top:4px">
+                  <option value="rusty-guidance">Rusty-Tavern-AI-Guidance (Recommended)</option>
+                  <option value="sillytavern-legacy">SillyTavern-Legacy (Classic Base Prompts)</option>
+                </select>
+              </label>
+              <div id="rt-guidance-desc" class="rt-guidance-box"></div>
+              <div class="rt-guidance-actions">
+                <button type="button" id="rt-opt-open-gen-cfg" class="ccm-btn-secondary">🎛️ Open AI Response Config</button>
+                <button type="button" id="rt-opt-open-af" class="ccm-btn-secondary">𝐀 Open Advanced Formatting</button>
+              </div>
+            </div>
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Auto-Mode Behavior</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-auto-turns">Auto-Mode Default Messages (Turns)</label>
+                <input type="number" id="rt-opt-auto-turns" class="ccm-field-input rt-num-inline" min="1" max="100" step="1" value="5" />
+              </div>
             </div>
           </div>
-          <div class="rt-slider-row">
-            <div class="rt-slider-head"><span>Background Blur</span><span id="rt-opt-bg-blur-val" class="ccm-muted">0 px</span></div>
-            <div class="rt-slider-ctrl">
-              <input type="range" id="rt-opt-bg-blur" min="0" max="24" step="1" value="0" />
+
+          <!-- Sub-Menu: Interface & Grid -->
+          <div class="rt-set-pane" data-set-pane="ui">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Workspace &amp; Navigation</div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-sidebar-pos">Sidebar Position</label>
+                <select id="ccm-opt-sidebar-pos">
+                  <option value="left" selected>Left</option>
+                  <option value="right">Right</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-autohide-sidebar">Auto-Hide Navigation Sidebar</label>
+                <label class="rt-switch"><input type="checkbox" id="ccm-opt-autohide-sidebar" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-fullscreen">Fullscreen Window (F11)</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-fullscreen" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-show-clock">Show Chat Top-Bar Clock</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-show-clock" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-clock-24h">24-Hour Clock Format</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-clock-24h" /><span class="rt-switch-track"></span></label>
+              </div>
+            </div>
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Character Library Grid</div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-columns">Grid Cards per Row</label>
+                <select id="ccm-opt-columns">
+                  <option value="2">2</option>
+                  <option value="3">3</option>
+                  <option value="4" selected>4</option>
+                  <option value="5">5</option>
+                  <option value="6">6</option>
+                  <option value="7">7</option>
+                  <option value="8">8</option>
+                  <option value="9">9</option>
+                  <option value="10">10</option>
+                  <option value="11">11</option>
+                  <option value="12">12</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-sort">Default Sort</label>
+                <select id="ccm-opt-sort">
+                  <option value="az">Name (A → Z)</option>
+                  <option value="za">Name (Z → A)</option>
+                  <option value="fav">Favorites First</option>
+                  <option value="recent">Default Order</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-desc">Show Description Preview</label>
+                <label class="rt-switch"><input type="checkbox" id="ccm-opt-desc" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-overlay">Overlay Style Cards</label>
+                <label class="rt-switch"><input type="checkbox" id="ccm-opt-overlay" checked /><span class="rt-switch-track"></span></label>
+              </div>
             </div>
           </div>
-          <div class="ccm-ext-actions">
-            <button type="button" id="rt-opt-bg-reset-filters" class="ccm-btn-sm">Reset Filters</button>
-          </div>
-        </div>
 
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Features &amp; UI Visibility</div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-feat-attach">Composer Image Attachment Button</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-attach" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-feat-imggen">Composer Image Generation Button</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-imggen" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-feat-tts">Chat Bubble TTS Button</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-tts" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-auto-turns">Auto-Mode Default Messages (Turns)</label>
-            <input type="number" id="rt-opt-auto-turns" class="ccm-field-input rt-num-inline" min="1" max="100" step="1" value="5" />
-          </div>
-        </div>
-
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Text-to-Speech (TTS)</div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-tts-provider">TTS Engine</label>
-            <select id="rt-opt-tts-provider">
-              <option value="browser" selected>System / Browser Voices</option>
-              <option value="api">OpenAI / Audio Speech API</option>
-            </select>
-          </div>
-          <label class="ccm-form-label" id="rt-tts-ep-row">Audio Speech Endpoint (API mode)
-            <input type="url" id="rt-opt-tts-endpoint" class="ccm-field-input" placeholder="Leave blank to use active endpoint" />
-          </label>
-          <label class="ccm-form-label">Voice
-            <div class="rt-key-row">
-              <input type="text" id="rt-opt-tts-voice" class="ccm-field-input" list="rt-tts-voice-list" style="flex:1" placeholder="alloy or system voice name" />
-              <datalist id="rt-tts-voice-list"></datalist>
-              <button type="button" id="rt-opt-tts-test" class="ccm-btn-sm">▶ Test</button>
+          <!-- Sub-Menu: Visuals & Dialogue -->
+          <div class="rt-set-pane" data-set-pane="visuals">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Background Appearance</div>
+              <div class="rt-slider-row">
+                <div class="rt-slider-head"><span>Background Dim / Darken</span><span id="rt-opt-bg-dim-val" class="ccm-muted">35%</span></div>
+                <div class="rt-slider-ctrl">
+                  <input type="range" id="rt-opt-bg-dim" min="0" max="90" step="1" value="35" />
+                </div>
+              </div>
+              <div class="rt-slider-row">
+                <div class="rt-slider-head"><span>Background Blur</span><span id="rt-opt-bg-blur-val" class="ccm-muted">0 px</span></div>
+                <div class="rt-slider-ctrl">
+                  <input type="range" id="rt-opt-bg-blur" min="0" max="24" step="1" value="0" />
+                </div>
+              </div>
+              <div class="ccm-ext-actions">
+                <button type="button" id="rt-opt-bg-reset-filters" class="ccm-btn-sm">Reset Filters</button>
+              </div>
             </div>
-          </label>
-          <div class="rt-slider-row">
-            <div class="rt-slider-head"><span>Speech Rate</span><span id="rt-opt-tts-rate-val" class="ccm-muted">1.00x</span></div>
-            <div class="rt-slider-ctrl">
-              <input type="range" id="rt-opt-tts-rate" min="0.5" max="2.0" step="0.05" value="1.0" />
-            </div>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-tts-auto">Auto-Read New Replies</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-tts-auto" /><span class="rt-switch-track"></span></label>
-          </div>
-        </div>
 
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Dialogue Colorizer</div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-dc-mode">Color Mode</label>
-            <select id="ccm-opt-dc-mode">
-              <option value="auto" selected>Auto from Avatar</option>
-              <option value="static">Static Color</option>
-              <option value="disabled">Disabled</option>
-            </select>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-dc-target">Colorize Target</label>
-            <select id="ccm-opt-dc-target">
-              <option value="1" selected>Quoted Text</option>
-              <option value="2">Chat Bubbles</option>
-              <option value="3">Both</option>
-            </select>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="ccm-opt-dc-static">Default / Static Color</label>
-            <button type="button" id="ccm-opt-dc-static" class="ccm-dc-swatch" title="Pick default dialogue color"></button>
-          </div>
-        </div>
-
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Notifications &amp; Sound</div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-notify-unfocused">Only Notify When Unfocused</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-unfocused" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <div class="ccm-ext-row">
-            <label for="rt-opt-notify-desktop">Desktop Bubble Alert</label>
-            <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-desktop" checked /><span class="rt-switch-track"></span></label>
-          </div>
-          <label class="ccm-form-label">Completion Sound
-            <div class="rt-key-row">
-              <select id="rt-opt-notify-sound" class="ccm-field-input" style="flex:1"></select>
-              <button type="button" id="rt-opt-notify-test" class="ccm-btn-sm" title="Test sound">▶ Test</button>
-              <button type="button" id="rt-opt-notify-upload" class="ccm-btn-sm" title="Upload custom audio">Upload</button>
-              <input type="file" id="rt-opt-notify-file" accept="audio/*" hidden />
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Dialogue Colorizer</div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-dc-mode">Color Mode</label>
+                <select id="ccm-opt-dc-mode">
+                  <option value="auto" selected>Auto from Avatar</option>
+                  <option value="static">Static Color</option>
+                  <option value="disabled">Disabled</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-dc-target">Colorize Target</label>
+                <select id="ccm-opt-dc-target">
+                  <option value="1" selected>Quoted Text</option>
+                  <option value="2">Chat Bubbles</option>
+                  <option value="3">Both</option>
+                </select>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="ccm-opt-dc-static">Default / Static Color</label>
+                <button type="button" id="ccm-opt-dc-static" class="ccm-dc-swatch" title="Pick default dialogue color"></button>
+              </div>
             </div>
-          </label>
-          <div class="rt-slider-row">
-            <div class="rt-slider-head"><span>Volume</span><span id="rt-opt-notify-vol-val" class="ccm-muted">80%</span></div>
-            <div class="rt-slider-ctrl">
-              <input type="range" id="rt-opt-notify-vol" min="0" max="100" step="1" value="80" />
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Selection Highlight &amp; Memory Overlay</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-hl-color">Text Highlight Color</label>
+                <button type="button" id="rt-opt-hl-color" class="ccm-dc-swatch" title="Pick highlight background color"></button>
+              </div>
+              <div class="rt-slider-row">
+                <div class="rt-slider-head"><span>Quick-Memories Ghost Opacity</span><span id="rt-opt-mem-opacity-val" class="ccm-muted">14%</span></div>
+                <div class="rt-slider-ctrl">
+                  <input type="range" id="rt-opt-mem-opacity" min="5" max="75" step="1" value="14" />
+                </div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">User Profiles &amp; Browser Server</div>
-          <label class="ccm-form-label">Active User Profile
-            <div class="rt-key-row">
-              <select id="rt-user-select" class="ccm-field-input" style="flex:1"></select>
-              <button type="button" id="rt-user-new" class="ccm-btn-sm">＋ New</button>
+          <!-- Sub-Menu: Audio, TTS & Alerts -->
+          <div class="rt-set-pane" data-set-pane="audio">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Text-to-Speech (TTS)</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-tts-provider">TTS Engine</label>
+                <select id="rt-opt-tts-provider">
+                  <option value="browser" selected>System Voices (Local)</option>
+                  <option value="api">OpenAI / Audio Speech API</option>
+                </select>
+              </div>
+              <label class="ccm-form-label" id="rt-tts-ep-row">Audio Speech Endpoint (API mode)
+                <input type="url" id="rt-opt-tts-endpoint" class="ccm-field-input" placeholder="Leave blank to use active endpoint" />
+              </label>
+              <div class="ccm-form-label">
+                <label for="rt-opt-tts-voice">Voice</label>
+                <div class="rt-key-row" style="margin-top:4px">
+                  <select id="rt-opt-tts-voice" class="ccm-field-input" style="flex:1"></select>
+                  <button type="button" id="rt-opt-tts-test" class="ccm-btn-sm">▶ Test</button>
+                </div>
+              </div>
+              <div class="rt-slider-row">
+                <div class="rt-slider-head"><span>Speech Rate</span><span id="rt-opt-tts-rate-val" class="ccm-muted">1.00x</span></div>
+                <div class="rt-slider-ctrl">
+                  <input type="range" id="rt-opt-tts-rate" min="0.5" max="2.0" step="0.05" value="1.0" />
+                </div>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-tts-auto">Auto-Read New Replies</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-tts-auto" /><span class="rt-switch-track"></span></label>
+              </div>
             </div>
-          </label>
-          <div class="ccm-per-options-grid">
-            <label class="ccm-form-label">Server Port (<code>config.yaml</code>)
-              <input type="number" id="rt-cfg-port" class="ccm-field-input" min="1024" max="65535" value="8000" />
-            </label>
-            <label class="rt-check-row" style="padding-top:18px">
-              <input type="checkbox" id="rt-cfg-listen" />
-              <span>LAN Listen (<code>0.0.0.0</code>)</span>
-            </label>
-          </div>
-          <div class="rt-key-row">
-            <button type="button" id="rt-launch-browser" class="ccm-btn-secondary" style="flex:1">🌐 Open Browser Mode</button>
-            <span id="rt-server-status" class="ccm-pill">Desktop</span>
-          </div>
-        </div>
 
-        <div class="rt-panel-section rt-set-card">
-          <div class="rt-section-title">Data &amp; Migration</div>
-          <div class="rt-data-actions">
-            <button type="button" id="rt-st-import-open" class="ccm-btn-secondary ccm-btn-wide">📥 Import SillyTavern Data…</button>
-            <button type="button" id="rt-purge-open" class="ccm-btn-danger ccm-btn-wide">🗑️ Purge All Data &amp; Reset Defaults…</button>
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Notifications &amp; Sound</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-notify-unfocused">Only Notify When Unfocused</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-unfocused" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-notify-desktop">Desktop Bubble Alert</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-desktop" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <label class="ccm-form-label">Completion Sound
+                <div class="rt-key-row">
+                  <select id="rt-opt-notify-sound" class="ccm-field-input" style="flex:1"></select>
+                  <button type="button" id="rt-opt-notify-test" class="ccm-btn-sm" title="Test sound">▶ Test</button>
+                  <button type="button" id="rt-opt-notify-upload" class="ccm-btn-sm" title="Upload custom audio">Upload</button>
+                  <input type="file" id="rt-opt-notify-file" accept="audio/*" hidden />
+                </div>
+              </label>
+              <div class="rt-slider-row">
+                <div class="rt-slider-head"><span>Volume</span><span id="rt-opt-notify-vol-val" class="ccm-muted">80%</span></div>
+                <div class="rt-slider-ctrl">
+                  <input type="range" id="rt-opt-notify-vol" min="0" max="100" step="1" value="80" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-Menu: Composer & Tools -->
+          <div class="rt-set-pane" data-set-pane="tools">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Composer &amp; Chat Visibility</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-feat-attach">Composer Image Attachment Button</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-attach" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-feat-imggen">Composer Image Generation Button</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-imggen" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-feat-tts">Chat Bubble TTS Button</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-tts" checked /><span class="rt-switch-track"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <!-- Sub-Menu: Profiles & Data -->
+          <div class="rt-set-pane" data-set-pane="system">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">User Profiles &amp; Browser Server</div>
+              <label class="ccm-form-label">Active User Profile
+                <div class="rt-key-row">
+                  <select id="rt-user-select" class="ccm-field-input" style="flex:1"></select>
+                  <button type="button" id="rt-user-new" class="ccm-btn-sm">＋ New</button>
+                </div>
+              </label>
+              <div class="ccm-per-options-grid">
+                <label class="ccm-form-label">Server Port (<code>config.yaml</code>)
+                  <input type="number" id="rt-cfg-port" class="ccm-field-input" min="1024" max="65535" value="8000" />
+                </label>
+                <label class="rt-check-row" style="padding-top:18px">
+                  <input type="checkbox" id="rt-cfg-listen" />
+                  <span>LAN Listen (<code>0.0.0.0</code>)</span>
+                </label>
+              </div>
+              <div class="rt-key-row">
+                <button type="button" id="rt-launch-browser" class="ccm-btn-secondary" style="flex:1">🌐 Open Browser Mode</button>
+                <span id="rt-server-status" class="ccm-pill">Desktop</span>
+              </div>
+            </div>
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Profile Export &amp; Import Bundle</div>
+              <p class="ccm-muted" style="margin:0;font-size:0.79rem;line-height:1.45">
+                Export or import a full profile backup (<code>.rtprofile.json</code>) containing Custom Characters, Custom Presets, Custom Formatting, Lorebooks, Custom Backgrounds, Personas, and Chats with Memories — without duplicating defaults.
+              </p>
+              <div class="rt-key-row">
+                <button type="button" id="rt-profile-export-open" class="ccm-btn-primary" style="flex:1">📤 Export Profile…</button>
+                <button type="button" id="rt-profile-import-open" class="ccm-btn-secondary" style="flex:1">📥 Import Profile…</button>
+              </div>
+              <input type="file" id="rt-profile-import-file" accept=".json,.rtprofile.json" hidden />
+            </div>
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Data &amp; Migration</div>
+              <div class="rt-data-actions">
+                <button type="button" id="rt-st-import-open" class="ccm-btn-secondary ccm-btn-wide">📥 Import SillyTavern Data…</button>
+                <button type="button" id="rt-purge-open" class="ccm-btn-danger ccm-btn-wide">🗑️ Purge All Data &amp; Reset Defaults…</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -908,22 +1033,53 @@
   <div id="sheld">
     <header id="rt-chat-topbar" class="hidden">
       <div class="rt-chat-left-cluster">
+        <!-- Character / Group Avatar + Hover Name -->
         <div class="rt-chat-char rt-chat-pill">
           <button type="button" id="rt-chat-char-trigger" class="rt-chat-char-btn" title="Open Character Card &amp; Settings">
             <img id="rt-chat-avatar" class="rt-chat-avatar" alt="" />
             <div class="rt-chat-titles">
               <strong id="rt-chat-char-name">Character</strong>
-              <span id="rt-chat-file-name" class="rt-chat-sub"></span>
             </div>
           </button>
           <span id="rt-gen-status" class="rt-gen-pill"></span>
-          <span id="rt-token-pill" class="rt-token-pill"></span>
         </div>
-        <div id="rt-chat-persona-pill" class="rt-chat-pill rt-persona-swap-pill" title="Quick Persona Swap">
-          <img id="rt-chat-persona-avatar" class="rt-persona-mini-avatar" alt="" />
-          <select id="rt-chat-persona-select" class="rt-persona-select" aria-label="Active Persona"></select>
+
+        <!-- Isolated Model Icon + Hover Name -->
+        <button type="button" id="rt-model-pill" class="rt-chat-pill rt-model-pill" title="Active AI Model · Click to open API Connections">
+          <span id="rt-model-icon" class="rt-model-icon"></span>
+          <span id="rt-model-name-slide" class="rt-model-name-slide">Model</span>
+        </button>
+
+        <!-- Remodeled Persona Quick-Swap -->
+        <div id="rt-chat-persona-wrap" class="rt-persona-wrap">
+          <button type="button" id="rt-chat-persona-trigger" class="rt-chat-pill rt-persona-trigger" aria-haspopup="listbox" aria-expanded="false" title="Quick Persona Swap">
+            <img id="rt-chat-persona-avatar" class="rt-persona-mini-avatar" alt="" />
+            <span id="rt-chat-persona-label" class="rt-persona-label">User</span>
+            <span class="rt-persona-chev" aria-hidden="true">▾</span>
+          </button>
+          <div id="rt-persona-popover" class="rt-persona-popover hidden" role="listbox" aria-label="Quick Persona Swap"></div>
+        </div>
+
+        <!-- Active Lorebook Toggleable Badge + Popover -->
+        <div id="rt-lore-wrap" class="rt-lore-wrap">
+          <button type="button" id="rt-lore-indicator" class="rt-chat-pill rt-lore-pill rt-lore-idle" aria-label="Active Lorebooks" aria-expanded="false" title="Active Lorebooks — Click to toggle">
+            <span id="rt-lore-icon" class="rt-lore-icon"></span>
+            <span id="rt-lore-badge" class="rt-lore-badge hidden">0</span>
+          </button>
+          <div id="rt-lore-popover" class="rt-hover-card rt-lore-popover" role="dialog" aria-label="In-Chat Lorebooks"></div>
+        </div>
+
+        <!-- Reworked Memory Pill (Click = Movable Window · Hover = Context Breakdown) -->
+        <div id="rt-memory-wrap" class="rt-memory-wrap">
+          <button type="button" id="rt-memory-pill" class="rt-chat-pill rt-memory-pill" title="Click: Quick-Memories &amp; Story Summary · Hover: Context Token Breakdown">
+            <span id="rt-memory-icon" class="rt-memory-icon"></span>
+            <span id="rt-token-pill" class="rt-token-pill">0 / 4,096 tok</span>
+            <span id="rt-sum-dot" class="rt-sum-dot rt-mem-dot hidden"></span>
+          </button>
+          <div id="rt-token-popover" class="rt-hover-card rt-token-popover" role="tooltip"></div>
         </div>
       </div>
+
       <div class="rt-chat-right-cluster">
         <div id="rt-group-turn-bar" class="rt-chat-pill rt-group-bar hidden"></div>
         <div id="rt-chat-clock" class="rt-chat-pill rt-clock-pill" title="Local PC Time"></div>
@@ -931,6 +1087,68 @@
     </header>
 
     <div id="chat"></div>
+
+    <!-- Movable Quick-Memories & Story Memory Floating Window -->
+    <aside id="rt-quick-memory-win" class="rt-qm-win hidden" role="dialog" aria-label="Quick Memories &amp; Story Summary">
+      <div class="rt-qm-head" id="rt-qm-drag-handle">
+        <div class="rt-qm-title-group">
+          <span class="rt-drag-grip" title="Drag window">⋮⋮</span>
+          <span id="rt-qm-head-icon"></span>
+          <strong>Quick Memories</strong>
+        </div>
+        <div class="rt-qm-head-ctrls">
+          <button type="button" id="rt-qm-opacity-btn" class="rt-qm-icon-btn rt-qm-ghost-toggle" title="Toggle translucent / almost invisible mode"></button>
+          <button type="button" id="rt-qm-close" class="rt-qm-icon-btn" title="Close">✕</button>
+        </div>
+      </div>
+
+      <div class="rt-qm-body">
+        <!-- Quick-Memory Panels Section -->
+        <div class="rt-qm-section">
+          <div class="rt-qm-sec-head">
+            <span>📌 Priority Quick-Memories</span>
+            <div class="rt-qm-sec-actions">
+              <button type="button" id="rt-qm-compact" class="ccm-btn-xs rt-qm-compact-btn" title="Summarize &amp; condense unlocked panels for the AI (locked panels stay verbatim)">⚡ Compact</button>
+            </div>
+          </div>
+          <div class="rt-qm-add-row">
+            <input type="text" id="rt-qm-inp" class="ccm-field-input" placeholder="Add important narrative fact or event to prioritize…" />
+            <button type="button" id="rt-qm-add-btn" class="ccm-btn-primary ccm-btn-xs" style="height:32px;white-space:nowrap">＋ Add</button>
+          </div>
+          <div id="rt-qm-list" class="rt-qm-list"></div>
+        </div>
+
+        <!-- Story Summary Section -->
+        <details id="rt-qm-summary-sec" class="rt-qm-summary-sec">
+          <summary class="rt-qm-sum-toggle">
+            <span>📝 Story Summary (<span id="rt-qm-msg-stats">0 active · 0 👻</span>)</span>
+          </summary>
+          <div class="rt-qm-sum-inner">
+            <textarea id="rt-qm-sum-text" class="ccm-field-edit" rows="4" placeholder="No story summary yet. Write one manually or click Summarize Context below…"></textarea>
+            <div class="rt-qm-sum-controls">
+              <label class="rt-qm-keep-lbl">
+                <span>Keep recent:</span>
+                <input type="number" id="rt-qm-sum-keep" class="ccm-field-input rt-num-inline" min="0" max="50" value="0" title="0 = summarize and hide all active messages with 👻" />
+              </label>
+              <button type="button" id="rt-qm-sum-run" class="ccm-btn-primary ccm-btn-xs" style="height:30px">✨ Summarize Chat</button>
+            </div>
+            <div class="rt-qm-sum-footer">
+              <button type="button" id="rt-qm-sum-clear" class="ccm-btn-xs ccm-btn-danger-ghost">Clear</button>
+              <button type="button" id="rt-qm-sum-save" class="ccm-btn-secondary ccm-btn-xs">Save Summary</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <!-- Text Selection Quick-Options Popover -->
+    <div id="rt-sel-menu" class="rt-sel-menu hidden" role="toolbar" aria-label="Text Selection Actions">
+      <button type="button" class="rt-sel-btn rt-sel-del" data-sel-act="delete" title="Quick Delete selected text (strips invisible markdown like *)"></button>
+      <button type="button" class="rt-sel-btn" data-sel-act="highlight" title="Highlight selected text"></button>
+      <button type="button" class="rt-sel-btn" data-sel-act="memory" title="Send literal text to Quick Memories"></button>
+      <button type="button" class="rt-sel-btn" data-sel-act="tts" title="Read selected text aloud (TTS)"></button>
+      <button type="button" class="rt-sel-btn" data-sel-act="copy" title="Copy selected text"></button>
+    </div>
 
     <button type="button" id="rt-scroll-bottom" class="rt-scroll-bottom hidden" title="Jump to latest messages">
       <span>↓ Jump to Latest</span>
@@ -955,10 +1173,6 @@
             </button>
             <button type="button" id="btn-imagine-img" class="rt-comp-btn" title="Generate image (/imagine)" aria-label="Generate image">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
-            </button>
-            <button type="button" id="btn-summarize" class="rt-comp-btn" title="Chat Memory &amp; Summarizer" aria-label="Memory &amp; Summarizer">
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15z"/><line x1="9" y1="7" x2="16" y2="7"/><line x1="9" y1="11" x2="16" y2="11"/></svg>
-              <span id="rt-sum-dot" class="rt-sum-dot hidden"></span>
             </button>
             <button type="button" id="btn-impersonate" class="rt-comp-btn" title="Impersonate User (AI writes as your Persona)" aria-label="Impersonate User">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/><path d="M16 3l2 2-2 2"/></svg>

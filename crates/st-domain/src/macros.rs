@@ -150,7 +150,7 @@ mod tests {
     fn substitutes_core_and_utility_macros() {
         let ctx = MacroContext {
             user_name: "Alex",
-            char_name: "Seraphina",
+            char_name: "Aria",
             persona: "Traveler",
             description: "Archivist",
             personality: "Calm",
@@ -161,7 +161,7 @@ mod tests {
             "Hello {{USER}}, I am {{char}}!{{// hidden}}  {{trim}}  Pick: {{random:tea,coffee}}",
             &ctx,
         );
-        assert!(out.starts_with("Hello Alex, I am Seraphina!Pick: "));
+        assert!(out.starts_with("Hello Alex, I am Aria!Pick: "));
         assert!(out.ends_with("tea") || out.ends_with("coffee"));
     }
 

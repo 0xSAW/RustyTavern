@@ -616,6 +616,7 @@ pub struct TokenUsage {
 pub struct CompletionOutput {
     pub text: String,
     pub usage: TokenUsage,
+    pub aborted: bool,
 }
 
 /// Streams tokens for `req`, invoking `on_delta` for each incremental text chunk,
@@ -675,7 +676,22 @@ where
         tokio::select! {
             changed = abort_rx.changed() => {
                 if changed.is_ok() && *abort_rx.borrow() {
-                    return Err(LlmError::Aborted);
+                    if full_text.trim().is_empty() {
+                        return Err(LlmError::Aborted);
+                    }
+                    if in_thinking {
+                        full_text.push_str("\n</think>\n");
+                    }
+                    if usage.total_tokens.is_none()
+                        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
+                    {
+                        usage.total_tokens = Some(p + c);
+                    }
+                    return Ok(CompletionOutput {
+                        text: full_text,
+                        usage,
+                        aborted: true,
+                    });
                 }
             }
             next_chunk = stream.next() => {
@@ -735,6 +751,7 @@ where
     Ok(CompletionOutput {
         text: full_text,
         usage,
+        aborted: false,
     })
 }
 

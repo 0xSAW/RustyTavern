@@ -12,6 +12,7 @@ use st_domain::png::read_card_from_png;
 use crate::{
     AppSettings, PersonaConnection, PersonaProfile, StorageError, TagDef, UiState, UserStore,
     atomic_write, image_mime_for_path,
+    profile_bundle::{fnv1a_hash, index_existing_images},
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,20 +263,35 @@ fn copy_image_dir(src_dir: &Path, dst_dir: &Path, overwrite: bool) -> Result<usi
         return Ok(0);
     }
     fs::create_dir_all(dst_dir)?;
+    let mut img_idx = index_existing_images(dst_dir);
     let mut copied = 0;
     for entry in fs::read_dir(src_dir)? {
         let path = entry?.path();
         if !path.is_file() || !is_image_file(&path) {
             continue;
         }
-        let Some(name) = path.file_name() else {
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()).map(ToOwned::to_owned) else {
             continue;
         };
-        let target = dst_dir.join(name);
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        let h = fnv1a_hash(&bytes);
+        // Never duplicate identical images already present (even under a different filename)
+        if let Some(bucket) = img_idx.by_hash.get(&h)
+            && bucket.iter().any(|(_, b)| b == &bytes)
+        {
+            continue;
+        }
+        let lower = fname.to_ascii_lowercase();
+        let target_name = img_idx.by_lower_name.get(&lower).cloned().unwrap_or(fname);
+        let target = dst_dir.join(&target_name);
         if target.exists() && !overwrite {
             continue;
         }
-        fs::copy(&path, &target)?;
+        atomic_write(&target, &bytes)?;
+        img_idx.by_lower_name.insert(lower, target_name.clone());
+        img_idx.by_hash.entry(h).or_default().push((target_name, bytes));
         copied += 1;
     }
     Ok(copied)
@@ -733,6 +749,7 @@ impl UserStore {
         let dirs = [
             self.characters_dir(),
             self.chats_dir(),
+            self.groups_dir(),
             self.worlds_dir(),
             self.backgrounds_dir(),
             self.personas_dir(),
@@ -759,11 +776,21 @@ impl UserStore {
             }
         }
 
-        if purge_secrets {
-            let machines_root = self.user_root.join("machines");
-            if machines_root.exists() {
-                removed += count_dir_entries_recursive(&machines_root);
-                fs::remove_dir_all(&machines_root)?;
+        // Remove any stray custom files/folders inside the profile root (preserving `machines/` unless requested)
+        if let Ok(entries) = fs::read_dir(&self.user_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                let is_machines = p.file_name().and_then(|s| s.to_str()) == Some("machines");
+                if is_machines && !purge_secrets {
+                    continue;
+                }
+                if p.is_dir() {
+                    removed += count_dir_entries_recursive(&p);
+                    let _ = fs::remove_dir_all(&p);
+                } else if p.is_file() {
+                    let _ = fs::remove_file(&p);
+                    removed += 1;
+                }
             }
         }
 
