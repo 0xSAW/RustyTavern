@@ -16,19 +16,33 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use st_domain::{
     AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterCard, ChatHeader, ChatMessage,
-    ChatTranscript, DomainError, MacroContext, MessageRole, WorldInfoBook,
+    ChatTranscript, DomainError, MacroContext, MessageRole, WorldInfoBook, estimate_tokens,
     lorebook::WorldInfoEntryJson,
     png::{read_card_from_png, write_card_to_png},
-    substitute_macros,
+    strip_reasoning_blocks, substitute_macros,
 };
 use thiserror::Error;
 
 pub mod config;
 pub mod migration;
+pub mod profile_bundle;
 pub use config::{ServerConfig, list_user_handles, sanitize_user_handle};
 pub use migration::{
     PurgeReport, SillyTavernImportOptions, SillyTavernImportReport, SillyTavernScan,
 };
+pub use profile_bundle::{
+    ProfileBundle, ProfileBundleSummary, ProfileExportOptions, ProfileImportOptions,
+    ProfileImportReport, is_bundled_preset_identical,
+};
+
+pub(crate) const PRESET_CATEGORIES: [&str; 6] = [
+    "context",
+    "instruct",
+    "sysprompt",
+    "reasoning",
+    "textgen",
+    "openai",
+];
 
 include!(concat!(env!("OUT_DIR"), "/bundled_presets.rs"));
 
@@ -74,10 +88,16 @@ pub struct CharacterSummary {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSummary {
     pub file_name: String,
+    #[serde(default)]
+    pub title: String,
     pub message_count: usize,
     pub preview: String,
     #[serde(default)]
     pub last_mes: i64,
+    #[serde(default)]
+    pub token_count: usize,
+    #[serde(default)]
+    pub file_size_bytes: u64,
 }
 
 /// Flattened recent chat entry used to populate the grouped Main Menu.
@@ -87,9 +107,15 @@ pub struct RecentChatEntry {
     pub character_name: String,
     pub avatar_data_url: String,
     pub file_name: String,
+    #[serde(default)]
+    pub title: String,
     pub message_count: usize,
     pub preview: String,
     pub last_mes: i64,
+    #[serde(default)]
+    pub token_count: usize,
+    #[serde(default)]
+    pub file_size_bytes: u64,
 }
 
 /// Summary of an image stored in `backgrounds/`.
@@ -155,7 +181,7 @@ impl Default for AppSettings {
             api_provider: "openai-compatible".to_string(),
             api_endpoint: "http://127.0.0.1:11434/v1".to_string(),
             model: "llama3.2".to_string(),
-            system_prompt: "Write the next reply in this roleplay chat.".to_string(),
+            system_prompt: st_domain::RUSTY_GUIDANCE_SYSTEM_PROMPT.to_string(),
             temperature: 0.8,
             max_context_tokens: 4096,
             max_tokens: 512,
@@ -313,6 +339,26 @@ pub struct UiPrefs {
     pub enable_image_gen: bool,
     #[serde(default = "default_auto_mode_turns")]
     pub auto_mode_turns: u32,
+    #[serde(default = "default_mem_panel_opacity")]
+    pub memory_panel_opacity: u8,
+    #[serde(default = "default_mem_ghost_opacity")]
+    pub memory_ghost_opacity: u8,
+    #[serde(default = "default_highlight_color")]
+    pub highlight_color: String,
+    #[serde(default)]
+    pub last_opened_chats: BTreeMap<String, String>,
+}
+
+fn default_mem_panel_opacity() -> u8 {
+    92
+}
+
+fn default_mem_ghost_opacity() -> u8 {
+    14
+}
+
+fn default_highlight_color() -> String {
+    "#f5c55a".to_string()
 }
 
 fn default_auto_mode_turns() -> u32 {
@@ -391,6 +437,10 @@ impl Default for UiPrefs {
             enable_attach_image: true,
             enable_image_gen: true,
             auto_mode_turns: default_auto_mode_turns(),
+            memory_panel_opacity: default_mem_panel_opacity(),
+            memory_ghost_opacity: default_mem_ghost_opacity(),
+            highlight_color: default_highlight_color(),
+            last_opened_chats: BTreeMap::new(),
         }
     }
 }
@@ -1029,6 +1079,42 @@ impl UserStore {
         self.load_worlds_filtered(Some(&enabled))
     }
 
+    /// Loads specific standalone lorebooks from `worlds/` by filename along with their display names.
+    pub fn load_worlds_named(&self, file_names: &[String]) -> Result<Vec<(String, CharacterBook)>, StorageError> {
+        let mut out = Vec::new();
+        for raw_name in file_names {
+            let Ok(safe) = sanitize_segment(raw_name) else {
+                continue;
+            };
+            let path = self.worlds_dir().join(&safe);
+            if !path.exists() {
+                continue;
+            }
+            if let Ok(raw) = fs::read_to_string(&path)
+                && let Ok(world) = serde_json::from_str::<WorldInfoBook>(&raw)
+            {
+                let display = world
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| safe.strip_suffix(".json").unwrap_or(&safe).to_string());
+                let entries = world.entries.values().map(Into::into).collect();
+                out.push((
+                    display,
+                    CharacterBook {
+                        name: world.name,
+                        entries,
+                        extensions: world.extensions,
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        Ok(out)
+    }
+
     fn load_worlds_filtered(&self, enabled_only: Option<&[String]>) -> Result<Vec<CharacterBook>, StorageError> {
         let mut books = Vec::new();
         for entry in fs::read_dir(self.worlds_dir())? {
@@ -1239,7 +1325,6 @@ impl UserStore {
                 card.data
                     .extensions
                     .insert("world".to_string(), Value::String(book_name));
-                let _ = self.toggle_world_global(&world_file, true);
             }
         } else {
             card.data
@@ -1275,12 +1360,16 @@ impl UserStore {
                 continue;
             }
             let modified_ms = file_modified_ms(&path);
-            if let Ok((message_count, preview)) = summarize_jsonl_file(&path) {
+            let file_size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            if let Ok((title, message_count, token_count, preview)) = summarize_jsonl_file(&path) {
                 summaries.push(ChatSummary {
                     file_name: entry.file_name().to_string_lossy().into_owned(),
+                    title,
                     message_count,
                     preview,
                     last_mes: modified_ms,
+                    token_count,
+                    file_size_bytes,
                 });
             }
         }
@@ -1329,9 +1418,12 @@ impl UserStore {
                     character_name: character_name.clone(),
                     avatar_data_url: String::new(),
                     file_name: chat.file_name,
+                    title: chat.title,
                     message_count: chat.message_count,
                     preview: chat.preview,
                     last_mes: chat.last_mes,
+                    token_count: chat.token_count,
+                    file_size_bytes: chat.file_size_bytes,
                 });
             }
         }
@@ -1965,12 +2057,14 @@ fn summarize_character(
     }
 }
 
-fn summarize_jsonl_file(path: &Path) -> Result<(usize, String), StorageError> {
+fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), StorageError> {
     let file = fs::File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let mut saw_header = false;
+    let mut title = String::new();
     let mut count = 0usize;
+    let mut token_count = 0usize;
     let mut last_line = String::new();
 
     loop {
@@ -1984,21 +2078,34 @@ fn summarize_jsonl_file(path: &Path) -> Result<(usize, String), StorageError> {
             continue;
         }
         if !saw_header {
-            serde_json::from_str::<ChatHeader>(trimmed)
+            let header = serde_json::from_str::<ChatHeader>(trimmed)
                 .map_err(|e| StorageError::Domain(DomainError::InvalidChatLine {
                     line: 1,
                     message: e.to_string(),
                 }))?;
+            title = header
+                .chat_metadata
+                .get("chat_title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
             saw_header = true;
             continue;
         }
-        count += 1;
-        last_line.clear();
-        last_line.push_str(trimmed);
+        if let Ok(msg) = serde_json::from_str::<ChatMessage>(trimmed) {
+            if !msg.is_hidden() {
+                let clean = strip_reasoning_blocks(&msg.mes, "", "");
+                token_count += estimate_tokens(&clean);
+            }
+            count += 1;
+            last_line.clear();
+            last_line.push_str(trimmed);
+        }
     }
 
     if count == 0 {
-        return Ok((0, String::new()));
+        return Ok((title, 0, 0, String::new()));
     }
     let last_msg: ChatMessage = serde_json::from_str(&last_line).map_err(|e| {
         StorageError::Domain(DomainError::InvalidChatLine {
@@ -2006,8 +2113,9 @@ fn summarize_jsonl_file(path: &Path) -> Result<(usize, String), StorageError> {
             message: e.to_string(),
         })
     })?;
-    let preview = last_msg.mes.chars().take(140).collect();
-    Ok((count, preview))
+    let clean_preview = strip_reasoning_blocks(&last_msg.mes, "", "");
+    let preview = clean_preview.trim().chars().take(240).collect();
+    Ok((title, count, token_count, preview))
 }
 
 fn file_modified_ms(path: &Path) -> i64 {

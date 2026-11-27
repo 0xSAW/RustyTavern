@@ -4,7 +4,7 @@
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
-![Tests](https://img.shields.io/badge/tests-28%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-31%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
 ---
@@ -49,11 +49,11 @@
 
 | Crate | Responsibility |
 | :--- | :--- |
-| [st-domain](file:///D:/Repos/RustyTavern/crates/st-domain) | Pure domain models, PNG `chara`/`ccv3` metadata codecs, `.jsonl` transcripts, macros, World Info scanner, RAG cosine search, model-family tokenizers, and prompt assembly |
-| [st-storage](file:///D:/Repos/RustyTavern/crates/st-storage) | SillyTavern-compatible atomic storage (`config.yaml`, `data/<user>/...`, `GroupProfile`, presets, per-machine `secrets.json`, non-destructive importer) |
-| [st-llm](file:///D:/Repos/RustyTavern/crates/st-llm) | Unified async SSE streaming client, Chat & native Text Completion adapters, multimodal Vision payloads, Image Gen, and TTS speech synthesis |
-| [st-desktop](file:///D:/Repos/RustyTavern/crates/st-desktop) | Tauri v2 desktop binary (`--server` / `--port` launcher flags) and lightweight modular frontend (`crates/st-desktop/ui/`) |
-| [st-server](file:///D:/Repos/RustyTavern/crates/st-server) | Standalone Axum HTTP server (`config.yaml`, multi-user routes, REST endpoints, static UI serving) |
+| [st-domain](./crates/st-domain) | Pure domain models, PNG `chara`/`ccv3` metadata codecs, `.jsonl` transcripts, macros, World Info scanner, RAG cosine search, model-family tokenizers, and prompt assembly |
+| [st-storage](./crates/st-storage) | SillyTavern-compatible atomic storage (`config.yaml`, `data/<user>/...`, `GroupProfile`, presets, per-machine `secrets.json`, non-destructive importer) |
+| [st-llm](./crates/st-llm) | Unified async SSE streaming client, Chat & native Text Completion adapters, multimodal Vision payloads, Image Gen, and TTS speech synthesis |
+| [st-desktop](./crates/st-desktop) | Tauri v2 desktop binary (`--server` / `--port` launcher flags) and lightweight modular frontend (`crates/st-desktop/ui/`) |
+| [st-server](./crates/st-server) | Standalone Axum HTTP server (`config.yaml`, multi-user routes, REST endpoints, static UI serving) |
 
 ---
 
@@ -76,13 +76,13 @@ See [ROADMAP.md](./ROADMAP.md) and [PROGRESS.md](./PROGRESS.md) for detailed mil
 
 ```powershell
 # Run workspace unit tests
-cargo test --offline --target-dir D:\Repos\RustyTavern\target
+cargo test --workspace
 
 # Launch the RustyTavern Desktop App
-cargo run -p st-desktop --offline --target-dir D:\Repos\RustyTavern\target
+cargo run -p st-desktop
 
 # Or launch directly into Browser Server mode (default http://127.0.0.1:8000)
-cargo run -p st-server --offline --target-dir D:\Repos\RustyTavern\target
+cargo run -p st-server
 ```
 
 ---

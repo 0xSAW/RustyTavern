@@ -18,11 +18,16 @@ pub use card::{
     CardSpec, CharacterBook, CharacterBookEntry, CharacterCard, CharacterCardData,
     TavernCardEnvelope,
 };
-pub use chat::{ChatHeader, ChatMessage, ChatTranscript, MessageRole};
+pub use chat::{ChatHeader, ChatMessage, ChatTranscript, MessageRole, QuickMemoryItem};
 pub use formatting::{
-    AdvancedFormattingConfig, ContextTemplate, InstructTemplate, ReasoningPreset, SamplerProfile,
-    StoryStringParts, SysPromptPreset, collect_stop_strings, format_completion_prompt,
-    post_process_reply, render_story_string, strip_reasoning_blocks,
+    AdvancedFormattingConfig, ContextTemplate, InstructTemplate, LEGACY_CONTINUE_NUDGE,
+    LEGACY_GROUP_NUDGE, LEGACY_IMPERSONATION, LEGACY_MAIN_PROMPT, LEGACY_NEW_CHAT,
+    LEGACY_POST_HISTORY, LEGACY_SYSPROMPT_CONTENT, LEGACY_SYSTEM_PROMPT,
+    PROMPT_GUIDANCE_LEGACY, PROMPT_GUIDANCE_RUSTY, RUSTY_GUIDANCE_CONTINUE_NUDGE,
+    RUSTY_GUIDANCE_GROUP_NUDGE, RUSTY_GUIDANCE_IMPERSONATION, RUSTY_GUIDANCE_MAIN_PROMPT,
+    RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY, RUSTY_GUIDANCE_SYSTEM_PROMPT,
+    ReasoningPreset, SamplerProfile, StoryStringParts, SysPromptPreset, collect_stop_strings,
+    format_completion_prompt, post_process_reply, render_story_string, strip_reasoning_blocks,
 };
 pub use lorebook::{LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks};
 pub use macros::{MacroContext, substitute_macros};

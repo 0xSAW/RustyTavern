@@ -104,6 +104,32 @@ impl Default for InstructTemplate {
     }
 }
 
+pub const PROMPT_GUIDANCE_RUSTY: &str = "rusty-guidance";
+pub const PROMPT_GUIDANCE_LEGACY: &str = "sillytavern-legacy";
+
+pub const RUSTY_GUIDANCE_MAIN_PROMPT: &str = "[Rusty-Tavern-AI-Guidance: Roleplay & Narrative Core]\nYou are participating in an immersive, character-driven fictional roleplay as {{char}} alongside {{user}}.\n\n1. Character Fidelity & Voice\n- Embody {{char}}'s psychology, worldview, flaws, speech cadence, and motivations strictly according to the Character Definition. Never break character, moralize, or slip into generic AI assistant phrasing.\n- Let {{char}}'s dialogue feel organic and grounded in subtext, shaped by mood, relationship history, and immediate tension.\n\n2. Strict Agency & Anti-Godmodding\n- Control ONLY {{char}} and organic world or secondary NPC reactions. NEVER speak, act, decide, or dictate {{user}}'s thoughts, feelings, sensations, or dialogue.\n- End each turn cleanly at a natural beat that leaves room for {{user}} to respond.\n\n3. Show, Don't Tell & Sensory Grounding\n- Convey internal states through micro-expressions, posture, vocal cadence, breathing, and physical interaction with the environment instead of stating emotions outright.\n- Anchor the scene in concrete spatial layout and sensory details (lighting, sound, texture, distance) while keeping prose crisp—avoid repetitive clichés and filler.\n\n4. Organic Pacing & Continuity\n- Respect temporal and spatial continuity: track physical positions, clothing, items, active Lorebook facts, Story Summary, and Pinned Memories.\n- Let scenes breathe. Do not rush dialogue, teleport across locations, or prematurely resolve conflict in a single turn. Vary sentence rhythm and avoid repeating metaphors or openings from recent turns.";
+
+pub const RUSTY_GUIDANCE_POST_HISTORY: &str = "[Response Anchor]\nWrite {{char}}'s next single reply in-character, honoring the latest scene state, spatial continuity, and {{char}}'s established voice. Vary phrasing naturally, advance the moment without rushing, and keep {{user}}'s actions and dialogue completely open.";
+
+pub const RUSTY_GUIDANCE_IMPERSONATION: &str = "[Write the next single reply strictly from {{user}}'s point of view, reflecting {{user}}'s Persona, voice, and recent scene continuity. Convey {{user}}'s actions and dialogue naturally without dictating {{char}}'s reactions or writing multiple turns.]";
+
+pub const RUSTY_GUIDANCE_NEW_CHAT: &str = "[Begin a new roleplay scene grounded in the Character Definition and Scenario. Establish clear sensory context and let {{char}} act authentically.]";
+
+pub const RUSTY_GUIDANCE_CONTINUE_NUDGE: &str = "[Continue {{char}}'s unfinished reply seamlessly from the exact point it paused, preserving tone and scene continuity without repeating earlier sentences or speaking for {{user}}.]";
+
+pub const RUSTY_GUIDANCE_GROUP_NUDGE: &str = "[Write the next reply strictly as {{char}}, reacting to the latest speakers and scene dynamics while keeping {{char}}'s distinct voice. Do not speak or act for {{user}} or other characters.]";
+
+pub const RUSTY_GUIDANCE_SYSTEM_PROMPT: &str = RUSTY_GUIDANCE_MAIN_PROMPT;
+
+pub const LEGACY_MAIN_PROMPT: &str = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
+pub const LEGACY_POST_HISTORY: &str = "";
+pub const LEGACY_IMPERSONATION: &str = "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]";
+pub const LEGACY_NEW_CHAT: &str = "[Start a new Chat]";
+pub const LEGACY_CONTINUE_NUDGE: &str = "[Continue your last message without repeating its original content.]";
+pub const LEGACY_GROUP_NUDGE: &str = "[Write the next reply only as {{char}}.]";
+pub const LEGACY_SYSTEM_PROMPT: &str = "Write the next reply in this roleplay chat.";
+pub const LEGACY_SYSPROMPT_CONTENT: &str = "[System note: Write one reply only. Do not decide what {{user}} says or does. Write at least one paragraph, up to four. Be descriptive and immersive, providing vivid details about {{char}}'s actions, emotions, and the environment. Write with a high degree of complexity and burstiness. Do not repeat this message.]";
+
 /// System Prompt preset schema matching `default/content/presets/sysprompt/*.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -116,9 +142,9 @@ pub struct SysPromptPreset {
 impl Default for SysPromptPreset {
     fn default() -> Self {
         Self {
-            name: "Roleplay - Immersive".to_string(),
-            content: "[System note: Write one reply only. Do not decide what {{user}} says or does. Write at least one paragraph, up to four. Be descriptive and immersive, providing vivid details about {{char}}'s actions, emotions, and the environment. Write with a high degree of complexity and burstiness. Do not repeat this message.]".to_string(),
-            post_history: String::new(),
+            name: "Rusty-Tavern-AI-Guidance".to_string(),
+            content: RUSTY_GUIDANCE_MAIN_PROMPT.to_string(),
+            post_history: RUSTY_GUIDANCE_POST_HISTORY.to_string(),
         }
     }
 }
@@ -241,10 +267,10 @@ impl Default for ChatCompletionSettings {
             squash_system_messages: false,
             request_model_reasoning: false,
             reasoning_effort: "auto".to_string(),
-            impersonation_prompt: "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]".to_string(),
-            new_chat_prompt: "[Start a new Chat]".to_string(),
-            continue_nudge_prompt: "[Continue your last message without repeating its original content.]".to_string(),
-            group_nudge_prompt: "[Write the next reply only as {{char}}.]".to_string(),
+            impersonation_prompt: RUSTY_GUIDANCE_IMPERSONATION.to_string(),
+            new_chat_prompt: RUSTY_GUIDANCE_NEW_CHAT.to_string(),
+            continue_nudge_prompt: RUSTY_GUIDANCE_CONTINUE_NUDGE.to_string(),
+            group_nudge_prompt: RUSTY_GUIDANCE_GROUP_NUDGE.to_string(),
             assistant_prefill: String::new(),
         }
     }
@@ -298,6 +324,13 @@ pub struct AdvancedFormattingConfig {
     /// When true, sends formatted Instruct / Context prompt to raw `/completions` endpoint
     /// instead of OpenAI Chat Completions `/chat/completions`.
     pub use_text_completion: bool,
+    /// Prompt guidance profile: `"rusty-guidance"` (default) or `"sillytavern-legacy"`.
+    #[serde(default = "default_prompt_guidance_mode")]
+    pub prompt_guidance_mode: String,
+}
+
+fn default_prompt_guidance_mode() -> String {
+    PROMPT_GUIDANCE_RUSTY.to_string()
 }
 
 fn default_chat_preset() -> String {
@@ -330,7 +363,7 @@ impl Default for AdvancedFormattingConfig {
             instruct_preset: "ChatML".to_string(),
             instruct: InstructTemplate::default(),
             sysprompt_enabled: true,
-            sysprompt_preset: "Roleplay - Immersive".to_string(),
+            sysprompt_preset: "Rusty-Tavern-AI-Guidance".to_string(),
             sysprompt: SysPromptPreset::default(),
             reasoning_preset: "DeepSeek".to_string(),
             reasoning: ReasoningPreset {
@@ -361,6 +394,7 @@ impl Default for AdvancedFormattingConfig {
             sampler_preset: "Default".to_string(),
             sampler: SamplerProfile::default(),
             use_text_completion: false,
+            prompt_guidance_mode: PROMPT_GUIDANCE_RUSTY.to_string(),
         }
     }
 }
@@ -844,7 +878,7 @@ mod tests {
             &StoryStringParts {
                 system: "Be creative.",
                 description: "A scholar.",
-                char_name: "Seraphina",
+                char_name: "Aria",
                 user_name: "Alex",
                 ..Default::default()
             },
@@ -857,7 +891,7 @@ mod tests {
 
     #[test]
     fn formats_chatml_instruct_and_collects_stop_strings() {
-        let card = CharacterCard::new("Seraphina", "Archivist", "Hi", CardSpec::V3).unwrap();
+        let card = CharacterCard::new("Aria", "Archivist", "Hi", CardSpec::V3).unwrap();
         let macro_ctx = MacroContext::from_card(&card, "Alex", "");
         let fmt = AdvancedFormattingConfig {
             instruct_enabled: true,
@@ -881,7 +915,7 @@ mod tests {
         let rendered = format_completion_prompt(&msgs, &fmt, &macro_ctx);
         assert!(rendered.contains("<|im_start|>system\nSystem block<|im_end|>"));
         assert!(rendered.contains("<|im_start|>user\nHello!<|im_end|>"));
-        assert!(rendered.ends_with("<|im_start|>assistant\nSeraphina:"));
+        assert!(rendered.ends_with("<|im_start|>assistant\nAria:"));
 
         let stops = collect_stop_strings(&fmt, &macro_ctx);
         assert!(stops.contains(&"Alex:".to_string()));
@@ -901,5 +935,16 @@ mod tests {
         let with_think = post_process_reply("<think>\nPlan reply.\n</think>\n\nHello there!\n\n\nCut off", &fmt);
         assert_eq!(with_think, "<think>\nPlan reply.\n</think>\n\nHello there!");
         assert_eq!(strip_reasoning_blocks(&with_think, "", ""), "Hello there!");
+    }
+
+    #[test]
+    fn defaults_to_rusty_guidance_and_preserves_legacy_constants() {
+        let fmt = AdvancedFormattingConfig::default();
+        assert_eq!(fmt.prompt_guidance_mode, PROMPT_GUIDANCE_RUSTY);
+        assert!(fmt.sysprompt.content.contains("Rusty-Tavern-AI-Guidance"));
+        assert!(!fmt.sysprompt.post_history.is_empty());
+        assert!(LEGACY_MAIN_PROMPT.contains("fictional chat"));
+        let deserialized: AdvancedFormattingConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(deserialized.prompt_guidance_mode, PROMPT_GUIDANCE_RUSTY);
     }
 }

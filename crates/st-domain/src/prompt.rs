@@ -45,7 +45,7 @@ pub struct PromptAssemblyConfig {
 impl Default for PromptAssemblyConfig {
     fn default() -> Self {
         Self {
-            system_prompt: "Write the next reply in this roleplay chat.".to_string(),
+            system_prompt: crate::RUSTY_GUIDANCE_SYSTEM_PROMPT.to_string(),
             user_name: "User".to_string(),
             persona_description: String::new(),
             model_name: String::new(),
@@ -94,7 +94,9 @@ pub fn assemble_prompt_with_stats(
     let count_tok = |s: &str| count_tokens_for(s, tokenizer_code, &cfg.model_name);
 
     let mut books: Vec<&CharacterBook> = Vec::new();
-    if let Some(book) = &card.data.character_book {
+    if !transcript.is_char_lorebook_disabled()
+        && let Some(book) = &card.data.character_book
+    {
         books.push(book);
     }
     books.extend_from_slice(extra_books);
@@ -291,6 +293,24 @@ pub fn assemble_prompt_with_stats(
             cfg.system_prompt.as_str()
         };
         let effective_sys = expand(active_sys_raw);
+        if !card.data.system_prompt.trim().is_empty()
+            || is_text_completion
+            || chat_pre_prompts.trim().is_empty()
+        {
+            entry_tokens.insert("main".to_string(), count_tok(&effective_sys));
+        }
+        for marker_id in [
+            "worldInfoBefore",
+            "charDescription",
+            "charPersonality",
+            "scenario",
+            "worldInfoAfter",
+            "personaDescription",
+            "dialogueExamples",
+        ] {
+            let txt = resolve_marker_text(marker_id);
+            entry_tokens.insert(marker_id.to_string(), count_tok(&txt));
+        }
 
         let system_content = if let Some(fmt) = &cfg.formatting
             && fmt.use_text_completion
@@ -382,6 +402,9 @@ pub fn assemble_prompt_with_stats(
         };
         let post_history = expand(post_history_raw);
         if !post_history.trim().is_empty() {
+            if !entry_tokens.contains_key("jailbreak") {
+                entry_tokens.insert("jailbreak".to_string(), count_tok(&post_history));
+            }
             post_history_msgs.push(PromptMessage {
                 role: MessageRole::System,
                 content: post_history,
@@ -390,19 +413,28 @@ pub fn assemble_prompt_with_stats(
         }
     }
 
-    let pinned_memories = transcript.pinned_memories();
-    if !pinned_memories.is_empty() {
-        let lines: Vec<String> = pinned_memories
+    let quick_memories = transcript.quick_memories();
+    if !quick_memories.is_empty() {
+        let lines: Vec<String> = quick_memories
             .into_iter()
-            .map(|m| format!("- {}", expand(&m)))
+            .map(|m| format!("- {}", expand(&m.text)))
             .collect();
-        let content = format!("[Pinned / Permanent Memories]\n{}", lines.join("\n"));
-        entry_tokens.insert("pinnedMemories".to_string(), count_tok(&content));
-        pre_history_msgs.push(PromptMessage {
-            role: MessageRole::System,
-            content,
-            images: Vec::new(),
-        });
+        let content = format!(
+            "[Priority Quick-Memories — Critical Narrative Facts]\n{}",
+            lines.join("\n")
+        );
+        let qm_tok = count_tok(&content);
+        entry_tokens.insert("quickMemories".to_string(), qm_tok);
+        entry_tokens.insert("pinnedMemories".to_string(), qm_tok);
+        // Place right before any post-history Response Anchor so the AI prioritizes them on every reply.
+        post_history_msgs.insert(
+            0,
+            PromptMessage {
+                role: MessageRole::System,
+                content,
+                images: Vec::new(),
+            },
+        );
     }
 
     let summary_text = transcript.summary().trim();
@@ -594,7 +626,7 @@ mod tests {
     #[test]
     fn assembles_prompt_with_macros_lore_and_history_budget() {
         let mut card = CharacterCard::new(
-            "Seraphina",
+            "Aria",
             "{{char}} guards the archive for {{user}}.",
             "Welcome, {{user}}.",
             CardSpec::V3,
@@ -625,11 +657,11 @@ mod tests {
         let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
         assert_eq!(prompt.len(), 3);
         assert_eq!(prompt[0].role, MessageRole::System);
-        assert!(prompt[0].content.contains("Seraphina guards the archive for Alex."));
+        assert!(prompt[0].content.contains("Aria guards the archive for Alex."));
         assert!(prompt[0].content.contains("The vault contains ancient scrolls."));
         assert_eq!(prompt[1].role, MessageRole::User);
         assert_eq!(prompt[1].content, "Open the vault.");
-        assert_eq!(prompt[2].content, "Stay in character as Seraphina.");
+        assert_eq!(prompt[2].content, "Stay in character as Aria.");
     }
 
     #[test]
@@ -652,7 +684,7 @@ mod tests {
         use crate::AdvancedFormattingConfig;
         use crate::formatting::ChatPromptEntry;
 
-        let card = CharacterCard::new("Seraphina", "Archivist of brass astrolabes.", "Hi", CardSpec::V3)
+        let card = CharacterCard::new("Aria", "Archivist of brass astrolabes.", "Hi", CardSpec::V3)
             .unwrap();
         let mut transcript = ChatTranscript::default();
         transcript
@@ -720,7 +752,7 @@ mod tests {
         let (prompt, entry_tokens) = assemble_prompt_with_stats(&card, &[], &transcript, &cfg);
         // Consecutive pre-history system prompts were squashed into 1 system message + user + post-history
         assert_eq!(prompt.len(), 3);
-        assert!(prompt[0].content.contains("Stay in character as Seraphina."));
+        assert!(prompt[0].content.contains("Stay in character as Aria."));
         assert!(prompt[0].content.contains("Archivist of brass astrolabes."));
         assert_eq!(prompt[1].role, MessageRole::User);
         assert_eq!(prompt[2].content, "End note.");

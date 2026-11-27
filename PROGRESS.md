@@ -1,6 +1,6 @@
 # RustyTavern — Progress Tracker
 
-**Repository:** `D:\Repos\RustyTavern`  
+**Repository:** `RustyTavern`  
 **Branch:** `main`  
 **Last Updated:** 2026-11-25
 
@@ -39,7 +39,7 @@
 ## Activity Log
 
 ### 2026-11-24
-- Created `D:\Repos\RustyTavern` Cargo workspace (`st-domain`, `st-server`).
+- Created the RustyTavern Cargo workspace (`st-domain`, `st-server`).
 - Added initial `CharacterCard` / `CardSpec` domain types and passing unit test.
 - Added [ROADMAP.md](./ROADMAP.md), [README.md](./README.md), [.gitignore](./.gitignore), and `PROGRESS.md`.
 - Ported **SAW MODERN UI** (`st-character-manager`) into `crates/st-desktop/ui/` along with `st-storage` / Tauri IPC support and SillyTavern-style default placeholder drawers.

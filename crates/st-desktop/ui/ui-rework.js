@@ -31,6 +31,13 @@ function stripJsonl(name) {
     return String(name || '').replace(/\.jsonl?$/i, '');
 }
 
+function formatBytes(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 export function applyUiReworkClasses() {
     const prefs = deps.getPrefs?.();
     if (!prefs) return;
@@ -349,7 +356,7 @@ export async function renderMainMenu() {
         const filtered = grouped.filter(g => {
             if (!lq) return true;
             if (g.character_name.toLowerCase().includes(lq)) return true;
-            return g.chats.some(ch => ch.file_name.toLowerCase().includes(lq) || ch.preview.toLowerCase().includes(lq));
+            return g.chats.some(ch => (ch.title || '').toLowerCase().includes(lq) || ch.file_name.toLowerCase().includes(lq) || ch.preview.toLowerCase().includes(lq));
         });
         const groupsList = (deps.getGroups?.() || []).filter(g => !lq || g.name.toLowerCase().includes(lq));
 
@@ -423,6 +430,16 @@ export async function renderMainMenu() {
             const latest = chats[0];
             const charObj = characters.find(c => c.file_name === entry.character_file);
             const avatarSrc = charObj?.avatar_data_url || entry.avatar_data_url || '';
+            const totalTokens = chats.reduce((acc, c) => acc + (Number(c.token_count) || 0), 0);
+            const totalBytes = chats.reduce((acc, c) => acc + (Number(c.file_size_bytes) || 0), 0);
+            const qColor = deps.getCharDialogueColor?.(entry.character_file) || '';
+            const previewStyle = qColor ? `style="--rt-preview-q:${deps.esc(qColor)}"` : '';
+            const formatPrev = (raw) => {
+                if (deps.formatPreviewHtml) {
+                    return deps.formatPreviewHtml(raw || '', entry.character_name);
+                }
+                return deps.esc(deps.truncate(deps.substituteMacros?.(raw || '', entry.character_name) || '', 110));
+            };
 
             const selectedInGroup = chats.filter(ch => selectedChats.has(keyFor(entry.character_file, ch.file_name))).length;
             const allGroupSelected = chats.length > 0 && selectedInGroup === chats.length;
@@ -447,19 +464,24 @@ export async function renderMainMenu() {
                         <div class="ccm-mm-hub-submeta">
                             <span class="ccm-pill">${chats.length} chat${chats.length === 1 ? '' : 's'}</span>
                             <span class="ccm-mm-hub-date">${deps.formatDate(latest?.last_mes)}</span>
+                            <span class="rt-mm-size-meta" title="Total tokens and disk size across ${chats.length} chat(s)">~${totalTokens.toLocaleString()} tok · ${formatBytes(totalBytes)}</span>
                         </div>
-                        <p class="ccm-mm-hub-preview">${deps.esc(deps.truncate(deps.substituteMacros?.(latest?.preview || 'Click to view chats', entry.character_name) || '', 105))}</p>
+                        <div class="ccm-mm-hub-preview" ${previewStyle}>${formatPrev(latest?.preview || 'Click to view chats')}</div>
                         <div class="ccm-mm-hub-head-actions">
                             ${!selectMode ? `
-                                <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-newchat">+ New Chat</button>
+                                <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-continue-last" title="Resume last opened chat">Continue</button>
                                 <button type="button" class="ccm-btn-sm ccm-mm-opencard">Card</button>
                             ` : ''}
-                            <button type="button" class="ccm-mm-chevron ccm-mm-expand-btn">${isExpanded ? '▴ Hide' : '▾ Chats'}</button>
                         </div>
                     </div>
                 </div>
                 ${isExpanded ? `
                     <div class="ccm-mm-hub-chats">
+                        ${!selectMode ? `
+                            <div class="rt-mm-newchat-bar">
+                                <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-newchat">+ New Chat</button>
+                            </div>
+                        ` : ''}
                         ${selectMode && chats.length > 1 ? `
                             <div class="ccm-mm-subselect">
                                 <button type="button" class="ccm-btn-xs ccm-mm-sel-all">Select all (${chats.length})</button>
@@ -469,20 +491,25 @@ export async function renderMainMenu() {
                         ${chats.map(ch => {
                             const k = keyFor(entry.character_file, ch.file_name);
                             const checked = selectedChats.has(k);
+                            const hasTitle = Boolean((ch.title || '').trim());
+                            const dateStr = deps.formatDate(ch.last_mes);
                             return `
-                                <div class="ccm-mm-chatrow ${checked ? 'ccm-mm-chatrow-sel' : ''}" data-key="${deps.esc(k)}">
+                                <div class="ccm-mm-chatrow ${checked ? 'ccm-mm-chatrow-sel' : ''}" data-key="${deps.esc(k)}" data-title="${deps.esc(ch.title || '')}">
                                     ${selectMode ? `<span class="ccm-mm-checkbadge ccm-mm-row-cb ${checked ? 'ccm-cb-on' : ''}">${checked ? '✓' : ''}</span>` : ''}
                                     <div class="ccm-mm-chat-info">
                                         <div class="ccm-mm-chat-top">
-                                            <span class="ccm-mm-chat-title">${deps.esc(stripJsonl(ch.file_name))}</span>
-                                            <span class="ccm-muted" style="font-size:0.75rem">${deps.formatDate(ch.last_mes)}</span>
-                                            <span class="ccm-muted" style="font-size:0.75rem">· ${ch.message_count} msgs</span>
+                                            ${hasTitle
+                                                ? `<span class="ccm-mm-chat-title">${deps.esc(ch.title)}</span><span class="ccm-muted" style="font-size:0.75rem">${dateStr}</span>`
+                                                : `<span class="ccm-mm-chat-title">${dateStr}</span>`}
+                                            <span class="ccm-muted" style="font-size:0.75rem">· ${ch.message_count} msgs · ~${Number(ch.token_count || 0).toLocaleString()} tok</span>
+                                            <span class="rt-mm-size-meta">· ${formatBytes(ch.file_size_bytes)}</span>
                                         </div>
-                                        <p class="ccm-mm-chat-prev">${deps.esc(deps.truncate(deps.substituteMacros?.(ch.preview || 'No messages yet', entry.character_name) || '', 120))}</p>
+                                        <div class="ccm-mm-chat-prev" ${previewStyle}>${formatPrev(ch.preview || 'No messages yet')}</div>
                                     </div>
                                     ${!selectMode ? `
                                         <div class="ccm-mm-chat-btns">
                                             <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-openchat">Continue</button>
+                                            <button type="button" class="ccm-btn-sm ccm-mm-renamechat" title="Name chat session">✎</button>
                                             <button type="button" class="ccm-btn-sm ccm-btn-delete ccm-mm-delchat" title="Delete chat">🗑️</button>
                                         </div>
                                     ` : ''}
@@ -512,14 +539,16 @@ export async function renderMainMenu() {
                 e.stopPropagation();
                 toggleGroup();
             });
-            card.querySelector('.ccm-mm-expand-btn')?.addEventListener('click', (e) => {
-                e.stopPropagation();
-                toggleExpand();
-            });
             card.querySelector('.ccm-mm-hub-head')?.addEventListener('click', (e) => {
                 if (e.target.closest('button, input')) return;
                 if (selectMode) toggleGroup();
                 else toggleExpand();
+            });
+            card.querySelector('.ccm-mm-continue-last')?.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                const lastOpened = deps.getLastOpenedChat?.(entry.character_file);
+                const target = chats.find(c => c.file_name === lastOpened) || chats[0];
+                if (target) await deps.selectAndOpenChat(entry.character_file, target.file_name);
             });
             card.querySelector('.ccm-mm-newchat')?.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -543,6 +572,7 @@ export async function renderMainMenu() {
             card.querySelectorAll('.ccm-mm-chatrow').forEach(row => {
                 const k = row.dataset.key;
                 const { character_file, file_name } = parseKey(k);
+                const curTitle = row.dataset.title || '';
                 if (selectMode) {
                     row.addEventListener('click', () => {
                         if (selectedChats.has(k)) selectedChats.delete(k);
@@ -554,12 +584,37 @@ export async function renderMainMenu() {
                     row.querySelector('.ccm-mm-openchat')?.addEventListener('click', async () => {
                         await deps.selectAndOpenChat(character_file, file_name);
                     });
+                    row.querySelector('.ccm-mm-renamechat')?.addEventListener('click', (e) => {
+                        e.stopPropagation();
+                        deps.showDialog(`
+                            <div class="ccm-dlg-content">
+                                <h3>Name Chat Session</h3>
+                                <input type="text" id="ccm-mm-title-inp" class="ccm-field-input" value="${deps.esc(curTitle)}" placeholder="e.g. Midnight library confession…" style="margin:12px 0" />
+                                <div class="ccm-dlg-actions">
+                                    <button id="ccm-mm-title-ok" class="ccm-btn-primary">Save</button>
+                                    <button id="ccm-mm-title-no" class="ccm-btn-secondary">Cancel</button>
+                                </div>
+                            </div>
+                        `);
+                        const inp = document.getElementById('ccm-mm-title-inp');
+                        inp?.focus();
+                        inp?.select();
+                        document.getElementById('ccm-mm-title-no').addEventListener('click', deps.closeDialog);
+                        document.getElementById('ccm-mm-title-ok').addEventListener('click', async () => {
+                            const nextTitle = inp?.value.trim() || '';
+                            deps.closeDialog();
+                            await invoke('set_chat_title', { characterFile: character_file, chatFile: file_name, title: nextTitle });
+                            deps.showToast(nextTitle ? 'Chat named ✓' : 'Chat title cleared');
+                            renderMainMenu();
+                        });
+                    });
                     row.querySelector('.ccm-mm-delchat')?.addEventListener('click', () => {
+                        const label = curTitle || deps.formatDate(chats.find(c => c.file_name === file_name)?.last_mes) || stripJsonl(file_name);
                         deps.showDialog(`
                             <div class="ccm-dlg-content">
                                 <span class="ccm-dlg-icon">🗑️</span>
                                 <h3>Delete Chat?</h3>
-                                <p>Permanently delete <strong>${deps.esc(stripJsonl(file_name))}</strong>?</p>
+                                <p>Permanently delete <strong>${deps.esc(label)}</strong>?</p>
                                 <div class="ccm-dlg-actions">
                                     <button id="ccm-mm-del-one-ok" class="ccm-btn-danger">Delete</button>
                                     <button id="ccm-mm-del-one-no" class="ccm-btn-secondary">Cancel</button>

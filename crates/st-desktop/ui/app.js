@@ -25,6 +25,7 @@ import {
     openCharacterBackgroundPicker,
     applyActiveCharacterBackground,
     fetchSystemBackgrounds,
+    clearBackgroundsCache,
     initBackgroundManager,
 } from './backgrounds-manager.js';
 import {
@@ -48,6 +49,7 @@ import {
 import {
     initNotificationAudioUnlock,
     notifyReplyReady,
+    clearCustomNotificationSound,
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 
@@ -74,8 +76,11 @@ const state = {
     transcript: null,
     pendingAttachments: [],
     activeTtsAudio: null,
+    activeTts: { playing: false, msgIndex: null, source: null },
+    ttsEpoch: 0,
     isGenerating: false,
     generatingAsSwipe: false,
+    stickToBottom: true,
     streamingText: '',
     isImpersonating: false,
     impersonateRaw: '',
@@ -115,6 +120,21 @@ function esc(s) {
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;');
+}
+
+function formatBytesLocal(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatPreviewHtml(rawText, charName = '') {
+    const noThink = stripThinkingTags(rawText || '');
+    const cleaned = stripCensoredGenerationTags(noThink);
+    const expanded = substituteCardMacros(cleaned, charName).replace(/\s+/g, ' ').trim();
+    const clipped = truncate(expanded, 130);
+    return formatRichTextSegment(clipped, { streaming: false, allowDetails: false });
 }
 
 function truncate(text, max) {
@@ -647,17 +667,72 @@ function updateChatClock() {
 }
 
 function syncTopbarPersonaSelector() {
-    const sel = document.getElementById('rt-chat-persona-select');
+    const labelEl = document.getElementById('rt-chat-persona-label');
     const av = document.getElementById('rt-chat-persona-avatar');
-    if (!sel) return;
+    const pop = document.getElementById('rt-persona-popover');
     const active = getActivePersona();
-    sel.innerHTML = (state.personas || []).map(p => (
-        `<option value="${esc(p.avatar_id)}" ${p.avatar_id === active?.avatar_id ? 'selected' : ''}>${esc(p.name)}</option>`
-    )).join('');
+
+    if (labelEl) labelEl.textContent = active?.name || state.settings?.user_name || 'User';
     if (av) {
         av.src = active?.avatar_data_url || state.activeChar?.avatar_data_url || '';
         av.style.display = av.src ? '' : 'none';
     }
+    if (!pop) return;
+
+    const personas = state.personas || [];
+    pop.innerHTML = `
+        <div class="rt-pq-head">
+            <span>Personas (${personas.length})</span>
+            <span class="ccm-muted" style="font-weight:500">Quick Swap</span>
+        </div>
+        <div class="rt-pq-list">
+            ${personas.map(p => {
+                const isAct = p.avatar_id === active?.avatar_id;
+                const desc = cleanCardPreview(p.description || '');
+                const sub = desc ? truncate(desc, 42) : (p.is_default ? 'Default Persona' : 'Click to activate');
+                return `
+                    <button type="button" class="rt-pq-item ${isAct ? 'rt-pq-active' : ''}" data-pid="${esc(p.avatar_id)}" role="option" aria-selected="${isAct}">
+                        <img src="${esc(p.avatar_data_url || '')}" alt="${esc(p.name)}" />
+                        <div class="rt-pq-meta">
+                            <span class="rt-pq-name">${esc(p.name)}</span>
+                            <span class="rt-pq-desc">${esc(sub)}</span>
+                        </div>
+                        ${isAct ? '<span class="rt-pq-check">✓</span>' : ''}
+                    </button>
+                `;
+            }).join('') || '<div class="ccm-muted" style="padding:10px;text-align:center;font-size:0.78rem">No personas found</div>'}
+        </div>
+        <div class="rt-pq-foot">
+            <button type="button" id="rt-pq-manage-btn" class="ccm-btn-xs">⚙ Manage Personas</button>
+        </div>
+    `;
+
+    pop.querySelectorAll('.rt-pq-item').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const pid = btn.dataset.pid;
+            closePersonaPopover();
+            if (!pid || pid === active?.avatar_id) return;
+            await invoke('set_active_persona', { avatarId: pid });
+            await refreshPersonasAndSettings();
+            syncTopbarPersonaSelector();
+            renderChatMessages({ preserveScroll: true });
+            await refreshTokenCounter();
+            const next = getActivePersona();
+            showToast(`Persona: ${next?.name || 'Updated'} ✓`);
+        });
+    });
+
+    document.getElementById('rt-pq-manage-btn')?.addEventListener('click', () => {
+        closePersonaPopover();
+        openManager(MODE.PERSONAS);
+    });
+}
+
+function closePersonaPopover() {
+    const pop = document.getElementById('rt-persona-popover');
+    const trig = document.getElementById('rt-chat-persona-trigger');
+    pop?.classList.add('hidden');
+    trig?.setAttribute('aria-expanded', 'false');
 }
 
 function renderGroupTurnBar() {
@@ -687,13 +762,42 @@ function renderGroupTurnBar() {
     document.getElementById('rt-group-auto-turn')?.addEventListener('click', () => runGeneration(false, null));
 }
 
+function getChatQuickMemories() {
+    const meta = state.transcript?.header?.chat_metadata || {};
+    if (Array.isArray(meta.quick_memories)) {
+        return meta.quick_memories
+            .map((m, i) => {
+                if (typeof m === 'string') {
+                    return m.trim() ? { id: `qm_${i}`, text: m.trim(), lock_from_compact: false } : null;
+                }
+                const text = String(m?.text || '').trim();
+                if (!text) return null;
+                return {
+                    id: String(m?.id || `qm_${i}`),
+                    text,
+                    lock_from_compact: Boolean(m?.lock_from_compact),
+                };
+            })
+            .filter(Boolean);
+    }
+    if (Array.isArray(meta.pinned_memories)) {
+        return meta.pinned_memories
+            .map((m, i) => {
+                const text = String(m || '').trim();
+                return text ? { id: `qm_legacy_${i}`, text, lock_from_compact: false } : null;
+            })
+            .filter(Boolean);
+    }
+    return [];
+}
+
 function syncSummaryIndicator() {
     const dot = document.getElementById('rt-sum-dot');
     if (!dot) return;
     const meta = state.transcript?.header?.chat_metadata || {};
     const hasSum = Boolean(String(meta.summary || '').trim());
-    const hasPinned = Array.isArray(meta.pinned_memories) && meta.pinned_memories.some(m => String(m || '').trim());
-    dot.classList.toggle('hidden', !hasSum && !hasPinned);
+    const hasQm = getChatQuickMemories().length > 0;
+    dot.classList.toggle('hidden', !hasSum && !hasQm);
 }
 
 function syncChatShellVisibility() {
@@ -703,6 +807,10 @@ function syncChatShellVisibility() {
     if (!inChat) {
         document.getElementById('rt-scroll-bottom')?.classList.add('hidden');
         document.getElementById('rt-auto-popover')?.classList.add('hidden');
+        document.getElementById('rt-quick-memory-win')?.classList.add('hidden');
+        document.getElementById('rt-memory-pill')?.classList.remove('rt-mem-open');
+        closePersonaPopover();
+        hideSelectionQuickMenu();
         renderMainMenu();
     } else {
         document.getElementById('ccm-main-menu')?.remove();
@@ -744,21 +852,36 @@ async function openChatSession(characterFile, chatFile) {
         char = state.characters.find(c => c.file_name === characterFile);
     }
     if (!char) return;
+    pushNavHistory();
 
     state.activeGroup = null;
     state.activeChar = char;
     state.activeChatFile = chatFile;
+    state.stickToBottom = true;
+    document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
+    document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
     state.pendingAttachments = [];
     renderComposerAttachments();
     state.transcript = await invoke('load_chat', { characterFile, chatFile });
 
+    const prefs = getPrefs();
+    if (!prefs.last_opened_chats || typeof prefs.last_opened_chats !== 'object') {
+        prefs.last_opened_chats = {};
+    }
+    if (prefs.last_opened_chats[characterFile] !== chatFile) {
+        prefs.last_opened_chats[characterFile] = chatFile;
+        persistUiState().catch(() => {});
+    }
+
     document.getElementById('rt-chat-avatar').src = char.avatar_data_url;
     document.getElementById('rt-chat-char-name').textContent = char.name;
-    document.getElementById('rt-chat-char-name').title = `${stripJsonl(chatFile)} · Click to view Character Card`;
-    document.getElementById('rt-chat-file-name').textContent = '';
+    document.getElementById('rt-chat-char-trigger').title = `${char.name} (${stripJsonl(chatFile)}) · Click to view Character Card`;
 
     syncChatShellVisibility();
     renderChatMessages();
+    if (!document.getElementById('rt-quick-memory-win')?.classList.contains('hidden')) {
+        renderQuickMemoryWindow();
+    }
     await applyActiveCharacterBackground();
     await updateDialogueStyles();
     await refreshTokenCounter();
@@ -767,6 +890,7 @@ async function openChatSession(characterFile, chatFile) {
 
 async function openGroupSession(group) {
     if (!group) return;
+    pushNavHistory();
     let chatFile = group.chat_file;
     let transcript;
     if (chatFile) {
@@ -787,6 +911,9 @@ async function openGroupSession(group) {
     state.activeChar = null;
     state.activeGroup = group;
     state.activeChatFile = chatFile;
+    state.stickToBottom = true;
+    document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
+    document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
     state.pendingAttachments = [];
     renderComposerAttachments();
     state.transcript = transcript;
@@ -794,19 +921,27 @@ async function openGroupSession(group) {
     const firstMember = state.characters.find(c => c.file_name === group.members?.[0]);
     document.getElementById('rt-chat-avatar').src = firstMember?.avatar_data_url || '';
     document.getElementById('rt-chat-char-name').textContent = `${group.name} (${group.members?.length || 0})`;
-    document.getElementById('rt-chat-char-name').title = 'Click to configure Group Chat';
-    document.getElementById('rt-chat-file-name').textContent = '';
+    document.getElementById('rt-chat-char-trigger').title = `${group.name} · Click to configure Group Chat`;
 
     syncChatShellVisibility();
     renderChatMessages();
+    if (!document.getElementById('rt-quick-memory-win')?.classList.contains('hidden')) {
+        renderQuickMemoryWindow();
+    }
     await applyActiveCharacterBackground();
     await updateDialogueStyles();
     await refreshTokenCounter();
     closeManager();
 }
 
-function closeActiveChat() {
+function closeActiveChat({ recordHistory = true } = {}) {
+    if (recordHistory && state.activeChatFile) {
+        pushNavHistory();
+    }
     stopAutoMode(false);
+    stopAllTtsPlayback();
+    document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
+    document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
     state.activeChar = null;
     state.activeGroup = null;
     state.activeChatFile = null;
@@ -814,8 +949,6 @@ function closeActiveChat() {
     state.pendingAttachments = [];
     renderComposerAttachments();
     syncSummaryIndicator();
-    if (window.speechSynthesis) window.speechSynthesis.cancel();
-    if (state.activeTtsAudio) { state.activeTtsAudio.pause(); state.activeTtsAudio = null; }
     applyActiveCharacterBackground();
     syncChatShellVisibility();
     refreshTokenCounter();
@@ -876,7 +1009,7 @@ function scheduleStreamRender() {
             textEl.innerHTML = renderMessageText(state.streamingText, activeName, { streaming: true });
         }
         const chatEl = document.getElementById('chat');
-        if (chatEl && (chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight) < 220) {
+        if (chatEl && state.stickToBottom) {
             chatEl.scrollTop = chatEl.scrollHeight;
         }
     });
@@ -1016,6 +1149,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
 
         const row = document.createElement('div');
         row.className = isHidden ? 'mes rt-mes-hidden' : 'mes';
+        row.dataset.msgIndex = String(index);
         row.setAttribute('is_user', String(isUser));
         row.setAttribute('is_system', String(Boolean(msg.is_system)));
         if (authorUid) row.setAttribute('data-ccm-author', authorUid);
@@ -1041,6 +1175,11 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             </div>
         `;
 
+        const textEl = row.querySelector('.mes_text');
+        if (textEl && Array.isArray(msg.extra?.highlights) && msg.extra.highlights.length) {
+            applyMessageHighlights(textEl, msg.extra.highlights, msg.swipe_id ?? null);
+        }
+
         row.querySelector('.avatar').addEventListener('click', () => {
             openZoomedAvatar(msgAvatar, substituteCardMacros(msg.name, macroCharName));
         });
@@ -1061,7 +1200,10 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             await refreshTokenCounter();
         });
         row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
-            speakAssistantText(substituteCardMacros(msg.mes, macroCharName));
+            speakAssistantText(substituteCardMacros(msg.mes, macroCharName), {
+                msgIndex: index,
+                source: 'bubble',
+            });
         });
         row.querySelector('[data-action="regen"]')?.addEventListener('click', () => runGeneration(true));
 
@@ -1154,6 +1296,22 @@ function renderChatMessages({ preserveScroll = false } = {}) {
     }
     updateDialogueStyles();
     updateScrollBottomPill();
+    updateTtsIndicatorDom();
+    syncSendButtonMode();
+}
+
+function syncSendButtonMode() {
+    const sendBtn = document.getElementById('btn-send');
+    const composer = document.getElementById('send_textarea');
+    if (!sendBtn) return;
+    const hasDraft = Boolean(composer?.value?.trim()) || state.pendingAttachments.length > 0;
+    const msgs = state.transcript?.messages || [];
+    const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+    const canGenerateForLastUser = !hasDraft && Boolean(lastMsg?.is_user);
+    sendBtn.classList.toggle('rt-send-continue', canGenerateForLastUser);
+    sendBtn.title = canGenerateForLastUser
+        ? 'Generate character reply for last user message (Enter)'
+        : 'Send message (Enter)';
 }
 
 async function runGeneration(asSwipe = false, speakerFile = null) {
@@ -1161,10 +1319,15 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
     const isGroup = Boolean(state.activeGroup);
     const msgs = state.transcript?.messages || [];
     const lastIsAssistant = Boolean(msgs.length && !msgs[msgs.length - 1].is_user);
+    const chatEl = document.getElementById('chat');
+    if (chatEl) {
+        const distFromBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight;
+        state.stickToBottom = distFromBottom < 60;
+    }
     state.generatingAsSwipe = Boolean(asSwipe && lastIsAssistant);
     state.streamingText = '';
     setGenerating(true, '0.0s');
-    renderChatMessages();
+    renderChatMessages({ preserveScroll: !state.stickToBottom });
 
     let succeeded = false;
     try {
@@ -1189,13 +1352,17 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
         setGenerating(false, '');
     }
 
-    renderChatMessages();
+    renderChatMessages({ preserveScroll: !state.stickToBottom });
     await refreshTokenCounter();
     if (succeeded) {
         const lastBot = document.querySelector('#chat .mes[is_user="false"]:last-of-type');
         lastBot?.classList.add('ccm-mes-complete');
         setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 650);
         const lastMsg = state.transcript?.messages?.[state.transcript.messages.length - 1];
+        if (lastMsg?.extra?.aborted) {
+            showToast('Generation stopped — partial reply kept');
+            return;
+        }
         const prefs = getPrefs();
         notifyReplyReady({
             charName: lastMsg?.name || state.activeChar?.name || state.activeGroup?.name || '',
@@ -1203,7 +1370,12 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
             prefs,
         });
         if (prefs.tts_auto_play && prefs.enable_tts !== false && lastMsg?.mes) {
-            speakAssistantText(substituteCardMacros(lastMsg.mes, lastMsg.name || state.activeChar?.name || ''));
+            const lastIdx = Math.max(0, (state.transcript?.messages?.length || 1) - 1);
+            speakAssistantText(substituteCardMacros(lastMsg.mes, lastMsg.name || state.activeChar?.name || ''), {
+                restart: true,
+                msgIndex: lastIdx,
+                source: 'auto',
+            });
         }
     }
 }
@@ -1291,9 +1463,59 @@ async function attachComposerFiles(fileList) {
     renderComposerAttachments();
 }
 
-async function speakAssistantText(rawText) {
+function updateTtsIndicatorDom() {
+    document.querySelectorAll('#chat .mes.rt-mes-tts-active').forEach(row => {
+        row.classList.remove('rt-mes-tts-active');
+    });
+    document.querySelectorAll('#chat .mes_btn[data-action="tts"]').forEach(btn => {
+        btn.classList.remove('rt-tts-active');
+        btn.title = 'Read aloud (TTS)';
+        btn.setAttribute('aria-pressed', 'false');
+    });
+    const testBtn = document.getElementById('rt-opt-tts-test');
+    if (testBtn) {
+        const isTesting = state.activeTts.playing && state.activeTts.source === 'test';
+        testBtn.classList.toggle('rt-tts-testing', isTesting);
+        testBtn.textContent = isTesting ? '■ Stop' : '▶ Test';
+    }
+    if (state.activeTts.playing && state.activeTts.msgIndex !== null && state.activeTts.msgIndex !== undefined) {
+        const row = document.querySelector(`#chat .mes[data-msg-index="${state.activeTts.msgIndex}"]`);
+        const btn = row?.querySelector('.mes_btn[data-action="tts"]');
+        if (row && btn) {
+            row.classList.add('rt-mes-tts-active');
+            btn.classList.add('rt-tts-active');
+            btn.title = 'TTS playing — Click to Stop';
+            btn.setAttribute('aria-pressed', 'true');
+        }
+    }
+}
+
+function setTtsActiveState(playing, msgIndex = null, source = null) {
+    state.activeTts = playing
+        ? { playing: true, msgIndex, source }
+        : { playing: false, msgIndex: null, source: null };
+    updateTtsIndicatorDom();
+}
+
+function stopAllTtsPlayback() {
+    state.ttsEpoch += 1;
+    setTtsActiveState(false);
+    if (state.activeTtsAudio) {
+        state.activeTtsAudio.onended = null;
+        state.activeTtsAudio.onerror = null;
+        state.activeTtsAudio.pause();
+        state.activeTtsAudio = null;
+    }
+    if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+        window.speechSynthesis.cancel();
+    }
+    window._rtActiveUtterance = null;
+    invoke('stop_system_tts').catch(() => {});
+}
+
+async function speakAssistantText(rawText, { restart = false, force = false, msgIndex = null, source = 'bubble' } = {}) {
     const prefs = getPrefs();
-    if (prefs.enable_tts === false) return;
+    if (!force && prefs.enable_tts === false) return;
     const plain = String(rawText || '')
         .replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>/gi, '')
         .replace(/<[^>]+>/g, ' ')
@@ -1301,15 +1523,27 @@ async function speakAssistantText(rawText) {
         .trim();
     if (!plain) return;
 
-    if (state.activeTtsAudio) {
-        state.activeTtsAudio.pause();
-        state.activeTtsAudio = null;
-        return;
+    const sameTargetPlaying = state.activeTts.playing
+        && (msgIndex === null || state.activeTts.msgIndex === null || state.activeTts.msgIndex === msgIndex);
+    const wasPlayingHtml = Boolean(state.activeTtsAudio);
+    const wasSpeakingWeb = Boolean(window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
+    let wasSpeakingSys = false;
+    if (!state.activeTts.playing && !wasPlayingHtml && !wasSpeakingWeb) {
+        try {
+            wasSpeakingSys = Boolean(await invoke('is_system_tts_playing'));
+        } catch { /* ignore */ }
     }
-    if (window.speechSynthesis?.speaking) {
-        window.speechSynthesis.cancel();
-        return;
+
+    if (state.activeTts.playing || wasPlayingHtml || wasSpeakingWeb || wasSpeakingSys) {
+        const shouldStopOnly = !restart && (sameTargetPlaying || wasSpeakingSys);
+        stopAllTtsPlayback();
+        if (shouldStopOnly) return;
+    } else {
+        invoke('stop_system_tts').catch(() => {});
     }
+
+    const epoch = ++state.ttsEpoch;
+    const rate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
 
     if (prefs.tts_provider === 'api') {
         try {
@@ -1318,28 +1552,86 @@ async function speakAssistantText(rawText) {
                 voice: prefs.tts_voice || 'alloy',
                 ttsEndpoint: prefs.tts_endpoint || null,
             });
+            if (state.ttsEpoch !== epoch) return;
             const audio = new Audio(dataUrl);
-            audio.playbackRate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
+            audio.playbackRate = rate;
             state.activeTtsAudio = audio;
-            audio.onended = () => { state.activeTtsAudio = null; };
-            audio.onerror = () => { state.activeTtsAudio = null; };
+            setTtsActiveState(true, msgIndex, source);
+            audio.onended = () => {
+                if (state.ttsEpoch === epoch) setTtsActiveState(false);
+                state.activeTtsAudio = null;
+            };
+            audio.onerror = () => {
+                if (state.ttsEpoch === epoch) setTtsActiveState(false);
+                state.activeTtsAudio = null;
+            };
             await audio.play();
             return;
         } catch (err) {
+            if (state.ttsEpoch !== epoch) return;
+            setTtsActiveState(false);
             showToast(`API TTS fallback to System: ${err}`, true);
         }
     }
 
+    const speakSapiFallback = () => {
+        if (state.ttsEpoch !== epoch) return;
+        setTtsActiveState(true, msgIndex, source);
+        invoke('speak_system_tts', {
+            text: plain,
+            voice: prefs.tts_voice || null,
+            rate,
+        }).catch(err => {
+            if (state.ttsEpoch === epoch) setTtsActiveState(false);
+            showToast(`TTS error: ${err}`, true);
+        });
+    };
+
     if (window.speechSynthesis) {
-        const utter = new SpeechSynthesisUtterance(plain);
-        utter.rate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
+        const voices = window.speechSynthesis.getVoices() || [];
         const wanted = String(prefs.tts_voice || '').trim().toLowerCase();
-        if (wanted) {
-            const match = window.speechSynthesis.getVoices().find(v => v.name.toLowerCase().includes(wanted));
-            if (match) utter.voice = match;
+        const webMatch = wanted ? voices.find(v => v.name.toLowerCase() === wanted || v.name.toLowerCase().includes(wanted)) : null;
+
+        // If no WebView voices exist or user picked a Windows SAPI voice not exposed in WebView2, use native SAPI directly
+        if (!voices.length || (wanted && !webMatch && wanted !== 'alloy')) {
+            speakSapiFallback();
+            return;
         }
-        window.speechSynthesis.speak(utter);
+
+        const startSpeech = () => {
+            if (state.ttsEpoch !== epoch) return;
+            try {
+                const utter = new SpeechSynthesisUtterance(plain);
+                utter.rate = rate;
+                if (webMatch) utter.voice = webMatch;
+                window._rtActiveUtterance = utter;
+                setTtsActiveState(true, msgIndex, source);
+                utter.onend = () => {
+                    window._rtActiveUtterance = null;
+                    if (state.ttsEpoch === epoch) setTtsActiveState(false);
+                };
+                utter.onerror = () => {
+                    window._rtActiveUtterance = null;
+                    if (state.ttsEpoch === epoch) {
+                        speakSapiFallback();
+                    }
+                };
+                window.speechSynthesis.resume();
+                window.speechSynthesis.speak(utter);
+            } catch {
+                speakSapiFallback();
+            }
+        };
+
+        if (wasSpeakingWeb) {
+            setTimeout(startSpeech, 70);
+        } else {
+            startSpeech();
+        }
+        return;
     }
+
+    speakSapiFallback();
 }
 
 async function runImagineGeneration(prompt) {
@@ -1474,7 +1766,7 @@ async function startAutoMode(totalMessages) {
                 await runGeneration(false);
                 const afterMsgs = state.transcript?.messages || [];
                 const afterLast = afterMsgs.length ? afterMsgs[afterMsgs.length - 1] : null;
-                if (afterMsgs.length <= beforeLen || !afterLast || afterLast.is_user) {
+                if (afterMsgs.length <= beforeLen || !afterLast || afterLast.is_user || afterLast.extra?.aborted) {
                     break;
                 }
             }
@@ -1495,169 +1787,265 @@ async function startAutoMode(totalMessages) {
     }
 }
 
-function openSummarizerModal() {
+// ═════════════════════════════════════════════════════════════════
+//  MOVABLE QUICK-MEMORIES & STORY SUMMARY WINDOW
+// ═════════════════════════════════════════════════════════════════
+
+function applyMemoryGhostOpacity(pct) {
+    const clamped = Math.max(5, Math.min(75, Number(pct ?? 14)));
+    document.documentElement.style.setProperty('--rt-qm-ghost-opacity', (clamped / 100).toFixed(2));
+    const setRange = document.getElementById('rt-opt-mem-opacity');
+    if (setRange) setRange.value = String(clamped);
+    const setLbl = document.getElementById('rt-opt-mem-opacity-val');
+    if (setLbl) setLbl.textContent = `${clamped}%`;
+    return clamped;
+}
+
+async function persistQuickMemories(items) {
     const isGroup = Boolean(state.activeGroup);
     if ((!state.activeChar && !isGroup) || !state.activeChatFile) return;
+    state.transcript = await invoke('update_quick_memories', {
+        characterFile: isGroup ? null : state.activeChar.file_name,
+        groupId: isGroup ? state.activeGroup.id : null,
+        chatFile: state.activeChatFile,
+        memories: items,
+    });
+    syncSummaryIndicator();
+    renderQuickMemoryWindow();
+    await refreshTokenCounter();
+}
+
+function renderQuickMemoryWindow() {
+    const win = document.getElementById('rt-quick-memory-win');
+    if (!win) return;
+    const items = getChatQuickMemories();
+    const listEl = document.getElementById('rt-qm-list');
+    const sumEl = document.getElementById('rt-qm-sum-text');
+    const msgStatsEl = document.getElementById('rt-qm-msg-stats');
     const msgs = state.transcript?.messages || [];
     const activeCount = msgs.filter(m => !m.extra?.is_hidden).length;
     const hiddenCount = msgs.length - activeCount;
-    const meta = state.transcript?.header?.chat_metadata || {};
-    const curSummary = String(meta.summary || '');
-    let pinnedList = Array.isArray(meta.pinned_memories)
-        ? meta.pinned_memories.map(m => String(m || '').trim()).filter(Boolean)
-        : [];
 
-    showDialog(`
-        <div class="ccm-dlg-content ccm-dlg-left">
-            <h3>📖 Chat Memory &amp; Summarizer</h3>
-            <div class="rt-sum-head-row">
-                <span class="ccm-muted" style="font-size:0.82rem">
-                    Active: <strong>${activeCount}</strong> · Hidden (👻): <strong>${hiddenCount}</strong>
-                </span>
-                <span id="rt-mem-total-tok" class="rt-sum-tok-pill">Memory: … tok</span>
-            </div>
+    if (msgStatsEl) msgStatsEl.textContent = `${activeCount} active · ${hiddenCount} 👻`;
+    if (sumEl && document.activeElement !== sumEl) {
+        sumEl.value = String(state.transcript?.header?.chat_metadata?.summary || '');
+    }
 
-            <div class="rt-pin-section">
-                <div class="rt-pin-head">
-                    <span>📌 Pinned Memories (Always Remembered)</span>
-                    <span id="rt-pin-tok-pill" class="rt-sum-tok-pill">0 tok</span>
+    if (listEl) {
+        if (!items.length) {
+            listEl.innerHTML = `<div class="ccm-muted" style="font-size:0.77rem;padding:6px 4px;text-align:center">No quick memories yet. Add above or highlight text in chat → Memory.</div>`;
+        } else {
+            listEl.innerHTML = items.map((m, idx) => `
+                <div class="rt-qm-card ${m.lock_from_compact ? 'rt-qm-locked' : ''}" data-qm-idx="${idx}">
+                    <textarea class="rt-qm-card-text" rows="2" data-qm-edit="${idx}" title="Click to edit memory">${esc(m.text)}</textarea>
+                    <div class="rt-qm-card-btns">
+                        <button type="button" class="rt-qm-card-btn ${m.lock_from_compact ? 'rt-qm-lock-on' : ''}" data-qm-lock="${idx}" title="${m.lock_from_compact ? 'Protected from ⚡ Compact (click to unlock)' : 'Exclude from ⚡ Compact (preserve verbatim)'}">
+                            ${m.lock_from_compact ? UI_ICONS.lock : UI_ICONS.unlock}
+                        </button>
+                        <button type="button" class="rt-qm-card-btn rt-qm-del" data-qm-del="${idx}" title="Remove quick memory">✕</button>
+                    </div>
                 </div>
-                <div id="rt-pin-list" class="rt-pin-list"></div>
-                <div class="rt-pin-add-row">
-                    <input type="text" id="rt-pin-inp" class="ccm-field-input" placeholder="Add a specific fact/memory the AI must always remember…" />
-                    <button type="button" id="rt-pin-add-btn" class="ccm-btn-primary ccm-btn-xs" style="height:34px;white-space:nowrap">＋ Add</button>
-                </div>
-            </div>
+            `).join('');
 
-            <div class="rt-pin-head" style="margin-bottom:6px">
-                <span>📝 Story Summary</span>
-                <span id="rt-sum-tok-pill" class="rt-sum-tok-pill">0 tok</span>
-            </div>
-            <textarea id="rt-sum-text" class="ccm-field-edit" rows="5" style="width:100%;box-sizing:border-box;resize:vertical" placeholder="No summary yet. Generate one below or write your own story memory…">${esc(curSummary)}</textarea>
-
-            <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin:12px 0">
-                <label class="ccm-form-label" style="flex:1;min-width:160px">Keep recent messages in context
-                    <input type="number" id="rt-sum-keep" class="ccm-field-input" min="0" max="50" value="0" title="0 = summarize and hide all messages up to this point" />
-                </label>
-                <button type="button" id="rt-sum-run" class="ccm-btn-primary" style="height:38px;white-space:nowrap">✨ Summarize Context Now</button>
-            </div>
-            <div class="ccm-dlg-actions" style="justify-content:space-between;flex-wrap:wrap;margin-top:12px">
-                <button type="button" id="rt-sum-clear" class="ccm-btn-sm ccm-btn-danger-ghost">Clear Summary</button>
-                <div style="display:flex;gap:8px">
-                    <button type="button" id="rt-sum-close" class="ccm-btn-secondary">Close</button>
-                    <button type="button" id="rt-sum-save" class="ccm-btn-primary">Save Summary</button>
-                </div>
-            </div>
-        </div>
-    `, true);
-
-    const textEl = document.getElementById('rt-sum-text');
-    const keepEl = document.getElementById('rt-sum-keep');
-    const runBtn = document.getElementById('rt-sum-run');
-    const pinListEl = document.getElementById('rt-pin-list');
-    const pinInp = document.getElementById('rt-pin-inp');
-    const pinTokEl = document.getElementById('rt-pin-tok-pill');
-    const sumTokEl = document.getElementById('rt-sum-tok-pill');
-    const totalTokEl = document.getElementById('rt-mem-total-tok');
-
-    let tokTimer = 0;
-    const updateMemoryTokenPills = async () => {
-        const pinText = pinnedList.length ? pinnedList.map(m => `- ${m}`).join('\n') : '';
-        const sumText = (textEl?.value || '').trim();
-        try {
-            const [pinTok, sumTok] = await Promise.all([
-                pinText ? invoke('count_text_tokens', { text: pinText }) : Promise.resolve(0),
-                sumText ? invoke('count_text_tokens', { text: sumText }) : Promise.resolve(0),
-            ]);
-            if (pinTokEl) pinTokEl.textContent = `${pinTok} tok`;
-            if (sumTokEl) sumTokEl.textContent = `${sumTok} tok`;
-            if (totalTokEl) {
-                const maxCtx = state.settings?.max_context_tokens || 4096;
-                totalTokEl.textContent = `Memory: ${pinTok + sumTok} tok · Max Ctx: ${maxCtx.toLocaleString()}`;
-            }
-        } catch { /* ignore */ }
-    };
-
-    const persistPinned = async () => {
-        state.transcript = await invoke('update_pinned_memories', {
-            characterFile: isGroup ? null : state.activeChar.file_name,
-            groupId: isGroup ? state.activeGroup.id : null,
-            chatFile: state.activeChatFile,
-            memories: pinnedList,
-        });
-        syncSummaryIndicator();
-        await refreshTokenCounter();
-        await updateMemoryTokenPills();
-    };
-
-    const renderPinnedList = () => {
-        if (!pinListEl) return;
-        if (!pinnedList.length) {
-            pinListEl.innerHTML = `<div class="ccm-muted" style="font-size:0.79rem;padding:2px 0">No pinned memories yet.</div>`;
-            return;
-        }
-        pinListEl.innerHTML = pinnedList.map((m, i) => `
-            <div class="rt-pin-item">
-                <span>• ${esc(m)}</span>
-                <button type="button" class="rt-pin-del" data-pin-idx="${i}" title="Remove memory">✕</button>
-            </div>
-        `).join('');
-        pinListEl.querySelectorAll('.rt-pin-del').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const idx = Number(btn.dataset.pinIdx);
-                pinnedList.splice(idx, 1);
-                renderPinnedList();
-                await persistPinned();
+            listEl.querySelectorAll('[data-qm-edit]').forEach(ta => {
+                const autoGrow = () => {
+                    ta.style.height = 'auto';
+                    ta.style.height = `${Math.min(110, ta.scrollHeight)}px`;
+                };
+                autoGrow();
+                ta.addEventListener('input', autoGrow);
+                ta.addEventListener('change', async () => {
+                    const idx = Number(ta.dataset.qmEdit);
+                    const next = getChatQuickMemories();
+                    const trimmed = ta.value.trim();
+                    if (!trimmed) {
+                        next.splice(idx, 1);
+                    } else if (next[idx]) {
+                        next[idx].text = trimmed;
+                    }
+                    await persistQuickMemories(next);
+                });
             });
-        });
-    };
 
-    const addPinnedMemory = async () => {
-        const val = (pinInp?.value || '').trim();
-        if (!val) return;
-        pinnedList.push(val);
-        if (pinInp) pinInp.value = '';
-        renderPinnedList();
-        await persistPinned();
-        showToast('Pinned memory added ✓');
-    };
+            listEl.querySelectorAll('[data-qm-lock]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const idx = Number(btn.dataset.qmLock);
+                    const next = getChatQuickMemories();
+                    if (!next[idx]) return;
+                    next[idx].lock_from_compact = !next[idx].lock_from_compact;
+                    await persistQuickMemories(next);
+                    showToast(next[idx].lock_from_compact ? 'Memory protected from Quick Summarize 🔒' : 'Memory unlocked for Quick Summarize 🔓');
+                });
+            });
 
-    renderPinnedList();
-    updateMemoryTokenPills();
-
-    document.getElementById('rt-pin-add-btn')?.addEventListener('click', addPinnedMemory);
-    pinInp?.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-            e.preventDefault();
-            addPinnedMemory();
+            listEl.querySelectorAll('[data-qm-del]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    const idx = Number(btn.dataset.qmDel);
+                    const next = getChatQuickMemories();
+                    next.splice(idx, 1);
+                    await persistQuickMemories(next);
+                });
+            });
         }
-    });
-    textEl?.addEventListener('input', () => {
-        clearTimeout(tokTimer);
-        tokTimer = setTimeout(updateMemoryTokenPills, 180);
+    }
+}
+
+function toggleQuickMemoryWindow(forceState = null) {
+    const win = document.getElementById('rt-quick-memory-win');
+    const pill = document.getElementById('rt-memory-pill');
+    if (!win) return;
+    const isGroup = Boolean(state.activeGroup);
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile) return;
+
+    const shouldOpen = forceState !== null ? Boolean(forceState) : win.classList.contains('hidden');
+    win.classList.toggle('hidden', !shouldOpen);
+    pill?.classList.toggle('rt-mem-open', shouldOpen);
+    if (shouldOpen) {
+        applyMemoryGhostOpacity(getPrefs().memory_ghost_opacity ?? 14);
+        renderQuickMemoryWindow();
+    }
+}
+
+function initQuickMemoryWindow() {
+    const win = document.getElementById('rt-quick-memory-win');
+    const handle = document.getElementById('rt-qm-drag-handle');
+    if (!win || !handle) return;
+
+    const opBtn = document.getElementById('rt-qm-opacity-btn');
+    if (opBtn) opBtn.innerHTML = UI_ICONS.opacity;
+
+    const applyPos = (x, y) => {
+        win.style.left = `${Math.round(x)}px`;
+        win.style.top = `${Math.round(y)}px`;
+        win.style.right = 'auto';
+        win.style.bottom = 'auto';
+    };
+
+    try {
+        const saved = localStorage.getItem('rt_pos_qm_win');
+        if (saved) {
+            const p = JSON.parse(saved);
+            if (typeof p.x === 'number' && typeof p.y === 'number') {
+                applyPos(
+                    Math.min(Math.max(10, p.x), Math.max(10, window.innerWidth - 220)),
+                    Math.min(Math.max(10, p.y), Math.max(10, window.innerHeight - 120)),
+                );
+            }
+        }
+    } catch { /* ignore */ }
+
+    let dragging = false;
+    let startX = 0, startY = 0, initL = 0, initT = 0;
+    const onMove = (e) => {
+        if (!dragging) return;
+        const maxX = Math.max(10, window.innerWidth - Math.min(win.offsetWidth || 420, window.innerWidth - 20) - 10);
+        const maxY = Math.max(10, window.innerHeight - 80);
+        applyPos(
+            Math.min(Math.max(10, initL + (e.clientX - startX)), maxX),
+            Math.min(Math.max(10, initT + (e.clientY - startY)), maxY),
+        );
+    };
+    const onUp = () => {
+        if (!dragging) return;
+        dragging = false;
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        const r = win.getBoundingClientRect();
+        try { localStorage.setItem('rt_pos_qm_win', JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) })); } catch { /* ignore */ }
+    };
+    handle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || e.target.closest('button, input')) return;
+        dragging = true;
+        const r = win.getBoundingClientRect();
+        initL = r.left;
+        initT = r.top;
+        startX = e.clientX;
+        startY = e.clientY;
+        applyPos(initL, initT);
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+        e.preventDefault();
     });
 
-    document.getElementById('rt-sum-close')?.addEventListener('click', () => {
-        if (state.isSummarizing) invoke('abort_generation').catch(() => {});
-        state.isSummarizing = false;
-        closeDialog();
+    document.getElementById('rt-qm-close')?.addEventListener('click', () => toggleQuickMemoryWindow(false));
+
+    opBtn?.addEventListener('click', () => {
+        applyMemoryGhostOpacity(getPrefs().memory_ghost_opacity ?? 14);
+        const isTranslucent = win.classList.toggle('rt-qm-translucent');
+        opBtn.classList.toggle('rt-qm-ghost-active', isTranslucent);
+        opBtn.title = isTranslucent
+            ? 'Click to make Memory window visible again'
+            : 'Click to make Memory window almost invisible';
     });
 
-    document.getElementById('rt-sum-save')?.addEventListener('click', async () => {
+    const addQmInp = document.getElementById('rt-qm-inp');
+    const addQm = async () => {
+        const val = (addQmInp?.value || '').trim();
+        if (!val) return;
+        const list = getChatQuickMemories();
+        list.push({ id: `qm_${Date.now()}`, text: val, lock_from_compact: false });
+        if (addQmInp) addQmInp.value = '';
+        await persistQuickMemories(list);
+        showToast('Quick memory added ✓');
+    };
+    document.getElementById('rt-qm-add-btn')?.addEventListener('click', addQm);
+    addQmInp?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); addQm(); }
+    });
+
+    const compactBtn = document.getElementById('rt-qm-compact');
+    if (compactBtn) {
+        compactBtn.innerHTML = `${UI_ICONS.compact}<span>Compact</span>`;
+        compactBtn.addEventListener('click', async () => {
+            const isGroup = Boolean(state.activeGroup);
+            if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isSummarizing) return;
+            const list = getChatQuickMemories();
+            if (!list.some(m => !m.lock_from_compact)) {
+                showToast('All memories are locked (or none added yet)', true);
+                return;
+            }
+            compactBtn.disabled = true;
+            compactBtn.innerHTML = `${UI_ICONS.compact}<span>Compacting…</span>`;
+            try {
+                state.transcript = await invoke('summarize_quick_memories', {
+                    characterFile: isGroup ? null : state.activeChar.file_name,
+                    groupId: isGroup ? state.activeGroup.id : null,
+                    chatFile: state.activeChatFile,
+                });
+                syncSummaryIndicator();
+                renderQuickMemoryWindow();
+                await refreshTokenCounter();
+                showToast('Unlocked Quick-Memories condensed for AI ✓');
+            } catch (err) {
+                showToast(String(err), true);
+            } finally {
+                compactBtn.disabled = false;
+                compactBtn.innerHTML = `${UI_ICONS.compact}<span>Compact</span>`;
+            }
+        });
+    }
+
+    const sumTextEl = document.getElementById('rt-qm-sum-text');
+
+    document.getElementById('rt-qm-sum-save')?.addEventListener('click', async () => {
+        const isGroup = Boolean(state.activeGroup);
+        if ((!state.activeChar && !isGroup) || !state.activeChatFile) return;
         state.transcript = await invoke('update_chat_summary', {
             characterFile: isGroup ? null : state.activeChar.file_name,
             groupId: isGroup ? state.activeGroup.id : null,
             chatFile: state.activeChatFile,
-            summary: textEl?.value || '',
+            summary: sumTextEl?.value || '',
         });
         syncSummaryIndicator();
+        renderQuickMemoryWindow();
         await refreshTokenCounter();
-        closeDialog();
-        showToast('Chat memory updated ✓');
+        showToast('Story summary saved ✓');
     });
 
-    document.getElementById('rt-sum-clear')?.addEventListener('click', async () => {
-        if (textEl) textEl.value = '';
+    document.getElementById('rt-qm-sum-clear')?.addEventListener('click', async () => {
+        const isGroup = Boolean(state.activeGroup);
+        if ((!state.activeChar && !isGroup) || !state.activeChatFile) return;
+        if (sumTextEl) sumTextEl.value = '';
         state.transcript = await invoke('update_chat_summary', {
             characterFile: isGroup ? null : state.activeChar.file_name,
             groupId: isGroup ? state.activeGroup.id : null,
@@ -1665,22 +2053,26 @@ function openSummarizerModal() {
             summary: '',
         });
         syncSummaryIndicator();
+        renderQuickMemoryWindow();
         await refreshTokenCounter();
-        await updateMemoryTokenPills();
         showToast('Story summary cleared');
     });
 
-    runBtn?.addEventListener('click', async () => {
-        if (state.isSummarizing || state.isGenerating) return;
+    const sumRunBtn = document.getElementById('rt-qm-sum-run');
+    sumRunBtn?.addEventListener('click', async () => {
+        const isGroup = Boolean(state.activeGroup);
+        if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isSummarizing || state.isGenerating) return;
+        const keepEl = document.getElementById('rt-qm-sum-keep');
         const keepLastN = Math.max(0, parseInt(keepEl?.value || '0', 10) || 0);
-        if (textEl) {
-            textEl.value = '';
-            textEl.placeholder = 'Thinking & summarizing…';
+        const prevVal = sumTextEl?.value || '';
+        if (sumTextEl) {
+            sumTextEl.value = '';
+            sumTextEl.placeholder = 'Thinking & summarizing…';
         }
         state.summarizeRaw = '';
         state.isSummarizing = true;
-        runBtn.disabled = true;
-        runBtn.textContent = 'Summarizing…';
+        sumRunBtn.disabled = true;
+        sumRunBtn.textContent = 'Summarizing…';
         try {
             state.transcript = await invoke('summarize_chat', {
                 characterFile: isGroup ? null : state.activeChar.file_name,
@@ -1689,23 +2081,594 @@ function openSummarizerModal() {
                 keepLastN,
                 customPrompt: null,
             });
-            if (textEl) {
-                textEl.value = state.transcript?.header?.chat_metadata?.summary || '';
-            }
+            if (sumTextEl) sumTextEl.value = state.transcript?.header?.chat_metadata?.summary || '';
             syncSummaryIndicator();
-            renderChatMessages();
+            renderChatMessages({ preserveScroll: true });
+            renderQuickMemoryWindow();
             await refreshTokenCounter();
-            await updateMemoryTokenPills();
             showToast('Context summarized & older messages hidden 👻');
         } catch (err) {
             showToast(String(err), true);
-            if (textEl && !textEl.value) textEl.value = curSummary;
+            if (sumTextEl && !sumTextEl.value) sumTextEl.value = prevVal;
         } finally {
             state.isSummarizing = false;
             state.summarizeRaw = '';
-            if (textEl) textEl.placeholder = 'No summary yet. Generate one below or write your own story memory…';
-            runBtn.disabled = false;
-            runBtn.textContent = '✨ Summarize Context Now';
+            if (sumTextEl) sumTextEl.placeholder = 'No story summary yet. Write one manually or click Summarize Context below…';
+            sumRunBtn.disabled = false;
+            sumRunBtn.textContent = '✨ Summarize Chat';
+        }
+    });
+}
+
+// ═════════════════════════════════════════════════════════════════
+//  CHAT SELECTION QUICK-ACTIONS, PERSISTENT HIGHLIGHTS & QUICK-DELETE
+// ═════════════════════════════════════════════════════════════════
+
+function walkMessageTextNodes(rootEl) {
+    const nodes = [];
+    let offset = 0;
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+            const el = node.parentElement;
+            if (!el) return NodeFilter.FILTER_REJECT;
+            if (el.closest('.rt-think-box, .rt-msg-attachments, .rt-msg-media-wrap')) {
+                return NodeFilter.FILTER_REJECT;
+            }
+            return NodeFilter.FILTER_ACCEPT;
+        },
+    });
+    let n;
+    while ((n = walker.nextNode())) {
+        const len = n.nodeValue?.length || 0;
+        nodes.push({ node: n, start: offset, end: offset + len });
+        offset += len;
+    }
+    return { nodes, totalLength: offset };
+}
+
+function getSelectionOffsetsInMesText(textEl, range) {
+    const { nodes } = walkMessageTextNodes(textEl);
+    if (!nodes.length) return null;
+
+    const resolveOffset = (container, nodeOffset) => {
+        if (container.nodeType === Node.TEXT_NODE) {
+            const hit = nodes.find(x => x.node === container);
+            return hit ? hit.start + nodeOffset : null;
+        }
+        // Element container: pick child boundary
+        const child = container.childNodes?.[nodeOffset];
+        if (child) {
+            const hit = nodes.find(x => child.contains(x.node));
+            if (hit) return hit.start;
+        }
+        const prevChild = container.childNodes?.[Math.max(0, nodeOffset - 1)];
+        if (prevChild) {
+            const matching = nodes.filter(x => prevChild.contains(x.node));
+            if (matching.length) return matching[matching.length - 1].end;
+        }
+        return null;
+    };
+
+    const s = resolveOffset(range.startContainer, range.startOffset);
+    const e = resolveOffset(range.endContainer, range.endOffset);
+    if (s === null || e === null || e <= s) return null;
+    const plain = nodes.map(x => x.node.nodeValue).join('');
+    return { start: s, end: e, text: plain.slice(s, e) };
+}
+
+function applyMessageHighlights(textEl, highlights, swipeId) {
+    const active = (Array.isArray(highlights) ? highlights : [])
+        .filter(h => Number.isFinite(h?.start) && Number.isFinite(h?.end) && h.end > h.start)
+        .filter(h => h.swipe_id === undefined || h.swipe_id === null || h.swipe_id === swipeId)
+        .sort((a, b) => b.start - a.start);
+    if (!active.length) return;
+
+    const defaultColor = sanitizeInlineColor(getPrefs().highlight_color) || '#f5c55a';
+    for (const hl of active) {
+        const color = sanitizeInlineColor(hl.color) || defaultColor;
+        const { nodes } = walkMessageTextNodes(textEl);
+        // Iterate affected text nodes in reverse so splitText never shifts earlier offsets
+        for (let i = nodes.length - 1; i >= 0; i--) {
+            const { node, start, end } = nodes[i];
+            const ovStart = Math.max(start, hl.start);
+            const ovEnd = Math.min(end, hl.end);
+            if (ovEnd <= ovStart) continue;
+            const localStart = ovStart - start;
+            const localEnd = ovEnd - start;
+            let target = node;
+            if (localEnd < target.nodeValue.length) {
+                target.splitText(localEnd);
+            }
+            if (localStart > 0) {
+                target = target.splitText(localStart);
+            }
+            if (target.nodeValue) {
+                const mark = document.createElement('mark');
+                mark.className = 'rt-hl';
+                mark.style.backgroundColor = `color-mix(in srgb, ${color} 38%, transparent)`;
+                target.parentNode.insertBefore(mark, target);
+                mark.appendChild(target);
+            }
+        }
+    }
+}
+
+/**
+ * Maps `rawMes` (with markdown delimiters, <font>/<span> color tags, links, macros, and <think>)
+ * into a character-by-character raw index map + paired wrapper records for surgical quick-delete.
+ */
+function buildRawPlainMap(rawMes, charName) {
+    const src = String(rawMes ?? '');
+    const spans = [];
+    const wrappers = [];
+    let plain = '';
+
+    const pushPlain = (str, rStart, rEnd) => {
+        for (let i = 0; i < str.length; i++) {
+            spans.push({ rawStart: rStart, rawEnd: rEnd });
+            plain += str[i];
+        }
+    };
+
+    const charVal = charName || state.activeChar?.name || state.selectedChar?.name || 'Character';
+    const userVal = getActivePersona()?.name || state.settings?.user_name || 'User';
+
+    const scanSegment = (lo, hi) => {
+        let i = lo;
+        while (i < hi) {
+            const rest = src.slice(i, hi);
+
+            // Censored generation tags (invisible)
+            const tagM = rest.match(/^(?:<\/?s>|<\/?(?:eos|bos)>|\[\/?(?:EOS|BOS|PAD|SEP|CLS)\]|<\|im_end\|>|<\|im_start\|>(?:assistant|user|system)?|<\|eot_id\|>|<\|start_header_id\|>[^<]*<\|end_header_id\|>|<\|end_of_text\|>|<\|begin_of_text\|>|<end_of_turn>|<start_of_turn>(?:model|user)?|<\|endoftext\|>|<｜(?:end|begin)(?:▁| )of(?:▁| )sentence｜>|<\|(?:user|assistant|system)\|>|\[\/?INST\]|<<\/?SYS>>)/i);
+            if (tagM) {
+                i += tagM[0].length;
+                continue;
+            }
+
+            // Think/reasoning blocks (excluded in DOM walk)
+            const thinkM = rest.match(/^<(think|thought|reasoning)>[\s\S]*?<\/\1>\s*/i);
+            if (thinkM) {
+                i += thinkM[0].length;
+                continue;
+            }
+
+            // Custom reasoning tags if configured
+            const rPre = state.formatting?.reasoning?.prefix?.trim();
+            const rSuf = state.formatting?.reasoning?.suffix?.trim();
+            if (rPre && rSuf && !/^<(think|thought|reasoning)>$/i.test(rPre) && rest.startsWith(rPre)) {
+                const closeIdx = rest.indexOf(rSuf, rPre.length);
+                if (closeIdx !== -1) {
+                    let end = i + closeIdx + rSuf.length;
+                    while (end < hi && /\s/.test(src[end])) end++;
+                    i = end;
+                    continue;
+                }
+            }
+
+            // Macros
+            const charM = rest.match(/^(?:\{\{\s*char\s*\}\}|<(?:bot|char)>)/i);
+            if (charM) {
+                pushPlain(charVal, i, i + charM[0].length);
+                i += charM[0].length;
+                continue;
+            }
+            const userM = rest.match(/^(?:\{\{\s*user\s*\}\}|<user>)/i);
+            if (userM) {
+                pushPlain(userVal, i, i + userM[0].length);
+                i += userM[0].length;
+                continue;
+            }
+
+            // Inline <font color="...">...</font> & <span style="...color:...">...</span>
+            const fontM = rest.match(/^(<font\b[^>]*>)([\s\S]*?)(<\/font>)/i);
+            if (fontM) {
+                const openStart = i;
+                const openEnd = i + fontM[1].length;
+                const closeStart = openEnd + fontM[2].length;
+                const closeEnd = closeStart + fontM[3].length;
+                wrappers.push({ openStart, openEnd, closeStart, closeEnd, delimOpen: fontM[1], delimClose: fontM[3] });
+                scanSegment(openEnd, closeStart);
+                i = closeEnd;
+                continue;
+            }
+            const spanM = rest.match(/^(<span\b[^>]*\bstyle\s*=\s*(?:"[^"]*\bcolor\s*:[^"]*"|'[^']*\bcolor\s*:[^']*')[^>]*>)([\s\S]*?)(<\/span>)/i);
+            if (spanM) {
+                const openStart = i;
+                const openEnd = i + spanM[1].length;
+                const closeStart = openEnd + spanM[2].length;
+                const closeEnd = closeStart + spanM[3].length;
+                wrappers.push({ openStart, openEnd, closeStart, closeEnd, delimOpen: spanM[1], delimClose: spanM[3] });
+                scanSegment(openEnd, closeStart);
+                i = closeEnd;
+                continue;
+            }
+
+            // Inline code `...`
+            if (rest.startsWith('`') && !rest.startsWith('```')) {
+                const endIdx = rest.indexOf('`', 1);
+                const nlIdx = rest.indexOf('\n', 1);
+                if (endIdx !== -1 && (nlIdx === -1 || endIdx < nlIdx)) {
+                    const openStart = i, openEnd = i + 1, closeStart = i + endIdx, closeEnd = closeStart + 1;
+                    wrappers.push({ openStart, openEnd, closeStart, closeEnd, delimOpen: '`', delimClose: '`' });
+                    scanSegment(openEnd, closeStart);
+                    i = closeEnd;
+                    continue;
+                }
+            }
+
+            // Markdown ***...***, **...**, *...*, ~~...~~
+            const mdDelims = ['***', '**', '*', '~~'];
+            let matchedDelim = false;
+            for (const delim of mdDelims) {
+                if (rest.startsWith(delim)) {
+                    const dLen = delim.length;
+                    // Search for closing delimiter on same line
+                    const nlIdx = rest.indexOf('\n', dLen);
+                    const limit = nlIdx === -1 ? rest.length : nlIdx;
+                    const sub = rest.slice(0, limit);
+                    const closeRel = sub.indexOf(delim, dLen);
+                    if (closeRel > dLen) {
+                        const openStart = i, openEnd = i + dLen, closeStart = i + closeRel, closeEnd = closeStart + dLen;
+                        wrappers.push({ openStart, openEnd, closeStart, closeEnd, delimOpen: delim, delimClose: delim });
+                        scanSegment(openEnd, closeStart);
+                        i = closeEnd;
+                        matchedDelim = true;
+                        break;
+                    }
+                }
+            }
+            if (matchedDelim) continue;
+
+            // Default character
+            spans.push({ rawStart: i, rawEnd: i + 1 });
+            plain += src[i];
+            i++;
+        }
+    };
+
+    scanSegment(0, src.length);
+    return { plain, spans, wrappers };
+}
+
+function findClosestSubstringIdx(haystack, needle, approxIdx) {
+    if (!needle) return -1;
+    let best = -1;
+    let bestDist = Infinity;
+    let pos = 0;
+    while (pos <= haystack.length) {
+        const idx = haystack.indexOf(needle, pos);
+        if (idx === -1) break;
+        const d = Math.abs(idx - approxIdx);
+        if (d < bestDist) {
+            bestDist = d;
+            best = idx;
+        }
+        pos = idx + 1;
+    }
+    return best;
+}
+
+function quickDeleteSelectionFromRaw(rawMes, selStart, selEnd, selectedText, charName) {
+    const src = String(rawMes ?? '');
+    const { plain, spans, wrappers } = buildRawPlainMap(src, charName);
+    if (!spans.length || !selectedText) return null;
+
+    let pStart = Math.max(0, Math.min(selStart, spans.length - 1));
+    let pEnd = Math.max(pStart + 1, Math.min(selEnd, spans.length));
+
+    if (plain.slice(pStart, pEnd) !== selectedText) {
+        const matched = findClosestSubstringIdx(plain, selectedText, pStart);
+        if (matched !== -1) {
+            pStart = matched;
+            pEnd = matched + selectedText.length;
+        } else {
+            // Try normalized whitespace match as fallback
+            const idx = src.indexOf(selectedText);
+            if (idx === -1) return null;
+            const before = src.slice(0, idx);
+            const after = src.slice(idx + selectedText.length);
+            return `${before}${after}`.replace(/^\s*[*~`]+\s*$/, '');
+        }
+    }
+
+    let rawStart = spans[pStart].rawStart;
+    let rawEnd = spans[pEnd - 1].rawEnd;
+
+    let prefixPatch = '';
+    let suffixPatch = '';
+
+    // Expand or repair wrapping invisible markdown/tags cleanly
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const w of wrappers) {
+            const leftInnerEmpty = src.slice(w.openEnd, rawStart).trim() === '';
+            const rightInnerEmpty = src.slice(rawEnd, w.closeStart).trim() === '';
+
+            // Entire wrapper content selected -> strip both opening and closing delimiters
+            if (rawStart <= w.openEnd && rawEnd >= w.closeStart && (rawStart > w.openStart || rawEnd < w.closeEnd)) {
+                rawStart = Math.min(rawStart, w.openStart);
+                rawEnd = Math.max(rawEnd, w.closeEnd);
+                changed = true;
+                break;
+            }
+            if (rawStart >= w.openEnd && rawEnd <= w.closeStart && leftInnerEmpty && rightInnerEmpty && (rawStart > w.openStart || rawEnd < w.closeEnd)) {
+                rawStart = w.openStart;
+                rawEnd = w.closeEnd;
+                changed = true;
+                break;
+            }
+        }
+    }
+
+    for (const w of wrappers) {
+        // Opening survived before cut, closing got swallowed inside cut
+        if (w.openStart < rawStart && w.openEnd <= rawStart && w.closeStart >= rawStart && w.closeEnd <= rawEnd) {
+            const leftContent = src.slice(w.openEnd, rawStart);
+            if (leftContent.trim() === '') {
+                rawStart = Math.min(rawStart, w.openStart);
+            } else {
+                prefixPatch = w.delimClose + prefixPatch;
+            }
+        }
+        // Opening swallowed inside cut, closing survived after cut
+        if (w.openStart >= rawStart && w.openEnd <= rawEnd && w.closeStart >= rawEnd) {
+            const rightContent = src.slice(rawEnd, w.closeStart);
+            if (rightContent.trim() === '') {
+                rawEnd = Math.max(rawEnd, w.closeEnd);
+            } else {
+                suffixPatch = suffixPatch + w.delimOpen;
+            }
+        }
+    }
+
+    let before = src.slice(0, rawStart) + prefixPatch;
+    let after = suffixPatch + src.slice(rawEnd);
+
+    // Avoid dangling space inside surviving or patched delimiters and collapse double spaces at cut
+    before = before.replace(/[ \t]+(\*{1,3}|~~|`|<(?:\/font|\/span)>)$/, '$1');
+    after = after.replace(/^(\*{1,3}|~~|`|<font\b[^>]*>|<span\b[^>]*>)[ \t]+/, '$1');
+    if (wrappers.some(w => w.closeStart === rawEnd && !prefixPatch) && /[ \t]$/.test(before)) {
+        before = before.replace(/[ \t]+$/, '');
+    }
+    if (wrappers.some(w => w.openEnd === rawStart && !suffixPatch) && /^[ \t]/.test(after)) {
+        after = after.replace(/^[ \t]+/, '');
+    }
+    if (/[ \t]$/.test(before) && /^[ \t]/.test(after)) {
+        after = after.replace(/^[ \t]+/, '');
+    }
+    if (/[ \t]$/.test(before) && /^[.,!?;:)\]]/.test(after)) {
+        before = before.replace(/[ \t]+$/, '');
+    }
+    return (before + after)
+        .replace(/\*{2,3}\s*\*{2,3}/g, '')
+        .replace(/(^|\s)\*\*(\s|$)/g, '$1$2')
+        .replace(/(^|\s)~~\s*~~(\s|$)/g, '$1$2')
+        .replace(/``/g, '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+let activeSelectionState = null;
+const quickDeleteUndoStack = [];
+
+function hideSelectionQuickMenu() {
+    activeSelectionState = null;
+    document.getElementById('rt-sel-menu')?.classList.add('hidden');
+}
+
+function initSelectionQuickMenu() {
+    const menu = document.getElementById('rt-sel-menu');
+    const chatEl = document.getElementById('chat');
+    if (!menu || !chatEl) return;
+
+    const btnIcons = {
+        delete: `${UI_ICONS.quickdel}<span>Delete</span>`,
+        highlight: `${UI_ICONS.highlight}<span>Highlight</span>`,
+        memory: `${UI_ICONS.memory}<span>Memory</span>`,
+        tts: `${UI_ICONS.tts}<span>TTS</span>`,
+        copy: `${UI_ICONS.copy}<span>Copy</span>`,
+    };
+    menu.querySelectorAll('[data-sel-act]').forEach(btn => {
+        const act = btn.dataset.selAct;
+        if (btnIcons[act]) btn.innerHTML = btnIcons[act];
+    });
+    menu.addEventListener('pointerdown', (e) => e.stopPropagation());
+
+    chatEl.addEventListener('mouseup', (e) => {
+        if (e.button !== 0) return;
+        setTimeout(() => {
+            const sel = window.getSelection();
+            if (!sel || sel.isCollapsed || !sel.rangeCount) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            const range = sel.getRangeAt(0);
+            const startEl = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+            const endEl = range.endContainer.nodeType === 1 ? range.endContainer : range.endContainer.parentElement;
+            const textElStart = startEl?.closest('.mes_text');
+            const textElEnd = endEl?.closest('.mes_text');
+            if (!textElStart || textElStart !== textElEnd) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            if (startEl?.closest('.rt-think-box, .mes_buttons, .mes-trace-row') || endEl?.closest('.rt-think-box, .mes_buttons, .mes-trace-row')) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            const mesRow = textElStart.closest('.mes');
+            if (!mesRow || mesRow.classList.contains('ccm-generating')) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            const msgIndex = Number(mesRow.dataset.msgIndex);
+            if (!Number.isFinite(msgIndex)) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            const offsets = getSelectionOffsetsInMesText(textElStart, range);
+            if (!offsets || !offsets.text.trim()) {
+                hideSelectionQuickMenu();
+                return;
+            }
+            activeSelectionState = {
+                msgIndex,
+                start: offsets.start,
+                end: offsets.end,
+                text: offsets.text,
+            };
+
+            menu.classList.remove('hidden');
+            const mw = menu.offsetWidth || 310;
+            const mh = menu.offsetHeight || 36;
+            const pad = 10;
+            let left = e.clientX - mw * 0.4;
+            let top = e.clientY - mh - 12;
+            if (top < pad) top = e.clientY + 14;
+            left = Math.min(Math.max(pad, left), window.innerWidth - mw - pad);
+            top = Math.min(Math.max(pad, top), window.innerHeight - mh - pad);
+            menu.style.left = `${Math.round(left)}px`;
+            menu.style.top = `${Math.round(top)}px`;
+        }, 0);
+    });
+
+    document.addEventListener('pointerdown', (e) => {
+        if (!e.target.closest('#rt-sel-menu')) {
+            hideSelectionQuickMenu();
+        }
+    });
+    chatEl.addEventListener('scroll', hideSelectionQuickMenu, { passive: true });
+
+    menu.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-sel-act]');
+        if (!btn || !activeSelectionState) return;
+        const act = btn.dataset.selAct;
+        const ctx = { ...activeSelectionState };
+        const isGroup = Boolean(state.activeGroup);
+        const msg = state.transcript?.messages?.[ctx.msgIndex];
+        hideSelectionQuickMenu();
+        window.getSelection()?.removeAllRanges();
+
+        if (act === 'copy') {
+            try {
+                await navigator.clipboard.writeText(ctx.text);
+                showToast('Copied selection ✓');
+            } catch {
+                showToast('Clipboard copy failed', true);
+            }
+            return;
+        }
+
+        if (act === 'tts') {
+            const sameSelectionBubble = state.activeTts.playing
+                && state.activeTts.msgIndex === ctx.msgIndex
+                && state.activeTts.source === 'selection';
+            if (sameSelectionBubble) {
+                stopAllTtsPlayback();
+                return;
+            }
+            await speakAssistantText(ctx.text, {
+                restart: true,
+                force: true,
+                msgIndex: ctx.msgIndex,
+                source: 'selection',
+            });
+            return;
+        }
+
+        if (act === 'memory') {
+            const list = getChatQuickMemories();
+            list.push({ id: `qm_${Date.now()}`, text: ctx.text.trim(), lock_from_compact: false });
+            await persistQuickMemories(list);
+            showToast('Sent to Quick Memories ✓');
+            return;
+        }
+
+        if (!msg) return;
+
+        if (act === 'highlight') {
+            const swipeId = msg.swipe_id ?? null;
+            const color = sanitizeInlineColor(getPrefs().highlight_color) || '#f5c55a';
+            const existing = Array.isArray(msg.extra?.highlights) ? [...msg.extra.highlights] : [];
+            const matchIdx = existing.findIndex(h => {
+                const sameSwipe = h.swipe_id === undefined || h.swipe_id === null || h.swipe_id === swipeId;
+                return sameSwipe && Math.max(h.start, ctx.start) < Math.min(h.end, ctx.end);
+            });
+            if (matchIdx !== -1 && ctx.start >= existing[matchIdx].start && ctx.end <= existing[matchIdx].end) {
+                // Toggle highlight off if selecting inside an existing highlight
+                existing.splice(matchIdx, 1);
+            } else {
+                const nonOverlapping = existing.filter(h => {
+                    const sameSwipe = h.swipe_id === undefined || h.swipe_id === null || h.swipe_id === swipeId;
+                    return !sameSwipe || h.end <= ctx.start || h.start >= ctx.end;
+                });
+                nonOverlapping.push({ start: ctx.start, end: ctx.end, color, swipe_id: swipeId });
+                existing.length = 0;
+                existing.push(...nonOverlapping);
+            }
+            state.transcript = await invoke('update_message_highlights', {
+                characterFile: isGroup ? null : state.activeChar.file_name,
+                groupId: isGroup ? state.activeGroup.id : null,
+                chatFile: state.activeChatFile,
+                index: ctx.msgIndex,
+                highlights: existing,
+            });
+            renderChatMessages({ preserveScroll: true });
+            return;
+        }
+
+        if (act === 'delete') {
+            const speaker = msg.is_user ? null : resolveAssistantMsgSpeaker(msg);
+            const charName = speaker?.name || state.activeChar?.name || '';
+            const nextMes = quickDeleteSelectionFromRaw(msg.mes, ctx.start, ctx.end, ctx.text, charName);
+            if (nextMes === null) {
+                showToast('Could not align selection cleanly; use Edit ✎', true);
+                return;
+            }
+            const delta = ctx.end - ctx.start;
+            const swipeId = msg.swipe_id ?? null;
+            const updatedHighlights = (Array.isArray(msg.extra?.highlights) ? msg.extra.highlights : [])
+                .map(h => {
+                    const sameSwipe = h.swipe_id === undefined || h.swipe_id === null || h.swipe_id === swipeId;
+                    if (!sameSwipe) return h;
+                    if (h.end <= ctx.start) return h;
+                    if (h.start >= ctx.end) return { ...h, start: h.start - delta, end: h.end - delta };
+                    return null;
+                })
+                .filter(Boolean);
+
+            quickDeleteUndoStack.push({
+                isGroup,
+                characterFile: isGroup ? null : state.activeChar.file_name,
+                groupId: isGroup ? state.activeGroup.id : null,
+                chatFile: state.activeChatFile,
+                index: ctx.msgIndex,
+                prevMes: msg.mes,
+                prevHighlights: Array.isArray(msg.extra?.highlights)
+                    ? JSON.parse(JSON.stringify(msg.extra.highlights))
+                    : [],
+            });
+            if (quickDeleteUndoStack.length > 30) quickDeleteUndoStack.shift();
+
+            state.transcript = isGroup
+                ? await invoke('edit_group_message', {
+                    groupId: state.activeGroup.id,
+                    chatFile: state.activeChatFile,
+                    index: ctx.msgIndex,
+                    newContent: nextMes,
+                    highlights: updatedHighlights,
+                })
+                : await invoke('edit_message', {
+                    characterFile: state.activeChar.file_name,
+                    chatFile: state.activeChatFile,
+                    index: ctx.msgIndex,
+                    newContent: nextMes,
+                    highlights: updatedHighlights,
+                });
+            renderChatMessages({ preserveScroll: true });
+            await refreshTokenCounter();
+            showToast('Text removed (Ctrl+Z to undo) ✓');
         }
     });
 }
@@ -1715,7 +2678,16 @@ async function sendMessage() {
     const content = composer.value.trim();
     const hasAtt = state.pendingAttachments.length > 0;
     const isGroup = Boolean(state.activeGroup);
-    if ((!content && !hasAtt) || (!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
+
+    if (!content && !hasAtt) {
+        const msgs = state.transcript?.messages || [];
+        const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
+        if (lastMsg && lastMsg.is_user) {
+            await runGeneration(false);
+        }
+        return;
+    }
 
     if (!isGroup && content.startsWith('/imagine ') && content.length > 9 && getPrefs().enable_image_gen !== false) {
         const imgPrompt = content.slice(9).trim();
@@ -1730,6 +2702,7 @@ async function sendMessage() {
     renderComposerAttachments();
     composer.value = '';
     composer.style.height = 'auto';
+    state.stickToBottom = true;
     state.transcript = isGroup
         ? await invoke('append_group_user_message', {
             groupId: state.activeGroup.id,
@@ -2172,21 +3145,129 @@ function wireContainerEvents() {
     document.getElementById('ccm-lb-close').addEventListener('click', closeLightbox);
     document.getElementById('ccm-lb-prev').addEventListener('click', () => stepLightbox(-1));
     document.getElementById('ccm-lb-next').addEventListener('click', () => stepLightbox(1));
-
-    document.addEventListener('keydown', onKeyDown, true);
-    const handleMouseBack = (e) => {
-        if (e.button === 3) {
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.type === 'mouseup') navigateBackOneStep();
-        }
-    };
-    window.addEventListener('mousedown', handleMouseBack, true);
-    window.addEventListener('mouseup', handleMouseBack, true);
-    window.addEventListener('auxclick', handleMouseBack, true);
 }
 
-function navigateBackOneStep() {
+const navBackStack = [];
+const navForwardStack = [];
+let navRestoring = false;
+
+function captureNavSnapshot() {
+    const fs = document.getElementById('ccm-fs');
+    if (fs?.classList.contains('ccm-open')) {
+        if (state.currentView === VIEW.DETAIL && state.selectedChar) {
+            return { kind: 'char_detail', fileName: state.selectedChar.file_name, tab: state.currentTab };
+        }
+        if (state.currentView === VIEW.PERSONA_DETAIL && state.selectedPersonaId) {
+            return { kind: 'persona_detail', avatarId: state.selectedPersonaId };
+        }
+        return { kind: 'grid', mode: state.gridMode };
+    }
+    if ((state.activeChar || state.activeGroup) && state.activeChatFile) {
+        return {
+            kind: 'chat',
+            characterFile: state.activeChar?.file_name || null,
+            groupId: state.activeGroup?.id || null,
+            chatFile: state.activeChatFile,
+        };
+    }
+    return { kind: 'home' };
+}
+
+function pushNavHistory(prevSnap = null) {
+    if (navRestoring) return;
+    const snap = prevSnap || captureNavSnapshot();
+    const last = navBackStack[navBackStack.length - 1];
+    if (!last || JSON.stringify(last) !== JSON.stringify(snap)) {
+        navBackStack.push(snap);
+        if (navBackStack.length > 40) navBackStack.shift();
+    }
+    navForwardStack.length = 0;
+}
+
+async function restoreNavSnapshot(snap) {
+    if (!snap) return false;
+    navRestoring = true;
+    try {
+        if (snap.kind === 'char_detail') {
+            const ch = state.characters.find(c => c.file_name === snap.fileName);
+            if (!ch) return false;
+            openManager(MODE.CHARS, { skipGrid: true, skipHistory: true });
+            await goToDetail(ch, { edit: false, tab: snap.tab || TAB.CHATS, skipHistory: true });
+            return true;
+        }
+        if (snap.kind === 'persona_detail') {
+            openManager(MODE.PERSONAS, { skipGrid: true, skipHistory: true });
+            goToPersonaDetail(snap.avatarId, { skipHistory: true });
+            return true;
+        }
+        if (snap.kind === 'grid') {
+            openManager(snap.mode || MODE.CHARS, { skipHistory: true });
+            return true;
+        }
+        if (snap.kind === 'chat') {
+            closeManager();
+            if (snap.groupId) {
+                const grp = state.groups.find(g => g.id === snap.groupId);
+                if (grp) {
+                    await openGroupSession(grp);
+                    return true;
+                }
+            } else if (snap.characterFile && snap.chatFile) {
+                if (state.activeChar?.file_name === snap.characterFile && state.activeChatFile === snap.chatFile) {
+                    return true;
+                }
+                await openChatSession(snap.characterFile, snap.chatFile);
+                return true;
+            }
+            return false;
+        }
+        if (snap.kind === 'home') {
+            closeManager();
+            if (state.activeChatFile) {
+                closeActiveChat({ recordHistory: false });
+            }
+            return true;
+        }
+        return false;
+    } finally {
+        navRestoring = false;
+    }
+}
+
+async function undoLastQuickDelete() {
+    if (!state.activeChatFile) return false;
+    const isGroup = Boolean(state.activeGroup);
+    const charFile = isGroup ? null : state.activeChar?.file_name;
+    const groupId = isGroup ? state.activeGroup?.id : null;
+    const matchIdx = [...quickDeleteUndoStack].reverse().findIndex(
+        it => it.chatFile === state.activeChatFile && it.characterFile === charFile && it.groupId === groupId,
+    );
+    if (matchIdx === -1) return false;
+    const realIdx = quickDeleteUndoStack.length - 1 - matchIdx;
+    const [entry] = quickDeleteUndoStack.splice(realIdx, 1);
+
+    state.transcript = entry.isGroup
+        ? await invoke('edit_group_message', {
+            groupId: entry.groupId,
+            chatFile: entry.chatFile,
+            index: entry.index,
+            newContent: entry.prevMes,
+            highlights: entry.prevHighlights,
+        })
+        : await invoke('edit_message', {
+            characterFile: entry.characterFile,
+            chatFile: entry.chatFile,
+            index: entry.index,
+            newContent: entry.prevMes,
+            highlights: entry.prevHighlights,
+        });
+    renderChatMessages({ preserveScroll: true });
+    await refreshTokenCounter();
+    showToast('Restored deleted text (Ctrl+Z) ✓');
+    return true;
+}
+
+function navigateBackOneStep({ closeTransientOnly = false } = {}) {
     if (document.getElementById('rt-color-popover')) {
         closeColorPopover();
         return true;
@@ -2206,32 +3287,59 @@ function navigateBackOneStep() {
         updateSidebarState();
         return true;
     }
+    const qmWin = document.getElementById('rt-quick-memory-win');
+    if (closeTransientOnly && qmWin && !qmWin.classList.contains('hidden')) {
+        toggleQuickMemoryWindow(false);
+        return true;
+    }
     const fs = document.getElementById('ccm-fs');
     if (fs?.classList.contains('ccm-open')) {
-        if (state.currentView === VIEW.DETAIL) {
-            if (state.editMode) {
-                state.editMode = false;
-                renderDetailView();
-            } else {
-                goToGrid();
-            }
-        } else if (state.currentView === VIEW.PERSONA_DETAIL) {
-            goToGrid();
-        } else if (state.gridSelectMode) {
+        if (state.currentView === VIEW.DETAIL && state.editMode) {
+            state.editMode = false;
+            renderDetailView();
+            return true;
+        }
+        if (state.gridSelectMode) {
             state.gridSelectMode = false;
             state.gridSelectedChars.clear();
             updateGridBulkBar();
             renderGrid();
+            return true;
+        }
+    }
+    if (navBackStack.length > 0) {
+        const current = captureNavSnapshot();
+        const target = navBackStack.pop();
+        navForwardStack.push(current);
+        restoreNavSnapshot(target);
+        return true;
+    }
+    if (fs?.classList.contains('ccm-open')) {
+        if (state.currentView === VIEW.DETAIL || state.currentView === VIEW.PERSONA_DETAIL) {
+            goToGrid({ skipHistory: true });
         } else {
             closeManager();
         }
         return true;
     }
     if (state.activeChatFile) {
-        closeActiveChat();
+        navForwardStack.push(captureNavSnapshot());
+        closeActiveChat({ recordHistory: false });
         return true;
     }
     return false;
+}
+
+function navigateForwardOneStep() {
+    if (!navForwardStack.length) return false;
+    const current = captureNavSnapshot();
+    const target = navForwardStack.pop();
+    const last = navBackStack[navBackStack.length - 1];
+    if (!last || JSON.stringify(last) !== JSON.stringify(current)) {
+        navBackStack.push(current);
+    }
+    restoreNavSnapshot(target);
+    return true;
 }
 
 function onKeyDown(e) {
@@ -2239,6 +3347,17 @@ function onKeyDown(e) {
         e.preventDefault();
         toggleFullscreenMode();
         return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+        const tag = document.activeElement?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !document.activeElement?.isContentEditable) {
+            if (quickDeleteUndoStack.length > 0 && state.activeChatFile) {
+                e.preventDefault();
+                e.stopPropagation();
+                undoLastQuickDelete().catch(err => showToast(String(err), true));
+                return;
+            }
+        }
     }
     const lb = document.getElementById('ccm-lightbox');
     if (lb && !lb.classList.contains('ccm-dialog-hidden')) {
@@ -2248,7 +3367,7 @@ function onKeyDown(e) {
         return;
     }
     if (e.key === 'Escape') {
-        if (navigateBackOneStep()) {
+        if (navigateBackOneStep({ closeTransientOnly: true })) {
             e.preventDefault();
             e.stopPropagation();
         }
@@ -2287,7 +3406,8 @@ async function importCardFiles(fileList) {
     }
 }
 
-function openManager(initialMode = null) {
+function openManager(initialMode = null, { skipGrid = false, skipHistory = false } = {}) {
+    if (!skipHistory) pushNavHistory();
     buildContainer();
     closeAllDrawers(null);
     document.getElementById('ccm-fs').classList.add('ccm-open');
@@ -2298,7 +3418,7 @@ function openManager(initialMode = null) {
     if (initialMode && Object.values(MODE).includes(initialMode)) {
         switchGridMode(initialMode, false);
     }
-    goToGrid();
+    if (!skipGrid) goToGrid({ skipHistory: true });
     updateSidebarState();
     requestAnimationFrame(() => document.getElementById('ccm-search')?.focus());
 }
@@ -2349,7 +3469,8 @@ function showView(viewId) {
     }
 }
 
-function goToGrid() {
+function goToGrid({ skipHistory = false } = {}) {
+    if (!skipHistory) pushNavHistory();
     state.currentView = VIEW.GRID;
     state.editMode = false;
     state.tagEditorOpen = false;
@@ -2358,12 +3479,13 @@ function goToGrid() {
     renderGrid();
 }
 
-async function goToDetail(char, { edit = false } = {}) {
+async function goToDetail(char, { edit = false, tab = null, skipHistory = false } = {}) {
+    if (!skipHistory) pushNavHistory();
     buildContainer();
     state.selectedChar = char;
     state.selectedCard = await invoke('get_character', { fileName: char.file_name });
     state.currentView = VIEW.DETAIL;
-    state.currentTab = edit ? TAB.INFO : TAB.CHATS;
+    state.currentTab = tab || (edit ? TAB.INFO : TAB.CHATS);
     state.editMode = Boolean(edit);
     state.tagEditorOpen = Boolean(edit);
     state.detailChatSelectMode = false;
@@ -2385,7 +3507,8 @@ async function goToDetail(char, { edit = false } = {}) {
     renderDetailTabPanel();
 }
 
-function goToPersonaDetail(avatarId) {
+function goToPersonaDetail(avatarId, { skipHistory = false } = {}) {
+    if (!skipHistory) pushNavHistory();
     state.selectedPersonaId = avatarId;
     state.currentView = VIEW.PERSONA_DETAIL;
     showView('ccm-view-persona');
@@ -2923,25 +4046,30 @@ function renderChatsTab(panel) {
         chatsHtml = `<div class="ccm-chat-list">
             ${state.charChats.map(chat => {
                 const fn = chat.file_name;
-                const clean = stripJsonl(fn);
+                const hasTitle = Boolean((chat.title || '').trim());
+                const dateStr = formatDate(chat.last_mes);
                 const isCur = state.activeChar?.file_name === char.file_name && state.activeChatFile === fn;
                 const checked = state.detailSelectedChats.has(fn);
+                const qColor = resolveCharacterDialogueColor(char.file_name, char.avatar_data_url);
+                const prevStyle = qColor ? `style="--rt-preview-q:${esc(qColor)}"` : '';
                 return `
-                <div class="ccm-chat-row ${isCur ? 'ccm-chat-current' : ''} ${checked ? 'ccm-mm-chatrow-sel' : ''}" data-file="${esc(fn)}">
+                <div class="ccm-chat-row ${isCur ? 'ccm-chat-current' : ''} ${checked ? 'ccm-mm-chatrow-sel' : ''}" data-file="${esc(fn)}" data-title="${esc(chat.title || '')}">
                     ${state.detailChatSelectMode ? `<input type="checkbox" class="ccm-mm-cb ccm-det-cb" ${checked ? 'checked' : ''} />` : ''}
                     <div class="ccm-chat-info">
                         <div class="ccm-chat-meta">
-                            <span class="ccm-chat-title">${esc(clean)}</span>
+                            ${hasTitle
+                                ? `<span class="ccm-chat-title">${esc(chat.title)}</span><span class="ccm-chat-date">${dateStr}</span>`
+                                : `<span class="ccm-chat-title">${dateStr}</span>`}
                             ${isCur ? '<span class="ccm-pill ccm-pill-green">Active</span>' : ''}
-                            <span class="ccm-chat-date">${formatDate(chat.last_mes)}</span>
-                            <span class="ccm-muted">· ${chat.message_count} msgs</span>
+                            <span class="ccm-muted">· ${chat.message_count} msgs · ~${Number(chat.token_count || 0).toLocaleString()} tok</span>
+                            <span class="rt-mm-size-meta">· ${formatBytesLocal(chat.file_size_bytes)}</span>
                         </div>
-                        <p class="ccm-chat-preview">${esc(truncate(substituteCardMacros(chat.preview || 'No messages yet', char.name), 140))}</p>
+                        <div class="ccm-chat-preview" ${prevStyle}>${formatPreviewHtml(chat.preview || 'No messages yet', char.name)}</div>
                     </div>
                     ${!state.detailChatSelectMode ? `
                     <div class="ccm-chat-actions">
                         <button class="ccm-btn-sm ccm-btn-continue">Continue</button>
-                        <button class="ccm-btn-sm ccm-btn-rename" title="Rename">✎</button>
+                        <button class="ccm-btn-sm ccm-btn-rename" title="Name chat session">✎</button>
                         <button class="ccm-btn-sm ccm-btn-delete" title="Delete">🗑️</button>
                     </div>` : ''}
                 </div>`;
@@ -3394,13 +4522,79 @@ function renderPersonaDetail() {
 //  DIALOGS & LIGHTBOX
 // ═════════════════════════════════════════════════════════════════
 
+function makeDialogBoxDraggable(box) {
+    if (!box) return;
+    const handle = box.querySelector('h3, .ccm-dlg-head') || box.querySelector('.ccm-dlg-content > div:first-child');
+    if (!handle) return;
+    handle.classList.add('rt-dlg-drag-handle');
+
+    if (box.dataset.rtDlgDragBound) return;
+    box.dataset.rtDlgDragBound = '1';
+
+    let dragging = false;
+    let pointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let initLeft = 0;
+    let initTop = 0;
+
+    box.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0) return;
+        const h = box.querySelector('h3, .ccm-dlg-head, .rt-dlg-drag-handle');
+        if (!h || !h.contains(e.target)) return;
+        if (e.target.closest('button, input, select, textarea, a')) return;
+        dragging = true;
+        pointerId = e.pointerId;
+        try { box.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        const rect = box.getBoundingClientRect();
+        initLeft = rect.left;
+        initTop = rect.top;
+        startX = e.clientX;
+        startY = e.clientY;
+        box.classList.add('rt-dlg-dragged');
+        box.style.left = `${Math.round(initLeft)}px`;
+        box.style.top = `${Math.round(initTop)}px`;
+        box.style.width = `${Math.round(rect.width)}px`;
+
+        const onMove = (ev) => {
+            if (!dragging) return;
+            ev.preventDefault();
+            const maxX = Math.max(8, window.innerWidth - (box.offsetWidth || 320) - 8);
+            const maxY = Math.max(8, window.innerHeight - 60);
+            const nx = Math.min(Math.max(8, initLeft + (ev.clientX - startX)), maxX);
+            const ny = Math.min(Math.max(8, initTop + (ev.clientY - startY)), maxY);
+            box.style.left = `${Math.round(nx)}px`;
+            box.style.top = `${Math.round(ny)}px`;
+        };
+        const onUp = () => {
+            dragging = false;
+            if (pointerId !== null) {
+                try { box.releasePointerCapture?.(pointerId); } catch { /* ignore */ }
+                pointerId = null;
+            }
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+        };
+        window.addEventListener('pointermove', onMove, { passive: false });
+        window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
+        e.preventDefault();
+    });
+}
+
 function showDialog(html, wide = false) {
     buildContainer();
     const dlg = document.getElementById('ccm-dialog');
     const box = document.getElementById('ccm-dialog-box');
+    box.classList.remove('rt-dlg-dragged');
+    box.style.left = '';
+    box.style.top = '';
+    box.style.width = '';
     box.classList.toggle('ccm-dialog-wide', wide);
     box.innerHTML = html;
     dlg.classList.remove('ccm-dialog-hidden');
+    makeDialogBoxDraggable(box);
     dlg.querySelector('.ccm-dialog-backdrop').addEventListener('click', closeDialog, { once: true });
 }
 
@@ -4006,6 +5200,8 @@ function showTagManagerDialog(onCloseRefresh = null) {
 async function onNewChat(char) {
     let chosenPersonaId = getActivePersona()?.avatar_id || '';
     const assignedBg = getCharacterBackground(char.file_name);
+    const availableWorlds = Array.isArray(state.worlds) ? state.worlds : [];
+    const linkedLower = String(char.linked_world || '').trim().toLowerCase();
 
     const renderHero = (p) => p ? `
         <img class="ccm-nc-avatar" src="${p.avatar_data_url}" alt="${esc(p.name)}" />
@@ -4030,7 +5226,17 @@ async function onNewChat(char) {
                 </div>
             </div>` : ''}
             ${char.has_lorebook ? `
-            <label class="ccm-dlg-check"><input type="checkbox" id="ccm-dlg-lore-check" checked /><span>Enable ${esc(char.name)}'s embedded lorebook</span></label>` : ''}
+            <label class="ccm-dlg-check"><input type="checkbox" id="ccm-dlg-lore-check" checked /><span>Enable ${esc(char.name)}'s embedded lorebook (this chat)</span></label>` : ''}
+            ${availableWorlds.length ? `
+            <details class="rt-af-details" style="margin:6px 0">
+                <summary>📖 Per-Chat Lorebooks (This chat only, won't affect other characters)</summary>
+                <div style="display:flex;flex-direction:column;gap:5px;max-height:130px;overflow-y:auto;padding-top:4px">
+                    ${availableWorlds.map(w => {
+                        const matchLinked = !char.has_lorebook && linkedLower && (w.name?.toLowerCase() === linkedLower || w.file_name?.toLowerCase() === linkedLower);
+                        return `<label class="rt-check-row"><input type="checkbox" class="ccm-dlg-chat-world" value="${esc(w.file_name)}" ${matchLinked ? 'checked' : ''} /><span>${esc(w.name || w.file_name)}</span></label>`;
+                    }).join('')}
+                </div>
+            </details>` : ''}
             <div class="ccm-dlg-check" style="justify-content:space-between">
                 <span>🖼️ Background: <strong>${assignedBg ? esc(assignedBg) : 'Global Default'}</strong></span>
                 <button type="button" id="ccm-dlg-bg-btn" class="ccm-btn-xs">Choose</button>
@@ -4052,16 +5258,22 @@ async function onNewChat(char) {
     document.getElementById('ccm-dlg-bg-btn').addEventListener('click', () => openCharacterBackgroundPicker(char, () => onNewChat(char)));
     document.getElementById('ccm-dlg-cancel').addEventListener('click', closeDialog);
     document.getElementById('ccm-dlg-proceed').addEventListener('click', async () => {
-        const wantLore = document.getElementById('ccm-dlg-lore-check')?.checked;
+        const wantEmbeddedLore = document.getElementById('ccm-dlg-lore-check')?.checked ?? true;
+        const chatLorebooks = [...document.querySelectorAll('.ccm-dlg-chat-world:checked')].map(el => el.value);
         closeDialog();
         if (chosenPersonaId) {
             await invoke('set_active_persona', { avatarId: chosenPersonaId });
             await refreshPersonasAndSettings();
         }
-        if (char.has_lorebook && wantLore !== undefined) {
-            await invoke('import_character_lorebook', { fileName: char.file_name, enable: wantLore });
-        }
         const [chatFile] = await invoke('create_chat', { characterFile: char.file_name });
+        if (!wantEmbeddedLore || chatLorebooks.length) {
+            await invoke('set_chat_lorebook_prefs', {
+                characterFile: char.file_name,
+                chatFile,
+                disableCharLorebook: char.has_lorebook ? !wantEmbeddedLore : false,
+                chatLorebooks,
+            });
+        }
         await openChatSession(char.file_name, chatFile);
     });
 }
@@ -4151,28 +5363,34 @@ function openGroupEditorModal(existing = null) {
 }
 
 function showRenameChatDialog(chatFile, char) {
-    const clean = stripJsonl(chatFile);
+    const existing = (state.charChats || []).find(c => c.file_name === chatFile);
+    const curTitle = existing?.title || '';
     showDialog(`
         <div class="ccm-dlg-content">
-            <h3>Rename Chat</h3>
-            <input type="text" id="ccm-dlg-rename-input" class="ccm-field-input" value="${esc(clean)}" style="margin:12px 0" />
-            <div class="ccm-dlg-actions"><button id="ccm-dlg-rename-ok" class="ccm-btn-primary">Rename</button><button id="ccm-dlg-rename-no" class="ccm-btn-secondary">Cancel</button></div>
+            <h3>Name Chat Session</h3>
+            <input type="text" id="ccm-dlg-rename-input" class="ccm-field-input" value="${esc(curTitle)}" placeholder="e.g. Midnight library confession…" style="margin:12px 0" />
+            <div class="ccm-dlg-actions"><button id="ccm-dlg-rename-ok" class="ccm-btn-primary">Save</button><button id="ccm-dlg-rename-no" class="ccm-btn-secondary">Cancel</button></div>
         </div>
     `);
+    const inp = document.getElementById('ccm-dlg-rename-input');
+    inp?.focus();
+    inp?.select();
     document.getElementById('ccm-dlg-rename-no').addEventListener('click', closeDialog);
     document.getElementById('ccm-dlg-rename-ok').addEventListener('click', async () => {
-        const newName = document.getElementById('ccm-dlg-rename-input').value.trim();
+        const newTitle = inp?.value.trim() || '';
         closeDialog();
-        if (newName && newName !== clean) {
-            await invoke('rename_chat', { characterFile: char.file_name, oldFile: chatFile, newName });
-            state.charChats = await invoke('list_chats', { characterFile: char.file_name });
-            renderDetailTabPanel();
-        }
+        await invoke('set_chat_title', { characterFile: char.file_name, chatFile, title: newTitle });
+        state.charChats = await invoke('list_chats', { characterFile: char.file_name });
+        renderDetailTabPanel();
+        if (!state.activeChatFile) renderMainMenu();
+        showToast(newTitle ? 'Chat named ✓' : 'Chat title cleared');
     });
 }
 
 function showDeleteChatDialog(chatFile, char) {
-    showDialog(`<div class="ccm-dlg-content"><h3>Delete ${esc(stripJsonl(chatFile))}?</h3><div class="ccm-dlg-actions"><button id="ccm-dc-ok" class="ccm-btn-danger">Delete</button><button id="ccm-dc-no" class="ccm-btn-secondary">Cancel</button></div></div>`);
+    const existing = (state.charChats || []).find(c => c.file_name === chatFile);
+    const label = existing?.title || formatDate(existing?.last_mes) || stripJsonl(chatFile);
+    showDialog(`<div class="ccm-dlg-content"><h3>Delete ${esc(label)}?</h3><div class="ccm-dlg-actions"><button id="ccm-dc-ok" class="ccm-btn-danger">Delete</button><button id="ccm-dc-no" class="ccm-btn-secondary">Cancel</button></div></div>`);
     document.getElementById('ccm-dc-no').addEventListener('click', closeDialog);
     document.getElementById('ccm-dc-ok').addEventListener('click', async () => {
         closeDialog();
@@ -4338,6 +5556,14 @@ async function bootstrap() {
             }
         } catch { /* ignore if preset missing */ }
     }
+    try {
+        const guided = await invoke('set_prompt_guidance_mode', {
+            mode: state.formatting.prompt_guidance_mode || 'rusty-guidance',
+            force: false,
+        });
+        if (guided?.settings) state.settings = guided.settings;
+        if (guided?.formatting) state.formatting = guided.formatting;
+    } catch { /* ignore on stub */ }
     await ensureEmbeddedCardTags(true);
     setBoot(90, 'Preparing UI…');
 
@@ -4371,8 +5597,11 @@ async function bootstrap() {
 
     initStPanels({
         getSettings: () => state.settings,
+        setSettings: (next) => { state.settings = next; },
         getFormatting: () => state.formatting,
+        setFormatting: (next) => { state.formatting = next; },
         getPreviewCharacterFile: () => state.activeChar?.file_name || state.activeGroup?.members?.[0] || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
+        getActiveGroupId: () => state.activeGroup?.id || null,
         getActiveChatFile: () => state.activeChatFile,
         getPrefs,
         saveUiState: persistUiState,
@@ -4388,6 +5617,33 @@ async function bootstrap() {
         applyFeatureVisibility,
         updateChatClock,
         speakAssistantText,
+        stopAllTtsPlayback,
+        isTtsPlaying: () => Boolean(state.activeTts.playing),
+        getTtsState: () => state.activeTts,
+        clearBackgroundsCache,
+        clearAllClientCachesOnPurge: () => {
+            stopAllTtsPlayback();
+            clearBackgroundsCache();
+            clearCustomNotificationSound();
+            state.navHistory = [];
+            state.navForwardHistory = [];
+            try {
+                for (let i = localStorage.length - 1; i >= 0; i--) {
+                    const k = localStorage.key(i);
+                    if (k && (k.startsWith('rt_') || k.startsWith('ccm_'))) {
+                        localStorage.removeItem(k);
+                    }
+                }
+            } catch { /* ignore */ }
+            document.querySelectorAll('.drawer-content').forEach(modal => {
+                modal.classList.remove('rt-is-dragged');
+                modal.style.removeProperty('left');
+                modal.style.removeProperty('top');
+                modal.style.removeProperty('right');
+                modal.style.removeProperty('bottom');
+                modal.style.removeProperty('margin');
+            });
+        },
         updateDialogueStyles,
         applyCols,
         openColorPopover,
@@ -4400,6 +5656,10 @@ async function bootstrap() {
         getPrefs,
         getCharacters: () => state.characters,
         getGroups: () => state.groups,
+        getActiveChar: () => state.activeChar,
+        getActiveTranscript: () => state.transcript,
+        setActiveTranscript: (t) => { state.transcript = t; },
+        getWorlds: () => state.worlds || [],
         getActivePersona,
         isOnWelcomeScreen: () => !state.activeChatFile,
         getGridMode: () => state.gridMode,
@@ -4408,11 +5668,17 @@ async function bootstrap() {
         closeActiveChat,
         closeAllDrawers,
         toggleDrawer,
-        openCharDetail: (char) => { openManager(MODE.CHARS); goToDetail(char); },
+        openCharDetail: (char) => { openManager(MODE.CHARS, { skipGrid: true }); goToDetail(char, { skipHistory: true }); },
         openNewChatForChar: (char) => onNewChat(char),
         selectAndOpenChat: openChatSession,
         openGroupSession,
         openGroupEditor: openGroupEditorModal,
+        getLastOpenedChat: (charFile) => getPrefs().last_opened_chats?.[charFile] || '',
+        formatPreviewHtml,
+        getCharDialogueColor: (charFile) => {
+            const ch = state.characters.find(c => c.file_name === charFile);
+            return resolveCharacterDialogueColor(charFile, ch?.avatar_data_url);
+        },
         showDialog,
         closeDialog,
         showToast,
@@ -4425,43 +5691,90 @@ async function bootstrap() {
     if (!document.body.dataset.rtGlobalKeysBound) {
         document.body.dataset.rtGlobalKeysBound = '1';
         document.addEventListener('keydown', onKeyDown, true);
+        const handleMouseNav = (e) => {
+            if (e.button === 3 || e.button === 4) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.type === 'mouseup') {
+                    if (e.button === 3) navigateBackOneStep();
+                    else navigateForwardOneStep();
+                }
+            }
+        };
+        window.addEventListener('mousedown', handleMouseNav, true);
+        window.addEventListener('mouseup', handleMouseNav, true);
+        window.addEventListener('auxclick', handleMouseNav, true);
     }
     if (getPrefs().fullscreen_mode) {
         invoke('set_window_fullscreen', { fullscreen: true }).catch(() => {});
     }
     const chatScrollEl = document.getElementById('chat');
-    chatScrollEl?.addEventListener('scroll', updateScrollBottomPill, { passive: true });
+    chatScrollEl?.addEventListener('scroll', () => {
+        const distFromBottom = chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight;
+        state.stickToBottom = distFromBottom < 36;
+        updateScrollBottomPill();
+    }, { passive: true });
     document.getElementById('rt-scroll-bottom')?.addEventListener('click', () => {
         if (chatScrollEl) {
+            state.stickToBottom = true;
             chatScrollEl.scrollTo({ top: chatScrollEl.scrollHeight, behavior: 'smooth' });
         }
     });
 
     // Chat stage wiring
+    const memIconEl = document.getElementById('rt-memory-icon');
+    if (memIconEl) memIconEl.innerHTML = UI_ICONS.memory;
+    const qmHeadIcon = document.getElementById('rt-qm-head-icon');
+    if (qmHeadIcon) qmHeadIcon.innerHTML = UI_ICONS.memory;
+    const loreIconEl = document.getElementById('rt-lore-icon');
+    if (loreIconEl) loreIconEl.innerHTML = UI_ICONS.lorebook;
+
     document.getElementById('rt-chat-char-trigger')?.addEventListener('click', () => {
         if (state.activeGroup) {
             openGroupEditorModal(state.activeGroup);
         } else if (state.activeChar) {
-            openManager(MODE.CHARS);
-            goToDetail(state.activeChar, { edit: false });
+            openManager(MODE.CHARS, { skipGrid: true });
+            goToDetail(state.activeChar, { edit: false, skipHistory: true });
         }
     });
-    document.getElementById('rt-chat-persona-select')?.addEventListener('change', async (e) => {
-        const pid = e.target.value;
-        if (!pid) return;
-        await invoke('set_active_persona', { avatarId: pid });
-        await refreshPersonasAndSettings();
-        syncTopbarPersonaSelector();
-        renderChatMessages();
-        const active = getActivePersona();
-        showToast(`Persona: ${active?.name || 'Updated'} ✓`);
+    document.getElementById('rt-model-pill')?.addEventListener('click', () => {
+        toggleDrawer('rm_api_block');
     });
+    document.getElementById('rt-chat-persona-trigger')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pop = document.getElementById('rt-persona-popover');
+        const trig = document.getElementById('rt-chat-persona-trigger');
+        if (!pop) return;
+        const willOpen = pop.classList.contains('hidden');
+        pop.classList.toggle('hidden', !willOpen);
+        trig?.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.getElementById('rt-lore-indicator')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const wrap = document.getElementById('rt-lore-wrap');
+        const ind = document.getElementById('rt-lore-indicator');
+        if (!wrap) return;
+        const willOpen = !wrap.classList.contains('rt-lore-open');
+        wrap.classList.toggle('rt-lore-open', willOpen);
+        ind?.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#rt-chat-persona-wrap')) {
+            closePersonaPopover();
+        }
+        if (!e.target.closest('#rt-lore-wrap')) {
+            document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
+            document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
+        }
+    });
+    document.getElementById('rt-memory-pill')?.addEventListener('click', () => toggleQuickMemoryWindow());
+    initQuickMemoryWindow();
+    initSelectionQuickMenu();
     document.getElementById('btn-send')?.addEventListener('click', sendMessage);
     document.getElementById('btn-stop')?.addEventListener('click', () => {
         stopAutoMode(false);
         invoke('abort_generation');
     });
-    document.getElementById('btn-summarize')?.addEventListener('click', openSummarizerModal);
     document.getElementById('btn-impersonate')?.addEventListener('click', () => runImpersonate({ intoComposer: true }));
     document.getElementById('btn-auto-mode')?.addEventListener('click', () => {
         if (state.autoModeActive) {
@@ -4521,9 +5834,6 @@ async function bootstrap() {
             if (prompt) runImagineGeneration(prompt);
         });
     });
-    document.getElementById('rt-chat-avatar')?.addEventListener('click', () => {
-        if (state.activeChar) openZoomedAvatar(state.activeChar.avatar_data_url, state.activeChar.name);
-    });
     const sendFormEl = document.getElementById('send_form');
     sendFormEl?.addEventListener('dragover', (e) => { e.preventDefault(); });
     sendFormEl?.addEventListener('drop', async (e) => {
@@ -4544,6 +5854,7 @@ async function bootstrap() {
     composer.addEventListener('input', () => {
         composer.style.height = 'auto';
         composer.style.height = `${Math.min(180, composer.scrollHeight)}px`;
+        syncSendButtonMode();
     });
     composer.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) {
@@ -4575,7 +5886,7 @@ async function bootstrap() {
     await listen('summarize-delta', (event) => {
         if (!state.isSummarizing) return;
         state.summarizeRaw += event.payload.delta;
-        const sumEl = document.getElementById('rt-sum-text');
+        const sumEl = document.getElementById('rt-qm-sum-text');
         if (sumEl) {
             sumEl.value = stripThinkingTags(state.summarizeRaw);
             sumEl.scrollTop = sumEl.scrollHeight;
@@ -4584,6 +5895,12 @@ async function bootstrap() {
 
     await listen('llm-usage', (event) => {
         updateLastTokenUsage(event.payload);
+    });
+
+    await listen('tts-state', (event) => {
+        if (!event.payload?.playing && state.activeTts.playing && !state.activeTtsAudio && !window._rtActiveUtterance) {
+            setTtsActiveState(false);
+        }
     });
 
     applyBackgroundFilters();

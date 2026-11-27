@@ -459,9 +459,9 @@ mod tests {
 
     #[test]
     fn creates_valid_character_card() {
-        let card = CharacterCard::new("Seraphina", "An archivist.", "Welcome.", CardSpec::V2)
+        let card = CharacterCard::new("Aria", "An archivist.", "Welcome.", CardSpec::V2)
             .expect("valid character card");
-        assert_eq!(card.data.name, "Seraphina");
+        assert_eq!(card.data.name, "Aria");
         assert_eq!(card.spec, CardSpec::V2);
     }
 

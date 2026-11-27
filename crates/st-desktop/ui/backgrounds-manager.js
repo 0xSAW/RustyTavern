@@ -34,6 +34,10 @@ export async function setCharacterBackground(charFile, fileNameOrEmpty) {
     await applyActiveCharacterBackground();
 }
 
+export function clearBackgroundsCache() {
+    cachedBackgrounds = null;
+}
+
 export async function fetchSystemBackgrounds(force = false) {
     if (cachedBackgrounds && !force) return cachedBackgrounds;
     cachedBackgrounds = await invoke('list_backgrounds');
