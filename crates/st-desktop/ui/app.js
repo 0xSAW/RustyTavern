@@ -2736,18 +2736,10 @@ function buildContainer() {
             <div id="ccm-view-grid" class="ccm-view ccm-view-active">
                 <header id="ccm-grid-topbar">
                     <div class="ccm-topbar-left">
-                        <span class="ccm-logo-icon" id="ccm-grid-logo">📚</span>
-                        <div class="ccm-mode-switch" id="ccm-mode-switch">
-                            <button id="ccm-mode-chars" class="ccm-mode-btn ccm-mode-active">
-                                Characters <span id="ccm-grid-count" class="ccm-pill">0</span>
-                            </button>
-                            <button id="ccm-mode-groups" class="ccm-mode-btn">
-                                Groups <span class="ccm-pill">0</span>
-                            </button>
-                        </div>
-                        <div id="ccm-persona-heading" class="ccm-persona-heading" style="display:none">
-                            <h2 class="ccm-heading">Personas</h2>
-                            <span id="ccm-persona-count" class="ccm-pill">0</span>
+                        <div id="ccm-grid-heading" class="ccm-persona-heading">
+                            <span class="ccm-logo-icon" id="ccm-grid-logo">📚</span>
+                            <h2 id="ccm-grid-title" class="ccm-heading">Characters</h2>
+                            <span id="ccm-grid-count" class="ccm-pill">0</span>
                         </div>
                     </div>
                     <div class="ccm-topbar-right">
@@ -2760,7 +2752,10 @@ function buildContainer() {
                         </div>
                         <button id="ccm-filter-fav" class="ccm-toggle-pill">★ Favorites</button>
                         <button id="ccm-filter-lore" class="ccm-toggle-pill">📖 Lorebook</button>
-                        <button id="ccm-filter-tags-btn" class="ccm-toggle-pill">🏷️ Tags</button>
+                        <div class="ccm-tag-menu-wrap" id="ccm-tag-menu-wrap">
+                            <button id="ccm-filter-tags-btn" class="ccm-toggle-pill" aria-haspopup="true" aria-expanded="false">🏷️ Tags ▾</button>
+                            <div id="ccm-tag-popover" class="ccm-tag-popover hidden" role="dialog" aria-label="Filter by Tags"></div>
+                        </div>
                         <select id="ccm-sort">
                             <option value="az">Name A → Z</option>
                             <option value="za">Name Z → A</option>
@@ -2772,11 +2767,20 @@ function buildContainer() {
                             <span id="ccm-cols-n" class="ccm-cols-lbl"></span>
                             <button class="ccm-ibtn" id="ccm-cols-p">+</button>
                         </div>
-                        <div class="ccm-divider"></div>
-                        <button class="ccm-toggle-pill" id="ccm-grid-select-btn">☑ Select</button>
-                        <button class="ccm-btn-accent" id="ccm-btn-create">+ New</button>
-                        <button class="ccm-btn-ghost" id="ccm-btn-import">📥 Import</button>
-                        <button class="ccm-ibtn ccm-btn-close" id="ccm-close" title="Close (Esc)">✕</button>
+                        <div class="ccm-action-group" id="ccm-action-group">
+                            <button class="ccm-act-btn ccm-act-select" id="ccm-grid-select-btn" title="Select multiple characters">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+                                <span>Select</span>
+                            </button>
+                            <button class="ccm-act-btn ccm-act-import" id="ccm-btn-import" title="Import PNG / JSON character cards">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                                <span>Import</span>
+                            </button>
+                            <button class="ccm-act-btn ccm-act-new" id="ccm-btn-create" title="Create new">
+                                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                                <span id="ccm-btn-create-lbl">New</span>
+                            </button>
+                        </div>
                     </div>
                 </header>
                 <nav id="ccm-tagbar" aria-label="Tag filters"></nav>
@@ -2817,7 +2821,6 @@ function buildContainer() {
                         <button class="ccm-btn-ghost" id="ccm-act-duplicate">Duplicate</button>
                         <button class="ccm-btn-ghost" id="ccm-act-export">Export</button>
                         <button class="ccm-btn-ghost ccm-btn-danger-ghost" id="ccm-act-delete">Delete</button>
-                        <button class="ccm-ibtn ccm-btn-close" id="ccm-detail-close" title="Close">✕</button>
                     </div>
                 </header>
                 <div id="ccm-detail-body">
@@ -2842,7 +2845,6 @@ function buildContainer() {
                     </div>
                     <div class="ccm-topbar-right">
                         <button class="ccm-btn-ghost ccm-btn-danger-ghost" id="ccm-per-delete">Delete</button>
-                        <button class="ccm-ibtn ccm-btn-close" id="ccm-per-close" title="Close">✕</button>
                     </div>
                 </header>
                 <div id="ccm-per-body">
@@ -2882,16 +2884,10 @@ function buildContainer() {
 }
 
 function wireContainerEvents() {
-    document.getElementById('ccm-close').addEventListener('click', closeManager);
-    document.getElementById('ccm-detail-close').addEventListener('click', closeManager);
-    document.getElementById('ccm-per-close').addEventListener('click', closeManager);
     document.getElementById('ccm-back').addEventListener('click', goToGrid);
     document.getElementById('ccm-bc-root').addEventListener('click', goToGrid);
     document.getElementById('ccm-per-back').addEventListener('click', goToGrid);
     document.getElementById('ccm-per-bc-root').addEventListener('click', goToGrid);
-
-    document.getElementById('ccm-mode-chars').addEventListener('click', () => switchGridMode(MODE.CHARS));
-    document.getElementById('ccm-mode-groups').addEventListener('click', () => switchGridMode(MODE.GROUPS));
 
     const searchEl = document.getElementById('ccm-search');
     const clearBtn = document.getElementById('ccm-search-clear');
@@ -2918,10 +2914,27 @@ function wireContainerEvents() {
         e.currentTarget.classList.toggle('ccm-toggle-on', state.filterLoreOnly);
         renderGrid();
     });
-    document.getElementById('ccm-filter-tags-btn').addEventListener('click', () => {
-        getPrefs().show_tag_bar = !getPrefs().show_tag_bar;
-        persistUiState();
-        renderTagbar();
+    document.getElementById('ccm-filter-tags-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pop = document.getElementById('ccm-tag-popover');
+        const btn = document.getElementById('ccm-filter-tags-btn');
+        if (!pop) return;
+        const willOpen = pop.classList.contains('hidden');
+        pop.classList.toggle('hidden', !willOpen);
+        btn?.setAttribute('aria-expanded', String(willOpen));
+        if (willOpen) {
+            renderTagbar();
+            requestAnimationFrame(() => document.getElementById('ccm-tag-pop-search')?.focus());
+        }
+    });
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('#ccm-tag-menu-wrap')) {
+            const pop = document.getElementById('ccm-tag-popover');
+            if (pop && !pop.classList.contains('hidden')) {
+                pop.classList.add('hidden');
+                document.getElementById('ccm-filter-tags-btn')?.setAttribute('aria-expanded', 'false');
+            }
+        }
     });
     document.getElementById('ccm-sort').addEventListener('change', (e) => {
         getPrefs().sort = e.target.value;
@@ -3425,6 +3438,8 @@ function openManager(initialMode = null, { skipGrid = false, skipHistory = false
 
 function closeManager() {
     closeColorPopover();
+    document.getElementById('ccm-tag-popover')?.classList.add('hidden');
+    document.getElementById('ccm-filter-tags-btn')?.setAttribute('aria-expanded', 'false');
     document.getElementById('ccm-fs')?.classList.remove('ccm-open');
     state.editMode = false;
     state.tagEditorOpen = false;
@@ -3440,22 +3455,24 @@ function closeManager() {
 function switchGridMode(mode, rerender = true) {
     state.gridMode = mode;
     const isPersona = mode === MODE.PERSONAS;
-    if (mode !== MODE.CHARS) {
+    const isGroup = mode === MODE.GROUPS;
+    const isChars = mode === MODE.CHARS;
+    if (!isChars) {
         state.gridSelectMode = false;
         state.gridSelectedChars.clear();
+        document.getElementById('ccm-tag-popover')?.classList.add('hidden');
+        document.getElementById('ccm-filter-tags-btn')?.setAttribute('aria-expanded', 'false');
     }
-    document.getElementById('ccm-mode-chars').classList.toggle('ccm-mode-active', mode === MODE.CHARS);
-    document.getElementById('ccm-mode-groups').classList.toggle('ccm-mode-active', mode === MODE.GROUPS);
-    document.getElementById('ccm-mode-switch').style.display = isPersona ? 'none' : '';
-    document.getElementById('ccm-persona-heading').style.display = isPersona ? '' : 'none';
-    document.getElementById('ccm-grid-logo').textContent = isPersona ? '🎭' : '📚';
-    document.getElementById('ccm-filter-lore').style.display = mode === MODE.CHARS ? '' : 'none';
-    document.getElementById('ccm-filter-tags-btn').style.display = mode === MODE.CHARS ? '' : 'none';
-    document.getElementById('ccm-filter-fav').style.display = mode === MODE.CHARS ? '' : 'none';
-    document.getElementById('ccm-grid-select-btn').style.display = mode === MODE.CHARS ? '' : 'none';
-    document.getElementById('ccm-btn-import').style.display = mode === MODE.CHARS ? '' : 'none';
+    document.getElementById('ccm-grid-logo').textContent = isPersona ? '🎭' : (isGroup ? '👥' : '📚');
+    document.getElementById('ccm-grid-title').textContent = isPersona ? 'Personas' : (isGroup ? 'Groups' : 'Characters');
+    document.getElementById('ccm-filter-lore').style.display = isChars ? '' : 'none';
+    document.getElementById('ccm-tag-menu-wrap').style.display = isChars ? '' : 'none';
+    document.getElementById('ccm-filter-fav').style.display = isChars ? '' : 'none';
+    document.getElementById('ccm-grid-select-btn').style.display = isChars ? '' : 'none';
+    document.getElementById('ccm-btn-import').style.display = isChars ? '' : 'none';
     document.getElementById('ccm-btn-create').style.display = '';
-    document.getElementById('ccm-btn-create').textContent = isPersona ? '+ New Persona' : (mode === MODE.GROUPS ? '+ New Group' : '+ New');
+    const createLbl = document.getElementById('ccm-btn-create-lbl');
+    if (createLbl) createLbl.textContent = isPersona ? 'New Persona' : (isGroup ? 'New Group' : 'New');
     updateGridBulkBar();
     if (rerender) {
         renderTagbar();
@@ -3546,12 +3563,16 @@ function updateGridBulkBar() {
     tagBtn.disabled = count === 0;
 }
 
+let tagPopoverSearchQuery = '';
+
 function renderTagbar() {
     const bar = document.getElementById('ccm-tagbar');
     const toggleBtn = document.getElementById('ccm-filter-tags-btn');
-    if (!bar) return;
+    const pop = document.getElementById('ccm-tag-popover');
+    if (!bar || !toggleBtn) return;
     if (state.gridMode !== MODE.CHARS) {
         bar.style.display = 'none';
+        pop?.classList.add('hidden');
         return;
     }
 
@@ -3565,58 +3586,133 @@ function renderTagbar() {
     const selected = tags.filter(t => getTagState(t) === TAG_STATE.SELECTED);
     const excluded = tags.filter(t => getTagState(t) === TAG_STATE.EXCLUDED);
     const hasFilters = selected.length > 0 || excluded.length > 0;
+    const isPopOpen = Boolean(pop && !pop.classList.contains('hidden'));
 
-    toggleBtn.classList.toggle('ccm-toggle-on', Boolean(getPrefs().show_tag_bar || hasFilters));
+    toggleBtn.classList.toggle('ccm-toggle-on', hasFilters || isPopOpen);
     toggleBtn.classList.toggle('ccm-toggle-has-exc', excluded.length > 0);
     toggleBtn.textContent = hasFilters
-        ? `🏷️ Tags · ${[selected.length ? `${selected.length} ✓` : '', excluded.length ? `${excluded.length} ✕` : ''].filter(Boolean).join(' · ')}`
-        : `🏷️ Tags (${tags.length})`;
+        ? `🏷️ Tags · ${[selected.length ? `${selected.length} ✓` : '', excluded.length ? `${excluded.length} ✕` : ''].filter(Boolean).join(' · ')} ▾`
+        : `🏷️ Tags (${tags.length}) ▾`;
 
-    if (!getPrefs().show_tag_bar && !hasFilters) {
+    // Render compact active-only strip below topbar (hidden when no active filters)
+    if (!hasFilters) {
         bar.style.display = 'none';
-        return;
-    }
-    bar.style.display = '';
-    const frag = document.createDocumentFragment();
-
-    const manageBtn = document.createElement('button');
-    manageBtn.type = 'button';
-    manageBtn.className = 'ccm-chip ccm-chip-manage';
-    manageBtn.textContent = '⚙️ Manage Tags';
-    manageBtn.addEventListener('click', () => showTagManagerDialog());
-    frag.appendChild(manageBtn);
-
-    if (hasFilters) {
+    } else {
+        bar.style.display = '';
+        const frag = document.createDocumentFragment();
         const clr = document.createElement('button');
         clr.type = 'button';
         clr.className = 'ccm-chip ccm-chip-clear';
         clr.textContent = `✕ Clear (${selected.length + excluded.length})`;
         clr.addEventListener('click', clearAllTagStates);
         frag.appendChild(clr);
-    } else if (tags.length) {
-        const allChip = document.createElement('span');
-        allChip.className = 'ccm-chip ccm-chip-on ccm-chip-static';
-        allChip.textContent = 'All';
-        frag.appendChild(allChip);
+
+        for (const t of [...selected, ...excluded]) {
+            const st = getTagState(t);
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'ccm-chip' + (st === TAG_STATE.SELECTED ? ' ccm-chip-inc' : ' ccm-chip-exc');
+            const mark = st === TAG_STATE.SELECTED ? '<span class="ccm-chip-mark">✓</span>' : '<span class="ccm-chip-mark">✕</span>';
+            b.innerHTML = `${mark}<span class="ccm-chip-lbl">${esc(t.name)}</span><span class="ccm-chip-n">${counts.get(t.id) || 0}</span>`;
+            b.addEventListener('click', () => cycleTagState(t.id, false));
+            b.addEventListener('contextmenu', (e) => { e.preventDefault(); cycleTagState(t.id, true); });
+            frag.appendChild(b);
+        }
+        bar.replaceChildren(frag);
     }
 
-    for (const t of tags) {
-        const st = getTagState(t);
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'ccm-chip' + (st === TAG_STATE.SELECTED ? ' ccm-chip-inc' : st === TAG_STATE.EXCLUDED ? ' ccm-chip-exc' : '');
-        if (t.color) b.style.setProperty('--chip-bg', t.color);
-        if (t.color2) b.style.setProperty('--chip-fg', t.color2);
-        if (t.border_color) b.style.setProperty('--chip-bd', t.border_color);
-        b.style.setProperty('--chip-h', tagHue(t.name));
-        const mark = st === TAG_STATE.SELECTED ? '<span class="ccm-chip-mark">✓</span>' : st === TAG_STATE.EXCLUDED ? '<span class="ccm-chip-mark">✕</span>' : '';
-        b.innerHTML = `${mark}<span class="ccm-chip-lbl">${esc(t.name)}</span><span class="ccm-chip-n">${counts.get(t.id) || 0}</span>`;
-        b.addEventListener('click', () => cycleTagState(t.id, false));
-        b.addEventListener('contextmenu', (e) => { e.preventDefault(); cycleTagState(t.id, true); });
-        frag.appendChild(b);
-    }
+    // Render interactive Tag Submenu Popover
+    if (!pop) return;
+    const unusedCount = tags.filter(t => (counts.get(t.id) || 0) === 0).length;
+    const sortedTags = [...tags].sort((a, b) => {
+        const sa = getTagState(a) !== TAG_STATE.UNDEFINED ? 1 : 0;
+        const sb = getTagState(b) !== TAG_STATE.UNDEFINED ? 1 : 0;
+        if (sa !== sb) return sb - sa;
+        const ca = counts.get(a.id) || 0;
+        const cb = counts.get(b.id) || 0;
+        if (ca !== cb) return cb - ca;
+        return (a.name || '').localeCompare(b.name || '');
+    });
 
-    bar.replaceChildren(frag);
+    const renderPopoverList = () => {
+        const listEl = pop.querySelector('#ccm-tag-pop-list');
+        if (!listEl) return;
+        const lq = tagPopoverSearchQuery.trim().toLowerCase();
+        const visible = sortedTags.filter(t => !lq || (t.name || '').toLowerCase().includes(lq));
+        if (!visible.length) {
+            listEl.innerHTML = `<div class="ccm-muted" style="padding:14px 6px;text-align:center;font-size:0.8rem">${tags.length ? 'No tags match your search.' : 'No tags yet.'}</div>`;
+            return;
+        }
+        const frag = document.createDocumentFragment();
+        for (const t of visible) {
+            const st = getTagState(t);
+            const b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'ccm-chip' + (st === TAG_STATE.SELECTED ? ' ccm-chip-inc' : st === TAG_STATE.EXCLUDED ? ' ccm-chip-exc' : '');
+            if (t.color) b.style.setProperty('--chip-bg', t.color);
+            if (t.color2) b.style.setProperty('--chip-fg', t.color2);
+            if (t.border_color) b.style.setProperty('--chip-bd', t.border_color);
+            b.style.setProperty('--chip-h', tagHue(t.name));
+            const mark = st === TAG_STATE.SELECTED ? '<span class="ccm-chip-mark">✓</span>' : st === TAG_STATE.EXCLUDED ? '<span class="ccm-chip-mark">✕</span>' : '';
+            b.innerHTML = `${mark}<span class="ccm-chip-lbl">${esc(t.name)}</span><span class="ccm-chip-n">${counts.get(t.id) || 0}</span>`;
+            b.addEventListener('click', (e) => { e.stopPropagation(); cycleTagState(t.id, false); });
+            b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); cycleTagState(t.id, true); });
+            frag.appendChild(b);
+        }
+        listEl.replaceChildren(frag);
+    };
+
+    pop.innerHTML = `
+        <div class="ccm-tag-pop-head">
+            <div>
+                <strong>Filter by Tags</strong>
+                <span class="ccm-muted" style="font-size:0.74rem;margin-left:6px">${tags.length} total</span>
+            </div>
+            <div class="ccm-tag-pop-actions">
+                ${hasFilters ? `<button type="button" id="ccm-tag-pop-clear" class="ccm-btn-xs ccm-btn-danger-ghost">Clear</button>` : ''}
+                ${unusedCount > 0 ? `<button type="button" id="ccm-tag-pop-prune" class="ccm-btn-xs" title="Remove ${unusedCount} unused tags">🧹 Clean (${unusedCount})</button>` : ''}
+                <button type="button" id="ccm-tag-pop-manage" class="ccm-btn-xs">⚙️ Manage</button>
+            </div>
+        </div>
+        <div class="ccm-tag-pop-search-row">
+            <input type="text" id="ccm-tag-pop-search" placeholder="Search tags…" value="${esc(tagPopoverSearchQuery)}" autocomplete="off" spellcheck="false" />
+            <span class="ccm-tag-pop-hint">Click: Include ✓ · Right-click: Exclude ✕</span>
+        </div>
+        <div id="ccm-tag-pop-list" class="ccm-tag-pop-list"></div>
+    `;
+    renderPopoverList();
+
+    const searchInp = pop.querySelector('#ccm-tag-pop-search');
+    searchInp?.addEventListener('input', (e) => {
+        tagPopoverSearchQuery = e.target.value;
+        renderPopoverList();
+    });
+    pop.querySelector('#ccm-tag-pop-clear')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        clearAllTagStates();
+    });
+    pop.querySelector('#ccm-tag-pop-manage')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        pop.classList.add('hidden');
+        toggleBtn.setAttribute('aria-expanded', 'false');
+        showTagManagerDialog();
+    });
+    pop.querySelector('#ccm-tag-pop-prune')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const usedSet = new Set();
+        for (const ch of state.characters) {
+            for (const id of state.uiState.tag_map?.[ch.file_name] || []) {
+                usedSet.add(id);
+            }
+        }
+        const before = state.uiState.tags.length;
+        state.uiState.tags = state.uiState.tags.filter(t => usedSet.has(t.id));
+        const removed = before - state.uiState.tags.length;
+        persistUiState();
+        renderTagbar();
+        renderGrid();
+        showToast(`Removed ${removed} unused tag${removed === 1 ? '' : 's'} ✓`);
+    });
 }
 
 function renderGrid() {
@@ -3672,7 +3768,7 @@ function renderGrid() {
             const lq = q.toLowerCase();
             list = list.filter(p => p.name.toLowerCase().includes(lq) || p.title.toLowerCase().includes(lq) || p.description.toLowerCase().includes(lq));
         }
-        document.getElementById('ccm-persona-count').textContent = String(list.length);
+        document.getElementById('ccm-grid-count').textContent = String(list.length);
         if (!list.length) {
             grid.innerHTML = `<div class="ccm-empty"><p>No personas</p></div>`;
             return;
