@@ -708,6 +708,135 @@ fn list_personas(state: State<AppState>) -> Result<Vec<PersonaSummary>, String> 
     store.list_personas(DEFAULT_AVATAR_PNG).map_err(map_err)
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct PersonaFromCardResult {
+    name: String,
+    title: String,
+    description: String,
+}
+
+#[tauri::command]
+async fn summarize_card_to_persona(
+    state: State<'_, AppState>,
+    png_bytes: Option<Vec<u8>>,
+    json_str: Option<String>,
+) -> Result<PersonaFromCardResult, String> {
+    let card = if let Some(bytes) = png_bytes {
+        st_domain::png::read_card_from_png(&bytes).map_err(map_err)?
+    } else if let Some(raw_json) = json_str {
+        CharacterCard::from_card_json(&raw_json).map_err(map_err)?
+    } else {
+        return Err("Provide either a PNG character card or JSON card.".to_string());
+    };
+
+    let (settings, formatting, api_key) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let formatting = store.load_formatting().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        (settings, formatting, api_key)
+    };
+
+    let char_name = card.data.name.trim().to_string();
+    let mut card_source = format!("Character Name: {}\n", char_name);
+    if !card.data.description.trim().is_empty() {
+        card_source.push_str(&format!("\nDescription:\n{}\n", card.data.description.trim()));
+    }
+    if !card.data.personality.trim().is_empty() {
+        card_source.push_str(&format!("\nPersonality:\n{}\n", card.data.personality.trim()));
+    }
+    if !card.data.scenario.trim().is_empty() {
+        card_source.push_str(&format!("\nScenario / Context:\n{}\n", card.data.scenario.trim()));
+    }
+    if !card.data.first_mes.trim().is_empty() {
+        let excerpt: String = card.data.first_mes.trim().chars().take(600).collect();
+        card_source.push_str(&format!("\nFirst Message Excerpt (for visual/demeanor cues):\n{}\n", excerpt));
+    }
+    if !card.data.tags.is_empty() {
+        card_source.push_str(&format!("\nTags: {}\n", card.data.tags.join(", ")));
+    }
+
+    let sys_prompt = "You are an expert roleplay character-to-persona adapter. Convert the provided Character Card into a vivid, concise **User Persona** description.\n\n\
+STRICT GUIDELINES:\n\
+1. PRIORITIZE PHYSICAL APPEARANCE & PRESENCE (~75% of the summary):\n\
+   - Detail build, stature/height, facial features, eyes, hair, skin, posture, voice/aura, signature outfit/accessories, and notable visual traits (scars, markings, species features, etc.).\n\
+   - Give enough concrete visual detail so an AI roleplay partner can accurately see, describe, and react to this persona.\n\
+2. KEEP PERSONALITY LIGHT & FLEXIBLE (~25% subtle nods):\n\
+   - Do NOT lock the user into rigid behavior, dialogue rules, or strict personality mandates, because the player's own personality varies.\n\
+   - Instead, weave in brief, natural nods to their core vibe, temperament, or signature mannerisms (e.g., \"carries a quiet, observant air\" or \"quick with a dry smirk\") so the persona still feels close and faithful to the character.\n\
+3. FORMAT & TONE:\n\
+   - Write 1-2 tight, evocative paragraphs in natural third-person prose (~100-180 words).\n\
+   - Output ONLY the final Persona description text (no headers, no bullet points, no markdown labels, no OOC notes).\n\
+   - Match the primary language of the character card.";
+
+    let messages = vec![
+        PromptMessage {
+            role: MessageRole::System,
+            content: sys_prompt.to_string(),
+            images: Vec::new(),
+        },
+        PromptMessage {
+            role: MessageRole::User,
+            content: format!(
+                "Summarize this character card into a User Persona description following the guidelines:\n\n{}",
+                card_source
+            ),
+            images: Vec::new(),
+        },
+    ];
+
+    let provider = ProviderKind::from_setting(&settings.api_provider);
+    let llm_req = GenerationRequest {
+        provider,
+        raw_provider_id: settings.api_provider.clone(),
+        endpoint: settings.api_endpoint.clone(),
+        api_key,
+        model: settings.model.clone(),
+        temperature: settings.temperature.min(0.6),
+        max_tokens: settings.max_tokens.max(512),
+        max_context_tokens: settings.max_context_tokens,
+        messages,
+        raw_prompt: None,
+        sampler: Some(formatting.sampler.clone()),
+        stop_strings: Vec::new(),
+        request_reasoning: false,
+        reasoning_effort: "low".to_string(),
+    };
+
+    let (_tx, rx) = watch::channel(false);
+    let output = stream_completion(&state.http, &llm_req, rx, |_| {})
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let cleaned = strip_reasoning_blocks(
+        &output.text,
+        formatting.reasoning.prefix.as_str(),
+        formatting.reasoning.suffix.as_str(),
+    );
+    let description = post_process_reply(&cleaned, &formatting)
+        .trim()
+        .to_string();
+    if description.is_empty() {
+        return Err("Model returned an empty persona summary.".to_string());
+    }
+
+    let title = if !card.data.creator.trim().is_empty() {
+        format!("by {}", card.data.creator.trim())
+    } else {
+        String::new()
+    };
+
+    Ok(PersonaFromCardResult {
+        name: if char_name.is_empty() {
+            "Persona".to_string()
+        } else {
+            char_name
+        },
+        title,
+        description,
+    })
+}
+
 #[tauri::command]
 fn save_persona(
     state: State<AppState>,
@@ -3618,6 +3747,7 @@ fn main() {
             switch_swipe,
             list_personas,
             save_persona,
+            summarize_card_to_persona,
             set_active_persona,
             set_default_persona,
             delete_persona,

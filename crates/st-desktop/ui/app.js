@@ -2872,6 +2872,7 @@ function buildContainer() {
         </div>
 
         <input type="file" id="ccm-file-import" accept=".png,.json" multiple style="display:none" />
+        <input type="file" id="ccm-file-persona-from-card" accept=".png,.json" style="display:none" />
         <input type="file" id="ccm-file-avatar" accept="image/*" style="display:none" />
         <input type="file" id="ccm-file-persona-avatar" accept="image/*" style="display:none" />
     `;
@@ -3107,7 +3108,18 @@ function wireContainerEvents() {
         else if (state.gridMode === MODE.GROUPS) openGroupEditorModal(null);
         else showCreateCharacterDialog();
     });
-    document.getElementById('ccm-btn-import').addEventListener('click', showImportDialog);
+    document.getElementById('ccm-btn-import').addEventListener('click', () => {
+        if (state.gridMode === MODE.PERSONAS) {
+            document.getElementById('ccm-file-persona-from-card')?.click();
+        } else {
+            showImportDialog();
+        }
+    });
+    document.getElementById('ccm-file-persona-from-card')?.addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (f) showCreatePersonaDialog(f);
+    });
     document.getElementById('ccm-file-import').addEventListener('change', async (e) => {
         const files = e.target.files;
         if (files?.length) await importCardFiles(files);
@@ -3575,7 +3587,13 @@ function switchGridMode(mode, rerender = true) {
     document.getElementById('ccm-tag-menu-wrap').style.display = isChars ? '' : 'none';
     document.getElementById('ccm-filter-fav').style.display = isChars ? '' : 'none';
     document.getElementById('ccm-grid-select-btn').style.display = isChars ? '' : 'none';
-    document.getElementById('ccm-btn-import').style.display = isChars ? '' : 'none';
+    const impBtn = document.getElementById('ccm-btn-import');
+    impBtn.style.display = (isChars || isPersona) ? '' : 'none';
+    const impSpan = impBtn.querySelector('span');
+    if (impSpan) impSpan.textContent = isPersona ? '✨ From Card' : 'Import';
+    impBtn.title = isPersona
+        ? 'Summarize a Character Card (.png / .json) into a Persona with AI'
+        : 'Import PNG / JSON character cards';
     document.getElementById('ccm-btn-create').style.display = '';
     const createLbl = document.getElementById('ccm-btn-create-lbl');
     if (createLbl) createLbl.textContent = isPersona ? 'New Persona' : (isGroup ? 'New Group' : 'New');
@@ -5064,15 +5082,23 @@ function showCreateCharacterDialog() {
     });
 }
 
-function showCreatePersonaDialog() {
+function showCreatePersonaDialog(preloadedCardFile = null) {
     showDialog(`
         <div class="ccm-dlg-content ccm-dlg-left">
-            <h3 style="margin-bottom:14px">✨ Create New Persona</h3>
+            <h3 style="margin-bottom:10px">✨ Create New Persona</h3>
+            <div class="ccm-cp-ai-box" id="ccm-cp-ai-box">
+                <div class="ccm-cp-ai-info">
+                    <strong>✨ AI Card-to-Persona Summarizer</strong>
+                    <span class="ccm-muted" id="ccm-cp-ai-status">Drop or pick a Character Card (.png / .json) to extract appearance &amp; subtle demeanor.</span>
+                </div>
+                <button type="button" id="ccm-cp-ai-pick" class="ccm-btn-xs">📄 Pick Card</button>
+                <input type="file" id="ccm-cp-ai-file" accept=".png,.json" style="display:none" />
+            </div>
             <div class="ccm-create-form">
                 <label class="ccm-form-label">Persona Name *<input type="text" id="ccm-cp-name" class="ccm-field-input" /></label>
                 <label class="ccm-form-label">Title / Subtitle<input type="text" id="ccm-cp-title" class="ccm-field-input" /></label>
                 <label class="ccm-form-label">Avatar Image<input type="file" id="ccm-cp-avatar" accept="image/*" class="ccm-field-input" /></label>
-                <label class="ccm-form-label">Description<textarea id="ccm-cp-desc" class="ccm-field-edit" style="min-height:90px"></textarea></label>
+                <label class="ccm-form-label">Description<textarea id="ccm-cp-desc" class="ccm-field-edit" style="min-height:130px" placeholder="Physical appearance, attire, and subtle personality cues…"></textarea></label>
             </div>
             <div class="ccm-dlg-actions">
                 <button id="ccm-cp-submit" class="ccm-btn-primary">Create Persona</button>
@@ -5080,12 +5106,75 @@ function showCreatePersonaDialog() {
             </div>
         </div>
     `, true);
+
+    let cardAvatarBytes = null;
+    const statusEl = document.getElementById('ccm-cp-ai-status');
+    const aiBox = document.getElementById('ccm-cp-ai-box');
+    const pickBtn = document.getElementById('ccm-cp-ai-pick');
+    const cardFileInp = document.getElementById('ccm-cp-ai-file');
+
+    const runCardSummarize = async (file) => {
+        if (!file) return;
+        const lower = file.name.toLowerCase();
+        if (!lower.endsWith('.png') && !lower.endsWith('.json')) {
+            showToast('Please select a .png or .json character card', true);
+            return;
+        }
+        statusEl.textContent = `✨ AI is summarizing "${file.name}"…`;
+        aiBox.classList.add('ccm-cp-ai-busy');
+        pickBtn.disabled = true;
+        try {
+            let pngBytes = null;
+            let jsonStr = null;
+            if (lower.endsWith('.png')) {
+                pngBytes = Array.from(new Uint8Array(await file.arrayBuffer()));
+                cardAvatarBytes = pngBytes;
+            } else {
+                jsonStr = await file.text();
+            }
+            const res = await invoke('summarize_card_to_persona', { pngBytes, jsonStr });
+            const nameInp = document.getElementById('ccm-cp-name');
+            const titleInp = document.getElementById('ccm-cp-title');
+            const descInp = document.getElementById('ccm-cp-desc');
+            if (nameInp && res.name) nameInp.value = res.name;
+            if (titleInp && res.title && !titleInp.value.trim()) titleInp.value = res.title;
+            if (descInp && res.description) descInp.value = res.description;
+            statusEl.textContent = `✓ Summarized "${res.name}"${pngBytes ? ' (card portrait attached)' : ''}`;
+            showToast(`Persona summary ready for ${res.name} ✓`);
+        } catch (err) {
+            statusEl.textContent = `Failed: ${err}`;
+            showToast(`AI summarize failed: ${err}`, true);
+        } finally {
+            aiBox.classList.remove('ccm-cp-ai-busy');
+            pickBtn.disabled = false;
+        }
+    };
+
+    pickBtn?.addEventListener('click', () => cardFileInp?.click());
+    cardFileInp?.addEventListener('change', (e) => {
+        const f = e.target.files?.[0];
+        e.target.value = '';
+        if (f) runCardSummarize(f);
+    });
+    aiBox?.addEventListener('dragover', (e) => { e.preventDefault(); aiBox.classList.add('ccm-cp-ai-drag'); });
+    aiBox?.addEventListener('dragleave', () => aiBox.classList.remove('ccm-cp-ai-drag'));
+    aiBox?.addEventListener('drop', (e) => {
+        e.preventDefault();
+        aiBox.classList.remove('ccm-cp-ai-drag');
+        const f = e.dataTransfer?.files?.[0];
+        if (f) runCardSummarize(f);
+    });
+
+    if (preloadedCardFile) {
+        runCardSummarize(preloadedCardFile);
+    }
+
     document.getElementById('ccm-cp-cancel').addEventListener('click', closeDialog);
     document.getElementById('ccm-cp-submit').addEventListener('click', async () => {
         const name = document.getElementById('ccm-cp-name').value.trim();
         if (!name) { showToast('Persona name is required', true); return; }
         const file = document.getElementById('ccm-cp-avatar').files?.[0];
-        const avatarBytes = file ? await fileToPngBytes(file) : null;
+        const avatarBytes = file ? await fileToPngBytes(file) : cardAvatarBytes;
         const avatarId = `${Date.now()}_${name.replace(/[^a-zA-Z0-9]/g, '') || 'persona'}.png`;
         const created = await invoke('save_persona', {
             profile: {

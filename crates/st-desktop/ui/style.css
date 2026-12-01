@@ -1384,6 +1384,38 @@ input[type="number"] {
     accent-color: #6e8cff;
     cursor: pointer;
 }
+.ccm-cp-ai-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 12px;
+    margin-bottom: 12px;
+    border-radius: 10px;
+    background: rgba(110, 140, 255, 0.08);
+    border: 1px dashed rgba(110, 140, 255, 0.42);
+    transition: background 140ms ease, border-color 140ms ease;
+}
+.ccm-cp-ai-box.ccm-cp-ai-drag {
+    background: rgba(110, 140, 255, 0.18);
+    border-color: #6e8cff;
+}
+.ccm-cp-ai-box.ccm-cp-ai-busy {
+    opacity: 0.78;
+}
+.ccm-cp-ai-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+.ccm-cp-ai-info strong {
+    font-size: 0.82rem;
+    color: var(--ccm-text);
+}
+.ccm-cp-ai-info span {
+    font-size: 0.74rem;
+}
 
 /* ── Tag Bar (Tri-State Include / Exclude QOL) ─────────────────── */
 #ccm-tagbar {
