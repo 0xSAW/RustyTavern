@@ -462,42 +462,51 @@ function getActivePersona() {
 
 // ─── Tag Helpers ─────────────────────────────────────────────────
 
-async function ensureEmbeddedCardTags(saveIfChanged = false) {
-    if (!Array.isArray(state.characters) || !state.uiState) return;
-    if (!Array.isArray(state.uiState.tags)) state.uiState.tags = [];
+function autoAssignMatchingCardTags(tagObj) {
+    if (!tagObj?.id || !tagObj?.name || !Array.isArray(state.characters) || !state.uiState) return 0;
     if (!state.uiState.tag_map || typeof state.uiState.tag_map !== 'object') state.uiState.tag_map = {};
-    let changed = false;
-
+    const targetLower = tagObj.name.trim().toLowerCase();
+    if (!targetLower) return 0;
+    let matchedCount = 0;
     for (const ch of state.characters) {
         if (!Array.isArray(ch.tags) || !ch.tags.length) continue;
+        const hasInternal = ch.tags.some(raw => String(raw || '').trim().toLowerCase() === targetLower);
+        if (!hasInternal) continue;
         if (!Array.isArray(state.uiState.tag_map[ch.file_name])) {
             state.uiState.tag_map[ch.file_name] = [];
         }
-        const mapped = state.uiState.tag_map[ch.file_name];
-        for (const raw of ch.tags) {
-            const name = String(raw || '').trim();
-            if (!name) continue;
-            let tagObj = state.uiState.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
-            if (!tagObj) {
-                tagObj = {
-                    id: `tag_card_${tagHue(name)}_${name.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 10) || 't'}`,
-                    name,
-                    filter_state: TAG_STATE.UNDEFINED,
-                    create_date: Date.now(),
-                };
-                state.uiState.tags.push(tagObj);
-                changed = true;
-            }
-            if (!mapped.includes(tagObj.id)) {
-                mapped.push(tagObj.id);
-                changed = true;
-            }
+        if (!state.uiState.tag_map[ch.file_name].includes(tagObj.id)) {
+            state.uiState.tag_map[ch.file_name].push(tagObj.id);
+            matchedCount++;
         }
     }
+    return matchedCount;
+}
 
-    if (changed && saveIfChanged) {
-        await persistUiState();
+function assignExistingTagsToCharacter(charSummary) {
+    if (!charSummary?.file_name || !Array.isArray(charSummary.tags) || !state.uiState) return false;
+    if (!Array.isArray(state.uiState.tags)) state.uiState.tags = [];
+    if (!state.uiState.tag_map || typeof state.uiState.tag_map !== 'object') state.uiState.tag_map = {};
+    let changed = false;
+    for (const raw of charSummary.tags) {
+        const name = String(raw || '').trim();
+        if (!name) continue;
+        const existing = state.uiState.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
+        if (!existing) continue;
+        if (!Array.isArray(state.uiState.tag_map[charSummary.file_name])) {
+            state.uiState.tag_map[charSummary.file_name] = [];
+        }
+        if (!state.uiState.tag_map[charSummary.file_name].includes(existing.id)) {
+            state.uiState.tag_map[charSummary.file_name].push(existing.id);
+            changed = true;
+        }
     }
+    return changed;
+}
+
+async function ensureEmbeddedCardTags() {
+    // Card tags remain hidden inside character card metadata (`ch.tags`) unless
+    // matched by an existing tag or explicitly added by the user.
 }
 
 function buildTagLookup() {
@@ -569,6 +578,7 @@ function createAndAssignTag(char, rawName) {
     const name = rawName.trim();
     if (!name) return false;
     let tag = state.uiState.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
+    let isNew = false;
     if (!tag) {
         tag = {
             id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -577,10 +587,17 @@ function createAndAssignTag(char, rawName) {
             create_date: Date.now(),
         };
         state.uiState.tags.push(tag);
+        isNew = true;
     }
     const map = state.uiState.tag_map;
     if (!Array.isArray(map[char.file_name])) map[char.file_name] = [];
     if (!map[char.file_name].includes(tag.id)) map[char.file_name].push(tag.id);
+    if (isNew) {
+        const extra = autoAssignMatchingCardTags(tag);
+        if (extra > 0) {
+            showToast(`Tag "${tag.name}" auto-matched ${extra} other character${extra === 1 ? '' : 's'} ✓`);
+        }
+    }
     persistUiState();
     return true;
 }
@@ -3393,29 +3410,118 @@ function onKeyDown(e) {
     }
 }
 
+function showImportTagsDialog(newTagCandidates, importedChars) {
+    if (!newTagCandidates.length) return;
+    showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left" style="max-width:460px">
+            <h3 style="margin:0 0 6px">🏷️ New Tags Detected</h3>
+            <p class="ccm-muted" style="margin:0 0 12px;font-size:0.84rem">
+                ${importedChars.length === 1 ? `<strong>${esc(importedChars[0].name)}</strong> has` : `${importedChars.length} imported characters have`}
+                ${newTagCandidates.length} new tag${newTagCandidates.length === 1 ? '' : 's'} not in your filter menu. Choose which ones to add (unchecked tags stay hidden inside the card):
+            </p>
+            <div style="display:flex;gap:8px;margin-bottom:8px">
+                <button type="button" id="ccm-it-all" class="ccm-btn-xs">Select All</button>
+                <button type="button" id="ccm-it-none" class="ccm-btn-xs">Deselect All</button>
+            </div>
+            <div class="ccm-import-tags-list">
+                ${newTagCandidates.map((cand, idx) => `
+                    <label class="ccm-import-tag-item">
+                        <input type="checkbox" class="ccm-it-chk" data-idx="${idx}" checked />
+                        <span class="ccm-tag" style="--chip-h:${tagHue(cand.name)}">${esc(cand.name)}</span>
+                        <span class="ccm-muted" style="margin-left:auto;font-size:0.74rem">${cand.chars.length} card${cand.chars.length === 1 ? '' : 's'}</span>
+                    </label>
+                `).join('')}
+            </div>
+            <div class="ccm-dlg-actions" style="margin-top:14px">
+                <button type="button" id="ccm-it-skip" class="ccm-btn-secondary">Skip All</button>
+                <button type="button" id="ccm-it-apply" class="ccm-btn-primary">Add Selected Tags</button>
+            </div>
+        </div>
+    `);
+
+    const chks = () => [...document.querySelectorAll('.ccm-it-chk')];
+    document.getElementById('ccm-it-all')?.addEventListener('click', () => chks().forEach(c => { c.checked = true; }));
+    document.getElementById('ccm-it-none')?.addEventListener('click', () => chks().forEach(c => { c.checked = false; }));
+    document.getElementById('ccm-it-skip')?.addEventListener('click', closeDialog);
+    document.getElementById('ccm-it-apply')?.addEventListener('click', async () => {
+        const picked = chks().filter(c => c.checked).map(c => newTagCandidates[Number(c.dataset.idx)]).filter(Boolean);
+        let added = 0;
+        let autoMatched = 0;
+        for (const cand of picked) {
+            let tag = state.uiState.tags.find(t => t.name.toLowerCase() === cand.name.toLowerCase());
+            if (!tag) {
+                tag = {
+                    id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                    name: cand.name,
+                    filter_state: TAG_STATE.UNDEFINED,
+                    create_date: Date.now(),
+                };
+                state.uiState.tags.push(tag);
+                added++;
+            }
+            autoMatched += autoAssignMatchingCardTags(tag);
+        }
+        if (added > 0 || autoMatched > 0) {
+            await persistUiState();
+            renderTagbar();
+            renderGrid();
+            showToast(`Added ${added} tag${added === 1 ? '' : 's'} (${autoMatched} assignment${autoMatched === 1 ? '' : 's'}) ✓`);
+        }
+        closeDialog();
+    });
+}
+
 async function importCardFiles(fileList) {
-    let imported = 0;
+    const importedSummaries = [];
     for (const file of fileList) {
         const lower = file.name.toLowerCase();
         try {
             if (lower.endsWith('.png')) {
                 const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-                await invoke('import_character_png', { fileName: file.name, bytes });
-                imported++;
+                const summary = await invoke('import_character_png', { fileName: file.name, bytes });
+                if (summary) importedSummaries.push(summary);
             } else if (lower.endsWith('.json')) {
                 const jsonStr = await file.text();
-                await invoke('import_character_json', { jsonStr });
-                imported++;
+                const summary = await invoke('import_character_json', { jsonStr });
+                if (summary) importedSummaries.push(summary);
             }
         } catch (err) {
             showToast(`Failed ${file.name}: ${err}`, true);
         }
     }
-    if (imported > 0) {
+    if (importedSummaries.length > 0) {
         await refreshCharacters();
-        showToast(`Imported ${imported} character${imported > 1 ? 's' : ''} ✓`);
+        let existingMatched = false;
+        const newTagMap = new Map();
+        const existingLower = new Set((state.uiState.tags || []).map(t => (t.name || '').trim().toLowerCase()));
+
+        for (const ch of importedSummaries) {
+            if (assignExistingTagsToCharacter(ch)) existingMatched = true;
+            for (const raw of ch.tags || []) {
+                const name = String(raw || '').trim();
+                if (!name) continue;
+                const low = name.toLowerCase();
+                if (existingLower.has(low)) continue;
+                if (!newTagMap.has(low)) {
+                    newTagMap.set(low, { name, chars: [ch.file_name] });
+                } else {
+                    const entry = newTagMap.get(low);
+                    if (!entry.chars.includes(ch.file_name)) entry.chars.push(ch.file_name);
+                }
+            }
+        }
+
+        if (existingMatched) {
+            await persistUiState();
+        }
+        showToast(`Imported ${importedSummaries.length} character${importedSummaries.length > 1 ? 's' : ''} ✓`);
         renderTagbar();
         renderGrid();
+
+        const newCandidates = [...newTagMap.values()];
+        if (newCandidates.length > 0) {
+            showImportTagsDialog(newCandidates, importedSummaries);
+        }
     }
 }
 
@@ -5115,6 +5221,7 @@ function showBulkTagCharsDialog() {
                 create_date: Date.now(),
             };
             state.uiState.tags.push(tag);
+            autoAssignMatchingCardTags(tag);
         }
         for (const fn of files) {
             if (!Array.isArray(state.uiState.tag_map[fn])) state.uiState.tag_map[fn] = [];
@@ -5219,11 +5326,19 @@ function showTagManagerDialog(onCloseRefresh = null) {
         document.getElementById('ccm-tm-new-add').addEventListener('click', () => {
             const name = nName.value.trim();
             if (!name) return;
-            state.uiState.tags.push({
-                id: `tag_${Date.now()}`, name,
-                color: nBg.dataset.hex, color2: nFg.dataset.hex, border_color: nBd.dataset.hex,
-                filter_state: TAG_STATE.UNDEFINED, create_date: Date.now(),
-            });
+            let tag = state.uiState.tags.find(t => t.name.toLowerCase() === name.toLowerCase());
+            if (!tag) {
+                tag = {
+                    id: `tag_${Date.now()}`, name,
+                    color: nBg.dataset.hex, color2: nFg.dataset.hex, border_color: nBd.dataset.hex,
+                    filter_state: TAG_STATE.UNDEFINED, create_date: Date.now(),
+                };
+                state.uiState.tags.push(tag);
+            }
+            const matched = autoAssignMatchingCardTags(tag);
+            if (matched > 0) {
+                showToast(`Tag "${tag.name}" auto-assigned to ${matched} matching character${matched === 1 ? '' : 's'} ✓`);
+            }
             refreshAll(true); renderModal(document.getElementById('ccm-tm-search')?.value || '');
         });
         const searchInp = document.getElementById('ccm-tm-search');
