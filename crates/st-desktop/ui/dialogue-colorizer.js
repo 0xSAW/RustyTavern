@@ -252,7 +252,7 @@ export async function updateDialogueStyles() {
 
         const safeAttr = CSS.escape(uid);
         if ((target & COLOR_TARGET.QUOTED) === COLOR_TARGET.QUOTED) {
-            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q { color: ${color}; }`);
+            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q em, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q i, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q strong, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q b { color: ${color}; }`);
         }
         if ((target & COLOR_TARGET.BUBBLES) === COLOR_TARGET.BUBBLES) {
             const bubbleHex = makeBubbleTint(color, 0.16);
