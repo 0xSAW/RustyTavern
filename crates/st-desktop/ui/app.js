@@ -753,6 +753,110 @@ function closePersonaPopover() {
     trig?.setAttribute('aria-expanded', 'false');
 }
 
+function closeForkPopover() {
+    const pop = document.getElementById('rt-fork-popover');
+    const pill = document.getElementById('rt-fork-pill');
+    pop?.classList.add('hidden');
+    pill?.setAttribute('aria-expanded', 'false');
+}
+
+function switchActiveTranscriptToNewFile(newChatFile, newTranscript) {
+    state.activeChatFile = newChatFile;
+    state.transcript = newTranscript;
+    state.stickToBottom = true;
+    state.pendingAttachments = [];
+    renderComposerAttachments();
+
+    if (state.activeChar) {
+        const prefs = getPrefs();
+        if (!prefs.last_opened_chats || typeof prefs.last_opened_chats !== 'object') {
+            prefs.last_opened_chats = {};
+        }
+        prefs.last_opened_chats[state.activeChar.file_name] = newChatFile;
+        persistUiState().catch(() => {});
+        document.getElementById('rt-chat-char-trigger').title = `${state.activeChar.name} (${stripJsonl(newChatFile)}) · Click to view Character Card`;
+    } else if (state.activeGroup) {
+        state.activeGroup.chat_file = newChatFile;
+    }
+
+    renderChatMessages();
+    syncSummaryIndicator();
+    if (!document.getElementById('rt-quick-memory-win')?.classList.contains('hidden')) {
+        renderQuickMemoryWindow();
+    }
+    refreshTokenCounter();
+}
+
+async function forkCurrentChat(upToIndex = null) {
+    const isGroup = Boolean(state.activeGroup);
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
+    try {
+        const res = await invoke('fork_chat', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+            upToIndex: upToIndex === null || upToIndex === undefined ? null : upToIndex,
+        });
+        switchActiveTranscriptToNewFile(res.chat_file, res.transcript);
+        showToast(
+            upToIndex === null || upToIndex === undefined
+                ? 'Forked chat from last message ✓'
+                : `Forked chat at message #${upToIndex + 1} ✓`
+        );
+    } catch (err) {
+        showToast(`Fork failed: ${err}`, true);
+    }
+}
+
+async function wipeAndContinueCurrentChat() {
+    const isGroup = Boolean(state.activeGroup);
+    if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
+
+    state.isSummarizingPersona = true;
+    document.body.classList.add('rt-nav-locked');
+    showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left" style="max-width:440px">
+            <h3 style="margin:0 0 8px">✨ Wipe Chat &amp; Continue with AI Summary</h3>
+            <p class="ccm-muted" id="rt-wipe-status" style="margin:0 0 12px;font-size:0.84rem">
+                Preparing detailed Story Summary &amp; seamless continuation…
+            </p>
+            <div class="ccm-cp-progress-wrap" style="margin-bottom:6px">
+                <div class="ccm-cp-progress-bar" id="rt-wipe-progress-bar" style="width:6%"></div>
+            </div>
+        </div>
+    `);
+
+    let unlisten = null;
+    try {
+        unlisten = await listen('wipe-continue-progress', (ev) => {
+            const p = ev.payload || {};
+            const bar = document.getElementById('rt-wipe-progress-bar');
+            const st = document.getElementById('rt-wipe-status');
+            if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(p.percent) || 0))}%`;
+            if (st && p.stage) st.textContent = p.stage;
+        });
+        const res = await invoke('wipe_and_continue_chat', {
+            characterFile: isGroup ? null : state.activeChar.file_name,
+            groupId: isGroup ? state.activeGroup.id : null,
+            chatFile: state.activeChatFile,
+        });
+        state.isSummarizingPersona = false;
+        document.body.classList.remove('rt-nav-locked');
+        closeDialog();
+        switchActiveTranscriptToNewFile(res.chat_file, res.transcript);
+        showToast('Started wiped chat with detailed Story Summary ✓');
+    } catch (err) {
+        state.isSummarizingPersona = false;
+        document.body.classList.remove('rt-nav-locked');
+        closeDialog();
+        showToast(`Wipe & Continue failed: ${err}`, true);
+    } finally {
+        if (unlisten) unlisten();
+        state.isSummarizingPersona = false;
+        document.body.classList.remove('rt-nav-locked');
+    }
+}
+
 function renderGroupTurnBar() {
     const bar = document.getElementById('rt-group-turn-bar');
     if (!bar) return;
@@ -960,6 +1064,7 @@ function closeActiveChat({ recordHistory = true } = {}) {
     stopAllTtsPlayback();
     document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
     document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
+    closeForkPopover();
     state.activeChar = null;
     state.activeGroup = null;
     state.activeChatFile = null;
@@ -1164,6 +1269,9 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             : '';
         const isHidden = Boolean(msg.extra?.is_hidden);
         const ghostBtn = `<button class="mes_btn ${isHidden ? 'rt-ghost-active' : ''}" data-action="ghost" title="${isHidden ? 'Out of AI context (summarized / hidden) — Click to restore' : 'Exclude message from AI context'}">${UI_ICONS.ghost}</button>`;
+        const forkBtn = !state.isGenerating
+            ? `<button class="mes_btn" data-action="fork" title="Fork chat from this message">${UI_ICONS.fork}</button>`
+            : '';
 
         const row = document.createElement('div');
         row.className = isHidden ? 'mes rt-mes-hidden' : 'mes';
@@ -1182,6 +1290,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                     <div class="mes_buttons">
                         ${swipeControls}
                         ${ghostBtn}
+                        ${forkBtn}
                         ${ttsBtn}
                         ${regenBtn}
                         <button class="mes_btn" data-action="edit" title="Edit">${UI_ICONS.edit}</button>
@@ -1216,6 +1325,9 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             });
             renderChatMessages({ preserveScroll: true });
             await refreshTokenCounter();
+        });
+        row.querySelector('[data-action="fork"]')?.addEventListener('click', () => {
+            forkCurrentChat(index);
         });
         row.querySelector('[data-action="tts"]')?.addEventListener('click', () => {
             speakAssistantText(substituteCardMacros(msg.mes, macroCharName), {
@@ -6082,6 +6194,28 @@ async function bootstrap() {
     if (qmHeadIcon) qmHeadIcon.innerHTML = UI_ICONS.memory;
     const loreIconEl = document.getElementById('rt-lore-icon');
     if (loreIconEl) loreIconEl.innerHTML = UI_ICONS.lorebook;
+    const forkIconEl = document.getElementById('rt-fork-icon');
+    if (forkIconEl) forkIconEl.innerHTML = UI_ICONS.fork;
+    const forkOptIco1 = document.getElementById('rt-fork-opt-ico-1');
+    if (forkOptIco1) forkOptIco1.innerHTML = UI_ICONS.fork;
+
+    document.getElementById('rt-fork-pill')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pop = document.getElementById('rt-fork-popover');
+        const pill = document.getElementById('rt-fork-pill');
+        if (!pop) return;
+        const willOpen = pop.classList.contains('hidden');
+        pop.classList.toggle('hidden', !willOpen);
+        pill?.setAttribute('aria-expanded', String(willOpen));
+    });
+    document.getElementById('rt-fork-last-btn')?.addEventListener('click', () => {
+        closeForkPopover();
+        forkCurrentChat(null);
+    });
+    document.getElementById('rt-wipe-continue-btn')?.addEventListener('click', () => {
+        closeForkPopover();
+        wipeAndContinueCurrentChat();
+    });
 
     document.getElementById('rt-chat-char-trigger')?.addEventListener('click', () => {
         if (state.activeGroup) {
@@ -6119,6 +6253,9 @@ async function bootstrap() {
         if (!e.target.closest('#rt-lore-wrap')) {
             document.getElementById('rt-lore-wrap')?.classList.remove('rt-lore-open');
             document.getElementById('rt-lore-indicator')?.setAttribute('aria-expanded', 'false');
+        }
+        if (!e.target.closest('#rt-fork-wrap')) {
+            closeForkPopover();
         }
     });
     document.getElementById('rt-memory-pill')?.addEventListener('click', () => toggleQuickMemoryWindow());

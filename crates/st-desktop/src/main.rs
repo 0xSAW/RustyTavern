@@ -2056,6 +2056,433 @@ fn load_target_card_and_worlds(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ForkChatResult {
+    chat_file: String,
+    transcript: ChatTranscript,
+}
+
+#[tauri::command]
+fn fork_chat(
+    state: State<AppState>,
+    character_file: Option<String>,
+    group_id: Option<String>,
+    chat_file: String,
+    up_to_index: Option<usize>,
+) -> Result<ForkChatResult, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let orig = load_transcript_target(
+        &store,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &chat_file,
+    )?;
+
+    let mut forked = orig;
+    if let Some(idx) = up_to_index {
+        let keep_len = idx.saturating_add(1).min(forked.messages.len());
+        forked.messages.truncate(keep_len);
+    }
+    forked.header.create_date = chrono::Utc::now().to_rfc3339();
+    let base_title = forked.chat_title().trim().to_string();
+    let fork_title = if base_title.is_empty() {
+        "Forked Chat".to_string()
+    } else if base_title.ends_with("(Fork)") {
+        base_title
+    } else {
+        format!("{base_title} (Fork)")
+    };
+    forked.set_chat_title(&fork_title);
+
+    let new_chat_file = format!(
+        "fork_{}.jsonl",
+        chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%3f")
+    );
+    save_transcript_target(
+        &store,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &new_chat_file,
+        &forked,
+    )?;
+
+    if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty())
+        && let Ok(mut grp) = store.get_group(gid)
+    {
+        grp.chat_file = new_chat_file.clone();
+        let _ = store.save_group(grp);
+    }
+
+    Ok(ForkChatResult {
+        chat_file: new_chat_file,
+        transcript: forked,
+    })
+}
+
+#[tauri::command]
+async fn wipe_and_continue_chat(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    character_file: Option<String>,
+    group_id: Option<String>,
+    chat_file: String,
+) -> Result<ForkChatResult, String> {
+    let emit_prog = |percent: u8, stage: &str| {
+        let _ = app.emit(
+            "wipe-continue-progress",
+            PersonaProgressEvent {
+                percent,
+                stage: stage.to_string(),
+            },
+        );
+    };
+
+    emit_prog(8, "Loading previous chat context…");
+    let (settings, formatting, api_key, orig_transcript, card, worlds, extra_stops) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let formatting = store.load_formatting().map_err(map_err)?;
+        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+        let transcript = load_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+        )?;
+        let (card, worlds, extra_stops) = load_target_card_and_worlds(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &transcript,
+        )?;
+        (settings, formatting, api_key, transcript, card, worlds, extra_stops)
+    };
+
+    let rsn_pre = formatting.reasoning.prefix.as_str();
+    let rsn_suf = formatting.reasoning.suffix.as_str();
+    let mut dialogue_lines = Vec::new();
+    for msg in &orig_transcript.messages {
+        let cleaned = strip_reasoning_blocks(&msg.mes, rsn_pre, rsn_suf)
+            .trim()
+            .to_string();
+        if !cleaned.is_empty() {
+            dialogue_lines.push(format!("{}: {}", msg.name, cleaned));
+        }
+    }
+    if dialogue_lines.is_empty() && orig_transcript.summary().trim().is_empty() {
+        return Err("Current chat has no messages to summarize.".to_string());
+    }
+
+    let mut sum_context = String::new();
+    if !orig_transcript.summary().trim().is_empty() {
+        sum_context.push_str(&format!(
+            "[Existing Story Summary]\n{}\n\n",
+            orig_transcript.summary().trim()
+        ));
+    }
+    let qm_items: Vec<String> = orig_transcript
+        .quick_memories()
+        .into_iter()
+        .map(|m| m.text.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if !qm_items.is_empty() {
+        sum_context.push_str(&format!("[Quick Memories]\n{}\n\n", qm_items.join("\n")));
+    }
+    if !dialogue_lines.is_empty() {
+        sum_context.push_str(&format!("[Chat Transcript]\n{}", dialogue_lines.join("\n\n")));
+    }
+
+    let sum_sys_prompt = format!(
+        "You are an expert narrative continuity archivist for a roleplay between {} and {}.\n\
+        Condense the entire previous conversation into a **highly detailed, structured Story Summary** so that a brand-new wiped chat can seamlessly pick up from the exact last message without losing ANY continuity.\n\n\
+        MUST PRESERVE IN DETAIL:\n\
+        1. Story Progression & Key Events: Every major plot beat, revelation, decision, promise, conflict, and agreed plan in chronological order.\n\
+        2. Relationship & Emotional State: Current emotional dynamic, trust level, tension, feelings, and unresolved threads between {} and {} (and any other characters).\n\
+        3. World, Scene & Physical State at Ending: Exact current location, time/setting, physical positions/actions, clothing or appearance changes, injuries/status, and objects held or exchanged.\n\
+        4. Continuity Bridge (Exact End State): Clearly capture what just happened in the final exchange so the story continues naturally from that exact moment.\n\n\
+        FORMAT:\n\
+        - Dense, clear third-person narrative summary prose (~250-500 words).\n\
+        - Plain text paragraphs only, no meta-commentary or OOC chatter.\n\
+        - Match the language of the transcript.",
+        settings.user_name, card.data.name, settings.user_name, card.data.name
+    );
+
+    let sum_messages = vec![
+        PromptMessage {
+            role: MessageRole::System,
+            content: sum_sys_prompt,
+            images: Vec::new(),
+        },
+        PromptMessage {
+            role: MessageRole::User,
+            content: sum_context,
+            images: Vec::new(),
+        },
+    ];
+
+    let provider = ProviderKind::from_setting(&settings.api_provider);
+    let sum_req = GenerationRequest {
+        provider,
+        raw_provider_id: settings.api_provider.clone(),
+        endpoint: settings.api_endpoint.clone(),
+        api_key: api_key.clone(),
+        model: settings.model.clone(),
+        temperature: settings.temperature.min(0.35),
+        max_tokens: settings.max_tokens.clamp(600, 1200),
+        max_context_tokens: settings.max_context_tokens,
+        messages: sum_messages,
+        raw_prompt: None,
+        sampler: Some(formatting.sampler.clone()),
+        stop_strings: Vec::new(),
+        request_reasoning: false,
+        reasoning_effort: "low".to_string(),
+    };
+
+    emit_prog(16, "1/2 Summarizing story context into detailed Story Summary…");
+    let (tx1, rx1) = watch::channel(false);
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = Some(tx1);
+    }
+    let mut sum_chars: usize = 0;
+    let mut last_pct: u8 = 16;
+    let sum_res = stream_completion(&state.http, &sum_req, rx1, |delta| {
+        sum_chars += delta.chars().count();
+        let pct = (18 + (((sum_chars as f32 / 1400.0).min(1.0)) * 34.0) as u8).min(52);
+        if pct > last_pct {
+            last_pct = pct;
+            emit_prog(
+                pct,
+                &format!("1/2 Summarizing story context (~{} tok)…", (sum_chars / 4).max(1)),
+            );
+        }
+    })
+    .await;
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = None;
+    }
+    let sum_out = match sum_res {
+        Ok(out) if out.aborted => return Err("Wipe & Continue stopped".to_string()),
+        Ok(out) => out,
+        Err(LlmError::Aborted) => return Err("Wipe & Continue stopped".to_string()),
+        Err(err) => return Err(err.to_string()),
+    };
+    let detailed_summary = post_process_reply(
+        &strip_reasoning_blocks(&sum_out.text, rsn_pre, rsn_suf),
+        &formatting,
+    )
+    .trim()
+    .to_string();
+    if detailed_summary.is_empty() {
+        return Err("Model returned an empty story summary.".to_string());
+    }
+
+    emit_prog(56, "2/2 Preparing wiped chat & generating opening continuation…");
+    let mut new_transcript = ChatTranscript {
+        header: orig_transcript.header.clone(),
+        messages: Vec::new(),
+    };
+    new_transcript.header.create_date = chrono::Utc::now().to_rfc3339();
+    new_transcript.set_summary(&detailed_summary);
+    let prev_title = new_transcript.chat_title().trim().to_string();
+    let next_title = if prev_title.is_empty() {
+        "Continued Chat".to_string()
+    } else if prev_title.ends_with("(Continued)") {
+        prev_title
+    } else {
+        format!("{prev_title} (Continued)")
+    };
+    new_transcript.set_chat_title(&next_title);
+
+    // Build handoff prompt transcript with the detailed Story Summary + last exchange bridge
+    let tail_msgs: Vec<String> = orig_transcript
+        .messages
+        .iter()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .filter_map(|m| {
+            let txt = strip_reasoning_blocks(&m.mes, rsn_pre, rsn_suf).trim().to_string();
+            if txt.is_empty() {
+                None
+            } else {
+                Some(format!("{}: {}", m.name, txt))
+            }
+        })
+        .collect();
+    let ended_on_user = orig_transcript
+        .messages
+        .last()
+        .is_some_and(|m| m.role() == MessageRole::User);
+
+    let mut handoff_transcript = new_transcript.clone();
+    let handoff_instruction = if ended_on_user {
+        format!(
+            "[Previous Chat Handoff — Final Exchange]\n{}\n\n[Instruction] Respond directly in-character as {} to {}'s latest message above, picking up the scene seamlessly with full continuity.",
+            tail_msgs.join("\n\n"),
+            card.data.name,
+            settings.user_name
+        )
+    } else {
+        format!(
+            "[Previous Chat Handoff — Final Exchange]\n{}\n\n[Instruction] Continue the story seamlessly in-character as {} right after the final exchange above, advancing the scene naturally so {} can reply next without repeating what was already said.",
+            tail_msgs.join("\n\n"),
+            card.data.name,
+            settings.user_name
+        )
+    };
+    handoff_transcript.messages.push(ChatMessage::new(
+        MessageRole::System,
+        "System",
+        handoff_instruction,
+    ));
+
+    let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
+    let prompt_cfg = PromptAssemblyConfig {
+        system_prompt: settings.system_prompt.clone(),
+        user_name: settings.user_name.clone(),
+        persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
+        max_context_tokens: settings.max_context_tokens,
+        max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
+        formatting: Some(formatting.clone()),
+    };
+    let (messages, _) =
+        assemble_prompt_with_stats(&card, &extra_refs, &handoff_transcript, &prompt_cfg);
+    let macro_ctx =
+        MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
+    let use_text = formatting.use_text_completion
+        && st_llm::provider_supports_text_completion(&settings.api_provider);
+    let raw_prompt = if use_text {
+        Some(format_completion_prompt(&messages, &formatting, &macro_ctx))
+    } else {
+        None
+    };
+    let mut stop_strings = collect_stop_strings(&formatting, &macro_ctx);
+    for s in extra_stops {
+        if !s.is_empty() && !stop_strings.contains(&s) {
+            stop_strings.push(s);
+        }
+    }
+
+    let gen_req = GenerationRequest {
+        provider,
+        raw_provider_id: settings.api_provider.clone(),
+        endpoint: settings.api_endpoint.clone(),
+        api_key,
+        model: settings.model.clone(),
+        temperature: settings.temperature,
+        max_tokens: settings.max_tokens,
+        max_context_tokens: settings.max_context_tokens,
+        messages,
+        raw_prompt,
+        sampler: Some(formatting.sampler.clone()),
+        stop_strings,
+        request_reasoning: formatting.chat_settings.request_model_reasoning,
+        reasoning_effort: formatting.chat_settings.reasoning_effort.clone(),
+    };
+    let tokenizer_code = formatting.tokenizer;
+    let est_prompt_tokens: usize = gen_req
+        .messages
+        .iter()
+        .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
+        .sum();
+
+    let started = std::time::Instant::now();
+    let (tx2, rx2) = watch::channel(false);
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = Some(tx2);
+    }
+    let mut gen_chars: usize = 0;
+    let mut last_gen_pct: u8 = 58;
+    let gen_res = stream_completion(&state.http, &gen_req, rx2, |delta| {
+        gen_chars += delta.chars().count();
+        let pct = (60 + (((gen_chars as f32 / 1200.0).min(1.0)) * 34.0) as u8).min(94);
+        if pct > last_gen_pct {
+            last_gen_pct = pct;
+            emit_prog(
+                pct,
+                &format!("2/2 Writing seamless opening reply (~{} tok)…", (gen_chars / 4).max(1)),
+            );
+        }
+    })
+    .await;
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = None;
+    }
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let gen_out = match gen_res {
+        Ok(out) if out.aborted => return Err("Wipe & Continue stopped".to_string()),
+        Ok(out) => out,
+        Err(LlmError::Aborted) => return Err("Wipe & Continue stopped".to_string()),
+        Err(err) => return Err(err.to_string()),
+    };
+
+    let reply_text = post_process_reply(&gen_out.text, &formatting);
+    let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
+    let prompt_tok = gen_out.usage.prompt_tokens.unwrap_or(est_prompt_tokens as u32);
+    let comp_tok = gen_out.usage.completion_tokens.unwrap_or(est_comp);
+    let total_tok = gen_out.usage.total_tokens.unwrap_or(prompt_tok + comp_tok);
+    let is_estimated =
+        gen_out.usage.prompt_tokens.is_none() && gen_out.usage.completion_tokens.is_none();
+    let trace_val = build_trace_value(
+        &settings.model,
+        &settings.api_provider,
+        prompt_tok,
+        comp_tok,
+        total_tok,
+        settings.max_context_tokens,
+        is_estimated,
+        elapsed_ms,
+    );
+
+    record_assistant_reply(
+        &mut new_transcript,
+        &card.data.name,
+        character_file.as_deref(),
+        reply_text,
+        trace_val,
+        false,
+    );
+
+    emit_prog(97, "Saving wiped continuation chat…");
+    let new_chat_file = format!(
+        "wiped_{}.jsonl",
+        chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%3f")
+    );
+    {
+        let store = state.store.lock().map_err(map_err)?;
+        save_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &new_chat_file,
+            &new_transcript,
+        )?;
+        if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty())
+            && let Ok(mut grp) = store.get_group(gid)
+        {
+            grp.chat_file = new_chat_file.clone();
+            let _ = store.save_group(grp);
+        }
+    }
+    emit_prog(100, "Done!");
+
+    Ok(ForkChatResult {
+        chat_file: new_chat_file,
+        transcript: new_transcript,
+    })
+}
+
 #[tauri::command]
 fn toggle_message_hidden(
     state: State<AppState>,
@@ -3774,6 +4201,8 @@ fn main() {
             set_chat_lorebook_prefs,
             delete_chat,
             delete_multiple_chats,
+            fork_chat,
+            wipe_and_continue_chat,
             load_chat,
             append_user_message,
             upload_chat_image,

@@ -101,6 +101,24 @@ function makeReadableContrast([r, g, b]) {
     return hslToHex(h, nSat, nLum);
 }
 
+function makeBoldContrast(hex) {
+    const [r, g, b] = hexToRgb(hex);
+    const [h, s, l] = rgbToHsl(r, g, b);
+    if (l > 0.8) {
+        return hslToHex(h, Math.min(1, s + 0.14), Math.max(0.54, l - 0.18));
+    }
+    return hslToHex(h, Math.min(1, s + 0.12), Math.min(0.92, l + 0.16));
+}
+
+function makeSubtleContrast(hex) {
+    const [r, g, b] = hexToRgb(hex);
+    const [h, s, l] = rgbToHsl(r, g, b);
+    if (l > 0.8) {
+        return hslToHex(h, Math.min(1, s + 0.08), Math.max(0.62, l - 0.1));
+    }
+    return hslToHex(h, Math.min(1, s + 0.08), Math.min(0.88, l + 0.09));
+}
+
 function makeBubbleTint(hex, lightness = 0.16) {
     const [r, g, b] = hexToRgb(hex);
     const [h, s] = rgbToHsl(r, g, b);
@@ -252,7 +270,11 @@ export async function updateDialogueStyles() {
 
         const safeAttr = CSS.escape(uid);
         if ((target & COLOR_TARGET.QUOTED) === COLOR_TARGET.QUOTED) {
-            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q em, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q i, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q strong, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q b { color: ${color}; }`);
+            const boldColor = makeBoldContrast(color);
+            const emColor = makeSubtleContrast(color);
+            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q { color: ${color}; }`);
+            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q em, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q i { color: ${emColor}; }`);
+            rules.push(`#chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q strong, #chat .mes[${AUTHOR_ATTR}="${safeAttr}"] .mes_text q b { color: ${boldColor}; font-weight: 800; }`);
         }
         if ((target & COLOR_TARGET.BUBBLES) === COLOR_TARGET.BUBBLES) {
             const bubbleHex = makeBubbleTint(color, 0.16);

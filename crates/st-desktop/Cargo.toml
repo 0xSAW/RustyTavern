@@ -9,6 +9,7 @@ tauri-build.workspace = true
 
 [dependencies]
 base64.workspace = true
+chrono.workspace = true
 dirs-next.workspace = true
 reqwest.workspace = true
 serde.workspace = true
