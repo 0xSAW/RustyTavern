@@ -1,4 +1,4 @@
-//! SillyTavern-compatible macro substitution engine.
+//! Macro substitution engine.
 //!
 //! Supports core template macros such as `{{user}}`, `{{char}}`,
 //! `{{description}}`, `{{personality}}`, `{{scenario}}`, `{{persona}}`,
@@ -40,7 +40,7 @@ impl<'a> MacroContext<'a> {
     }
 }
 
-/// Expands SillyTavern `{{...}}` and legacy `<USER>` / `<BOT>` macros inside `input`.
+/// Expands `{{...}}` and legacy `<USER>` / `<BOT>` macros inside `input`.
 pub fn substitute_macros(input: &str, ctx: &MacroContext<'_>) -> String {
     let pre = if input.contains('<') {
         let tag_re = Regex::new(r"(?i)<(user|bot|char)>").expect("valid tag macro regex");

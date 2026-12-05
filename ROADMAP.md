@@ -1,6 +1,6 @@
 # RustyTavern Development Roadmap
 
-This project is structured as a phased, AI-implemented / human-directed port of SillyTavern to Rust.
+This project is structured as a phased Rust desktop & local server roleplay application.
 
 ## Phase 0 — Foundation & Tooling (Complete)
 - [x] Initialize Cargo workspace (`st-domain`, `st-server`) and Git repository.

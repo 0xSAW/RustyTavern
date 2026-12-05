@@ -1,11 +1,11 @@
 //! Model-family-aware token estimation & tokenizer abstractions.
 //!
-//! Maps SillyTavern's `tokenizer` selector codes (`0`, `1`, `12`, `13`, `15`, `17`, `18`, `99`)
+//! Maps numeric tokenizer selector codes (`0`, `1`, `12`, `13`, `15`, `17`, `18`, `99`)
 //! to subword-calibrated segmentation rules without external native tokenizer binaries.
 
 use serde::{Deserialize, Serialize};
 
-/// Tokenizer families matching SillyTavern's Advanced Formatting dropdown codes.
+/// Tokenizer families matching Advanced Formatting dropdown codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TokenizerKind {
     /// Fast fallback heuristic (`chars / 4 + 2`).
@@ -28,7 +28,7 @@ pub enum TokenizerKind {
 }
 
 impl TokenizerKind {
-    /// Converts a SillyTavern numeric tokenizer ID into a `TokenizerKind`.
+    /// Converts a numeric tokenizer ID into a `TokenizerKind`.
     pub fn from_code(code: i32) -> Self {
         match code {
             0 => Self::Estimated,

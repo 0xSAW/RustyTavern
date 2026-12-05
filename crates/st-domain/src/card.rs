@@ -1,4 +1,4 @@
-//! SillyTavern-compatible V1, V2, and V3 Character Card models.
+//! Standard V1, V2, and V3 Character Card models.
 
 use std::collections::BTreeMap;
 
@@ -285,7 +285,7 @@ impl CharacterCard {
         })
     }
 
-    /// Serializes this card as a SillyTavern-compatible V2 JSON envelope.
+    /// Serializes this card as a V2 JSON envelope.
     pub fn to_v2_json(&self) -> Result<String, DomainError> {
         let envelope = TavernCardEnvelope::V2OrV3 {
             spec: "chara_card_v2".to_string(),
@@ -295,7 +295,7 @@ impl CharacterCard {
         Ok(serde_json::to_string(&envelope)?)
     }
 
-    /// Serializes this card as a SillyTavern-compatible V3 JSON envelope.
+    /// Serializes this card as a V3 JSON envelope.
     pub fn to_v3_json(&self) -> Result<String, DomainError> {
         let envelope = TavernCardEnvelope::V2OrV3 {
             spec: "chara_card_v3".to_string(),

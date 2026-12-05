@@ -1,8 +1,7 @@
 /**
  * ═══════════════════════════════════════════════════════════════════
- *  RustyTavern — SAW MODERN UI Application Shell
- *  Combines st-character-manager (Fullscreen Manager, Detail Tabs,
- *  Tags, Personas, Gallery, Dialogs) with RustyTavern Chat Engine.
+ *  RustyTavern — Desktop Roleplay Client Shell
+ *  Fullscreen Manager, Detail Tabs, Tags, Personas, Gallery & Chat Engine.
  * ═══════════════════════════════════════════════════════════════════
  */
 
@@ -818,7 +817,7 @@ async function wipeAndContinueCurrentChat() {
         <div class="ccm-dlg-content ccm-dlg-left" style="max-width:440px">
             <h3 style="margin:0 0 8px">✨ Wipe Chat &amp; Continue with AI Summary</h3>
             <p class="ccm-muted" id="rt-wipe-status" style="margin:0 0 12px;font-size:0.84rem">
-                Preparing detailed Story Summary &amp; seamless continuation…
+                Summarizing previous context into Story Summary &amp; keeping last message…
             </p>
             <div class="ccm-cp-progress-wrap" style="margin-bottom:6px">
                 <div class="ccm-cp-progress-bar" id="rt-wipe-progress-bar" style="width:6%"></div>
@@ -844,7 +843,7 @@ async function wipeAndContinueCurrentChat() {
         document.body.classList.remove('rt-nav-locked');
         closeDialog();
         switchActiveTranscriptToNewFile(res.chat_file, res.transcript);
-        showToast('Started wiped chat with detailed Story Summary ✓');
+        showToast('Started wiped chat with Story Summary & last message ✓');
     } catch (err) {
         state.isSummarizingPersona = false;
         document.body.classList.remove('rt-nav-locked');

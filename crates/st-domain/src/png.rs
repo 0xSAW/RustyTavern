@@ -1,6 +1,5 @@
-//! Lossless PNG `tEXt` chunk reader/writer for SillyTavern `chara` and `ccv3` cards.
+//! Lossless PNG `tEXt` chunk reader/writer for `chara` and `ccv3` character cards.
 //!
-//! Matches `src/character-card-parser.js` in upstream SillyTavern:
 //! - Reading checks `ccv3` first, falling back to `chara`.
 //! - Writing strips existing `chara`/`ccv3` chunks and inserts both before `IEND`.
 

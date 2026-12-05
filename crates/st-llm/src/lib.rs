@@ -81,7 +81,7 @@ impl ProviderKind {
     }
 }
 
-/// Returns `true` if a raw SillyTavern/RustyTavern provider ID supports Text Completion (`/completions`).
+/// Returns `true` if a raw RustyTavern provider ID supports Text Completion (`/completions`).
 pub fn provider_supports_text_completion(raw: &str) -> bool {
     matches!(
         raw.trim().to_ascii_lowercase().as_str(),
@@ -208,7 +208,7 @@ fn apply_provider_auth_headers(
         || lower_ep.contains("featherless.ai")
     {
         builder = builder
-            .header("HTTP-Referer", "https://sillytavern.app")
+            .header("HTTP-Referer", "https://rustytavern.app")
             .header("X-Title", "RustyTavern");
     }
 

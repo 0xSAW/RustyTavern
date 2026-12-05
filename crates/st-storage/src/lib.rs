@@ -1,4 +1,4 @@
-//! SillyTavern-compatible filesystem storage for RustyTavern.
+//! Native filesystem storage for RustyTavern.
 //!
 //! Manages `data/<user>/characters`, `data/<user>/chats`, `data/<user>/worlds`,
 //! `data/<user>/backgrounds`, `data/<user>/User Avatars`, `data/<user>/images`,
@@ -206,7 +206,7 @@ pub struct MachineSecretsInfo {
     pub dev_override_providers: Vec<String>,
 }
 
-/// Curated tag definition mirroring SillyTavern's `tags` array.
+/// Curated tag definition stored in `tags`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TagDef {
     pub id: String,
@@ -231,7 +231,7 @@ pub struct PersonaConnection {
     pub id: String,
 }
 
-/// User persona profile mirroring SillyTavern's persona store.
+/// User persona profile stored in the user's persona store.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PersonaProfile {
     pub avatar_id: String,
@@ -273,7 +273,7 @@ pub struct PersonaSummary {
     pub is_default: bool,
 }
 
-/// SAW MODERN UI preferences persisted in `data/<handle>/ui_state.json`.
+/// UI preferences persisted in `data/<handle>/ui_state.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -486,7 +486,7 @@ pub struct UiState {
     pub prefs: UiPrefs,
 }
 
-/// Manages a SillyTavern-compatible `data/<handle>/` directory tree.
+/// Manages a user's `data/<handle>/` directory tree.
 #[derive(Debug, Clone)]
 pub struct UserStore {
     user_root: PathBuf,
@@ -1215,7 +1215,7 @@ impl UserStore {
             .ok_or(StorageError::InvalidPath(safe))
     }
 
-    /// Imports a SillyTavern World Info JSON string into `worlds/` (kept disabled until explicitly toggled ON).
+    /// Imports a World Info JSON string into `worlds/` (kept disabled until explicitly toggled ON).
     pub fn import_world_json(
         &self,
         file_name: &str,

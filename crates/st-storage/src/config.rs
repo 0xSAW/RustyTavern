@@ -1,4 +1,4 @@
-//! SillyTavern-compatible `config.yaml` loader, writer, and multi-user profile helpers.
+//! YAML `config.yaml` loader, writer, and multi-user profile helpers.
 
 use std::fs;
 use std::path::Path;
@@ -48,7 +48,7 @@ impl ServerConfig {
         Ok(Self::from_yaml_str(&raw))
     }
 
-    /// Parses SillyTavern-style `config.yaml` key/value lines safely with defaults.
+    /// Parses `config.yaml` key/value lines safely with defaults.
     pub fn from_yaml_str(raw: &str) -> Self {
         let mut cfg = Self::default();
         let mut section: Option<&str> = None;
@@ -134,7 +134,7 @@ impl ServerConfig {
         cfg
     }
 
-    /// Serializes `ServerConfig` into SillyTavern-compatible `config.yaml` text.
+    /// Serializes `ServerConfig` into `config.yaml` text.
     pub fn to_yaml_string(&self) -> String {
         let wl = if self.whitelist.is_empty() {
             "  - 127.0.0.1".to_string()
