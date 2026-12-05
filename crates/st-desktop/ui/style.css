@@ -1,6 +1,6 @@
 /* ═══════════════════════════════════════════════════════════════
-   RustyTavern — SAW MODERN UI (Ported from st-character-manager)
-   Fullscreen-first · Dark ST palette · Full-res cards · Clean nav
+   RustyTavern — Desktop UI Stylesheet
+   Fullscreen-first · Dark palette · Full-res cards · Clean nav
    ═══════════════════════════════════════════════════════════════ */
 
 :root {
@@ -1014,7 +1014,7 @@ body.ccm-sidebar-right:not(.ccm-sidebar-autohide) #sheld { left: 0 !important; r
 }
 .rt-stop-btn:hover { background: var(--ccm-red); color: #fff; }
 
-/* ── SillyTavern-Style Drawers ────────────────────────────────── */
+/* ── Settings & Connection Drawers ────────────────────────────── */
 #top-settings-holder {
     position: fixed;
     top: 0; left: 64px; right: 0;

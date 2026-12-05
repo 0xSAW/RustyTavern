@@ -1,8 +1,8 @@
 /**
  * ═══════════════════════════════════════════════════════════════════
- *  UI Rework Module (Ported from st-character-manager/ui-rework.js)
- *  - Instagram-style expandable left icon sidebar (#ccm-sidebar)
- *  - Reworked Main Menu (#ccm-main-menu) with per-character grouped chats
+ *  UI Layout & Navigation Module
+ *  - Expandable left/right icon sidebar (#ccm-sidebar)
+ *  - Home Screen (#ccm-main-menu) with per-character grouped chats
  *    and multi-select bulk deletion
  *  - Zoomed Avatar viewer (draggable + scroll-wheel zoom)
  * ═══════════════════════════════════════════════════════════════════

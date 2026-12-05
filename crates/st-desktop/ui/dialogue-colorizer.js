@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════════════
- *  Dialogue Colorizer Module (Ported from st-character-manager)
+ *  Dialogue Colorizer Module
  *  - Per-character AND per-persona dialogue color overrides + auto avatar extraction
  *  - Watches #chat messages and styles quoted dialogue / chat bubbles
  * ═══════════════════════════════════════════════════════════════════

@@ -1,4 +1,4 @@
-//! SillyTavern-compatible `.jsonl` chat transcript parser and serializer.
+//! Standard `.jsonl` chat transcript parser and serializer.
 //!
 //! Line 0 stores `ChatHeader` (`chat_metadata`, `user_name`, `character_name`).
 //! Lines 1..N store `ChatMessage` records.
@@ -30,7 +30,7 @@ pub struct QuickMemoryItem {
     pub lock_from_compact: bool,
 }
 
-/// Metadata header on line 0 of a SillyTavern `.jsonl` chat file.
+/// Metadata header on line 0 of a `.jsonl` chat file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ChatHeader {
     #[serde(default)]
@@ -43,7 +43,7 @@ pub struct ChatHeader {
     pub chat_metadata: BTreeMap<String, Value>,
 }
 
-/// A single message entry in a SillyTavern `.jsonl` chat history.
+/// A single message entry in a `.jsonl` chat history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChatMessage {
     pub name: String,
@@ -339,7 +339,7 @@ impl ChatTranscript {
         }
     }
 
-    /// Parses a SillyTavern `.jsonl` string into a `ChatTranscript`.
+    /// Parses a `.jsonl` string into a `ChatTranscript`.
     pub fn from_jsonl(input: &str) -> Result<Self, DomainError> {
         let mut lines = input
             .lines()
@@ -369,7 +369,7 @@ impl ChatTranscript {
         Ok(Self { header, messages })
     }
 
-    /// Serializes the transcript back into SillyTavern-compatible `.jsonl`.
+    /// Serializes the transcript back into `.jsonl`.
     pub fn to_jsonl(&self) -> Result<String, DomainError> {
         let mut out = String::new();
         out.push_str(&serde_json::to_string(&self.header)?);

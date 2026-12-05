@@ -1,12 +1,12 @@
 /**
  * ═══════════════════════════════════════════════════════════════════
- *  SillyTavern Drawers + Advanced Text Formatting & Local LLM Profiles
+ *  Drawers, Advanced Text Formatting & Local LLM Profiles
  *  - Generation & Sampler Profiles (#left-nav-panel)
- *  - API Connections & Local LLM Quick-Fill (#rm_api_block)
+ *  - API Connections (#rm_api_block)
  *  - Full 3-Column Advanced Formatting (#AdvancedFormatting)
  *  - World Info (#WorldInfo)
  *  - Backgrounds (#Backgrounds)
- *  - Extensions & SAW MODERN UI Options (#rm_extensions_block)
+ *  - Extensions & UI Options (#rm_extensions_block)
  * ═══════════════════════════════════════════════════════════════════
  */
 

@@ -1,4 +1,4 @@
-//! SillyTavern-compatible Advanced Text Formatting, Instruct Mode,
+//! Advanced Text Formatting, Instruct Mode,
 //! Context Templates, System Prompt presets, Reasoning, and Local LLM
 //! Sampler Profiles.
 
@@ -159,7 +159,7 @@ pub struct ReasoningPreset {
     pub separator: String,
 }
 
-/// Local LLM sampler parameters matching SillyTavern's `textgen` presets.
+/// Local LLM sampler parameters for `textgen` presets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SamplerProfile {
@@ -206,7 +206,7 @@ impl Default for SamplerProfile {
     }
 }
 
-/// A single prompt or marker block extracted from a SillyTavern Chat Completion preset (`openai/*.json`).
+/// A single prompt or marker block extracted from a Chat Completion preset (`openai/*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatPromptEntry {
     pub identifier: String,
@@ -239,7 +239,7 @@ fn default_injection_depth() -> i32 {
     4
 }
 
-/// Chat Completion-specific behavior settings matching SillyTavern `openai/*.json`.
+/// Chat Completion-specific behavior settings (`openai/*.json`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ChatCompletionSettings {
@@ -399,7 +399,7 @@ impl Default for AdvancedFormattingConfig {
     }
 }
 
-/// Inputs used to evaluate a SillyTavern `ContextTemplate.story_string`.
+/// Inputs used to evaluate a `ContextTemplate.story_string`.
 #[derive(Debug, Clone, Default)]
 pub struct StoryStringParts<'a> {
     pub anchor_before: &'a str,
@@ -416,7 +416,7 @@ pub struct StoryStringParts<'a> {
     pub user_name: &'a str,
 }
 
-/// Evaluates SillyTavern's Handlebars-style `{{#if field}}...{{/if}}` and
+/// Evaluates Handlebars-style `{{#if field}}...{{/if}}` and
 /// `{{field}}` placeholders in `template`.
 pub fn render_story_string(template: &str, parts: &StoryStringParts<'_>) -> String {
     let fields: [(&str, &str); 13] = [
@@ -497,7 +497,7 @@ fn format_seq(seq: &str, wrap: bool, macro_replace: bool, macro_ctx: &MacroConte
 }
 
 /// Formats an assembled prompt (`PromptMessage` list) into a raw Text Completion string
-/// using SillyTavern's `InstructTemplate` & `ContextTemplate` for local LLM backends.
+/// using `InstructTemplate` & `ContextTemplate` for local LLM backends.
 pub fn format_completion_prompt(
     messages: &[PromptMessage],
     fmt: &AdvancedFormattingConfig,
@@ -718,7 +718,7 @@ pub fn strip_reasoning_blocks(text: &str, custom_prefix: &str, custom_suffix: &s
     out.trim().to_string()
 }
 
-/// Applies SillyTavern output cleanup rules (single line, collapse newlines,
+/// Applies output cleanup rules (single line, collapse newlines,
 /// trim spaces, and trim incomplete trailing sentences) while preserving any
 /// leading `<think>...</think>` reasoning block intact.
 pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {

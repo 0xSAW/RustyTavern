@@ -1,6 +1,6 @@
 # RustyTavern
 
-> A fast, single-binary Rust port of [SillyTavern](https://github.com/SillyTavern/SillyTavern) built with **Tauri v2**, **Axum**, and **Vanilla ES Modules** — engineered for low memory footprint, zero Node.js runtime dependencies, instant UI navigation, and modern aesthetics.
+> A fast, single-binary Rust roleplay desktop & local server application built with **Tauri v2**, **Axum**, and **Vanilla ES Modules** — engineered for low memory footprint, zero Node.js runtime dependencies, instant UI navigation, and modern aesthetics.
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
@@ -13,7 +13,7 @@
 
 - **Zero Runtime Bloat:** Compiles to native Rust binaries (`st-desktop` & `st-server`). No Node.js, `npm`, or `node_modules` required to run.
 - **Responsive UI & Low Resource Usage:** Async `spawn_blocking` storage IPC, O(1) streaming `.jsonl` chat indexing, lazy async image decoding, client-side WebP attachment optimization, and `requestAnimationFrame`-coalesced token streaming.
-- **Full SillyTavern Data Compatibility:** Supports `config.yaml`, V1/V2/V3 PNG character cards (`chara` / `ccv3` `tEXt` chunks), `.jsonl` transcripts, World Info lorebooks, and official Context / Instruct / System Prompt / Reasoning / OpenAI / TextGen presets.
+- **Standard Roleplay Data Format Support:** Supports `config.yaml`, V1/V2/V3 PNG character cards (`chara` / `ccv3` `tEXt` chunks), `.jsonl` transcripts, World Info lorebooks, and Context / Instruct / System Prompt / Reasoning / OpenAI / TextGen presets.
 - **Per-Machine Secret Isolation:** API keys are stored per host under `machines/<machine_id>/secrets.json` (plus optional untracked `secrets.local.json` / env overrides), keeping user sync folders safe to back up or share.
 
 ---
@@ -29,7 +29,7 @@
 - **Text-to-Speech (TTS) & Alerts:** Read replies aloud via System Web Speech voices or OpenAI-compatible `/v1/audio/speech` endpoints (with Auto-Read & voice/rate settings), plus customizable unfocused desktop alerts and completion sounds.
 
 ### Prompt Engine, Tokenizers & Local RAG
-- **Full SillyTavern Prompt Pipeline:** Bundled 96+ presets, editable OpenAI Chat Completion prompt marker tables (`main`, `charDescription`, `worldInfoBefore/After`, `chatHistory`, `jailbreak`, depth injections), and 3-column Advanced Text Formatting (Context, Instruct, System Prompt, Stop Strings, Reasoning).
+- **Full Prompt Pipeline:** Bundled 96+ presets, editable OpenAI Chat Completion prompt marker tables (`main`, `charDescription`, `worldInfoBefore/After`, `chatHistory`, `jailbreak`, depth injections), and 3-column Advanced Text Formatting (Context, Instruct, System Prompt, Stop Strings, Reasoning).
 - **Model-Family Tokenizers:** `BestMatch`, `DeepSeek V3`, `Qwen`, `Gemma / Gemini`, `Llama 3`, `Mistral Nemo`, and `OpenAI` calibrated token counters wired to prompt budgeting and live top-bar stats.
 - **Opt-In Global Lorebooks & Vector RAG:** Keyword/regex recursive World Info scanner (strictly opt-in so unused lorebooks never bloat prompts) plus pure-Rust TF-IDF + char-trigram cosine RAG recall (`[Recalled Memory]`).
 - **Reasoning Controls:** Model reasoning toggle + `auto`, `low`, `medium`, `high`, and `xhigh` (Maximum) effort mapping across supported APIs.
@@ -40,7 +40,7 @@
 
 ### Customizable Desktop & Server Workspace
 - **Flexible Navigation & Display:** Switch navigation sidebar between **Left** and **Right** with mouse-proximity **Auto-Hide**, toggle **Fullscreen (`F11`)**, live top-bar **PC Clock** (`12h`/`24h`), customizable **Background Dim & Blur** filters, and **UI Feature Visibility** switches (show/hide TTS, image attach, and image-gen icons).
-- **Browser & Multi-User Modes:** Full `config.yaml` support with Settings user-profile switching (`data/<user>/...`), non-destructive SillyTavern Porter, and standalone `st-server` HTTP/static UI mode (`--server` / `--port`).
+- **Browser & Multi-User Modes:** Full `config.yaml` support with Settings user-profile switching (`data/<user>/...`), non-destructive external data importer, and standalone `st-server` HTTP/static UI mode (`--server` / `--port`).
 - **Browser-Style Controls:** `Esc` closes modals/drawers/chat back to Home, `Mouse4` navigates back step-by-step, and `F11` toggles fullscreen.
 
 ---
@@ -50,7 +50,7 @@
 | Crate | Responsibility |
 | :--- | :--- |
 | [st-domain](./crates/st-domain) | Pure domain models, PNG `chara`/`ccv3` metadata codecs, `.jsonl` transcripts, macros, World Info scanner, RAG cosine search, model-family tokenizers, and prompt assembly |
-| [st-storage](./crates/st-storage) | SillyTavern-compatible atomic storage (`config.yaml`, `data/<user>/...`, `GroupProfile`, presets, per-machine `secrets.json`, non-destructive importer) |
+| [st-storage](./crates/st-storage) | Atomic filesystem storage (`config.yaml`, `data/<user>/...`, `GroupProfile`, presets, per-machine `secrets.json`, non-destructive importer) |
 | [st-llm](./crates/st-llm) | Unified async SSE streaming client, Chat & native Text Completion adapters, multimodal Vision payloads, Image Gen, and TTS speech synthesis |
 | [st-desktop](./crates/st-desktop) | Tauri v2 desktop binary (`--server` / `--port` launcher flags) and lightweight modular frontend (`crates/st-desktop/ui/`) |
 | [st-server](./crates/st-server) | Standalone Axum HTTP server (`config.yaml`, multi-user routes, REST endpoints, static UI serving) |
@@ -63,7 +63,7 @@
 | :--- | :--- | :--- | :---: |
 | **Phase 0** | Foundation & Tooling | Complete | `4 / 4` |
 | **Phase 1** | Storage, `config.yaml` & Multi-User Compatibility | Complete | `4 / 4` |
-| **Phase 2** | Desktop App Shell (Tauri v2), Groups & Modern UI | Complete | `3 / 3` |
+| **Phase 2** | Desktop App Shell (Tauri v2), Groups & Desktop UI | Complete | `3 / 3` |
 | **Phase 3** | Prompt Engine, Lorebooks, Tokenizers & RAG | Complete | `4 / 4` |
 | **Phase 4** | LLM API Connectors (Chat & Text Completion) | Complete | `3 / 3` |
 | **Phase 5** | Mode Launcher, Extras & Release CI | In Progress | `3 / 4` |

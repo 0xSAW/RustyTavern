@@ -1,4 +1,4 @@
-//! World Info / Lorebook scanner matching SillyTavern's keyword,
+//! World Info / Lorebook scanner with keyword,
 //! selective-logic, regex, recursion, and token-budget rules.
 
 use std::collections::{BTreeMap, HashSet};
@@ -18,7 +18,7 @@ pub enum LorebookPosition {
     AfterChar,
 }
 
-/// Standalone SillyTavern `worlds/*.json` lorebook file schema.
+/// Standalone `worlds/*.json` lorebook file schema.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct WorldInfoBook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,7 +116,7 @@ pub fn scan_lorebooks(
     }
 
     // Higher insertion_order / priority gets placed later or prioritized deterministically;
-    // SillyTavern sorts higher order first when budgeting.
+    // Sort higher insertion order first when budgeting.
     all_entries.sort_by(|a, b| {
         b.0.insertion_order
             .cmp(&a.0.insertion_order)
@@ -220,7 +220,7 @@ fn key_matches(raw_key: &str, haystack: &str, case_sensitive: bool) -> bool {
         return false;
     }
 
-    // Support SillyTavern `/pattern/flags` regex keys.
+    // Support `/pattern/flags` regex keys.
     if let Some(rest) = trimmed.strip_prefix('/')
         && let Some((pattern, flags)) = rest.rsplit_once('/')
     {

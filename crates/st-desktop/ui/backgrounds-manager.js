@@ -1,6 +1,6 @@
 /**
  * ═══════════════════════════════════════════════════════════════════
- *  Per-Character & Global Background Manager (Ported from st-character-manager)
+ *  Per-Character & Global Background Manager
  * ═══════════════════════════════════════════════════════════════════
  */
 

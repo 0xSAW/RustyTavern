@@ -1,6 +1,6 @@
 //! Core domain models and format parsers for RustyTavern.
 //!
-//! Mirrors SillyTavern's V1/V2/V3 character card specs, PNG `chara`/`ccv3`
+//! Implements V1/V2/V3 character card specs, PNG `chara`/`ccv3`
 //! chunk embedding, `.jsonl` chat transcripts, macro substitution, World Info
 //! scanning, and prompt assembly in pure Rust.
 
