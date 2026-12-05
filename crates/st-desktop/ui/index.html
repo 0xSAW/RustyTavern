@@ -1082,6 +1082,28 @@
 
       <div class="rt-chat-right-cluster">
         <div id="rt-group-turn-bar" class="rt-chat-pill rt-group-bar hidden"></div>
+        <div id="rt-fork-wrap" class="rt-fork-wrap">
+          <button type="button" id="rt-fork-pill" class="rt-chat-pill rt-fork-pill" aria-haspopup="true" aria-expanded="false" title="Fork or Wipe &amp; Continue Chat">
+            <span id="rt-fork-icon" class="rt-fork-icon"></span>
+            <span class="rt-fork-label-slide">Fork</span>
+          </button>
+          <div id="rt-fork-popover" class="rt-fork-popover hidden" role="menu" aria-label="Fork Options">
+            <button type="button" id="rt-fork-last-btn" class="rt-fork-opt" role="menuitem">
+              <span class="rt-fork-opt-ico" id="rt-fork-opt-ico-1"></span>
+              <div class="rt-fork-opt-body">
+                <strong>Fork Chat</strong>
+                <small>Duplicate chat &amp; continue from last message</small>
+              </div>
+            </button>
+            <button type="button" id="rt-wipe-continue-btn" class="rt-fork-opt rt-fork-opt-wipe" role="menuitem">
+              <span class="rt-fork-opt-ico">✨</span>
+              <div class="rt-fork-opt-body">
+                <strong>Wipe &amp; Continue (AI Summary)</strong>
+                <small>Start a fresh chat with detailed Story Summary &amp; AI opening</small>
+              </div>
+            </button>
+          </div>
+        </div>
         <div id="rt-chat-clock" class="rt-chat-pill rt-clock-pill" title="Local PC Time"></div>
       </div>
     </header>
