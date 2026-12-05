@@ -85,6 +85,7 @@ const state = {
     isImpersonating: false,
     impersonateRaw: '',
     isSummarizing: false,
+    isSummarizingPersona: false,
     summarizeRaw: '',
     autoModeActive: false,
     autoModeRemaining: 0,
@@ -3310,6 +3311,9 @@ async function undoLastQuickDelete() {
 }
 
 function navigateBackOneStep({ closeTransientOnly = false } = {}) {
+    if (state.isSummarizingPersona) {
+        return true;
+    }
     if (document.getElementById('rt-color-popover')) {
         closeColorPopover();
         return true;
@@ -3373,6 +3377,7 @@ function navigateBackOneStep({ closeTransientOnly = false } = {}) {
 }
 
 function navigateForwardOneStep() {
+    if (state.isSummarizingPersona) return true;
     if (!navForwardStack.length) return false;
     const current = captureNavSnapshot();
     const target = navForwardStack.pop();
@@ -4815,10 +4820,13 @@ function showDialog(html, wide = false) {
     box.innerHTML = html;
     dlg.classList.remove('ccm-dialog-hidden');
     makeDialogBoxDraggable(box);
-    dlg.querySelector('.ccm-dialog-backdrop').addEventListener('click', closeDialog, { once: true });
+    dlg.querySelector('.ccm-dialog-backdrop').addEventListener('click', () => {
+        if (!state.isSummarizingPersona) closeDialog();
+    });
 }
 
 function closeDialog() {
+    if (state.isSummarizingPersona) return;
     closeColorPopover();
     document.getElementById('ccm-dialog')?.classList.add('ccm-dialog-hidden');
 }
@@ -5085,14 +5093,19 @@ function showCreateCharacterDialog() {
 function showCreatePersonaDialog(preloadedCardFile = null) {
     showDialog(`
         <div class="ccm-dlg-content ccm-dlg-left">
-            <h3 style="margin-bottom:10px">✨ Create New Persona</h3>
+            <h3 style="margin-bottom:10px">${preloadedCardFile ? '✨ Import Persona From Card' : '✨ Create New Persona'}</h3>
             <div class="ccm-cp-ai-box" id="ccm-cp-ai-box">
-                <div class="ccm-cp-ai-info">
-                    <strong>✨ AI Card-to-Persona Summarizer</strong>
-                    <span class="ccm-muted" id="ccm-cp-ai-status">Drop or pick a Character Card (.png / .json) to extract appearance &amp; subtle demeanor.</span>
+                <div class="ccm-cp-ai-top">
+                    <div class="ccm-cp-ai-info">
+                        <strong>✨ AI Card-to-Persona Summarizer</strong>
+                        <span class="ccm-muted" id="ccm-cp-ai-status">${preloadedCardFile ? `Preparing "${esc(preloadedCardFile.name)}"…` : 'Drop or pick a Character Card (.png / .json) to extract appearance &amp; subtle demeanor.'}</span>
+                    </div>
+                    ${preloadedCardFile ? '' : '<button type="button" id="ccm-cp-ai-pick" class="ccm-btn-xs">📄 Pick Card</button>'}
+                    <input type="file" id="ccm-cp-ai-file" accept=".png,.json" style="display:none" />
                 </div>
-                <button type="button" id="ccm-cp-ai-pick" class="ccm-btn-xs">📄 Pick Card</button>
-                <input type="file" id="ccm-cp-ai-file" accept=".png,.json" style="display:none" />
+                <div class="ccm-cp-progress-wrap hidden" id="ccm-cp-progress-wrap">
+                    <div class="ccm-cp-progress-bar" id="ccm-cp-progress-bar"></div>
+                </div>
             </div>
             <div class="ccm-create-form">
                 <label class="ccm-form-label">Persona Name *<input type="text" id="ccm-cp-name" class="ccm-field-input" /></label>
@@ -5112,6 +5125,37 @@ function showCreatePersonaDialog(preloadedCardFile = null) {
     const aiBox = document.getElementById('ccm-cp-ai-box');
     const pickBtn = document.getElementById('ccm-cp-ai-pick');
     const cardFileInp = document.getElementById('ccm-cp-ai-file');
+    const progWrap = document.getElementById('ccm-cp-progress-wrap');
+    const progBar = document.getElementById('ccm-cp-progress-bar');
+
+    const setFormLocked = (locked) => {
+        state.isSummarizingPersona = locked;
+        document.body.classList.toggle('rt-nav-locked', locked);
+        for (const id of ['ccm-cp-name', 'ccm-cp-title', 'ccm-cp-avatar', 'ccm-cp-desc', 'ccm-cp-submit', 'ccm-cp-cancel']) {
+            const el = document.getElementById(id);
+            if (el) el.disabled = locked;
+        }
+        if (pickBtn) pickBtn.disabled = locked;
+    };
+
+    const setProgress = (pct, text = null) => {
+        if (progWrap && progBar) {
+            progWrap.classList.remove('hidden');
+            progBar.style.width = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+        }
+        if (text && statusEl) statusEl.textContent = text;
+    };
+
+    const stopProgress = (success = true) => {
+        if (!progWrap || !progBar) return;
+        if (success) {
+            progBar.style.width = '100%';
+            setTimeout(() => progWrap.classList.add('hidden'), 450);
+        } else {
+            progWrap.classList.add('hidden');
+            progBar.style.width = '0%';
+        }
+    };
 
     const runCardSummarize = async (file) => {
         if (!file) return;
@@ -5120,10 +5164,15 @@ function showCreatePersonaDialog(preloadedCardFile = null) {
             showToast('Please select a .png or .json character card', true);
             return;
         }
-        statusEl.textContent = `✨ AI is summarizing "${file.name}"…`;
         aiBox.classList.add('ccm-cp-ai-busy');
-        pickBtn.disabled = true;
+        setFormLocked(true);
+        setProgress(6, `Reading "${file.name}"…`);
+        let unlisten = null;
         try {
+            unlisten = await listen('persona-summarize-progress', (ev) => {
+                const p = ev.payload || {};
+                setProgress(p.percent ?? 30, p.stage || 'Summarizing…');
+            });
             let pngBytes = null;
             let jsonStr = null;
             if (lower.endsWith('.png')) {
@@ -5134,19 +5183,20 @@ function showCreatePersonaDialog(preloadedCardFile = null) {
             }
             const res = await invoke('summarize_card_to_persona', { pngBytes, jsonStr });
             const nameInp = document.getElementById('ccm-cp-name');
-            const titleInp = document.getElementById('ccm-cp-title');
             const descInp = document.getElementById('ccm-cp-desc');
             if (nameInp && res.name) nameInp.value = res.name;
-            if (titleInp && res.title && !titleInp.value.trim()) titleInp.value = res.title;
             if (descInp && res.description) descInp.value = res.description;
+            stopProgress(true);
             statusEl.textContent = `✓ Summarized "${res.name}"${pngBytes ? ' (card portrait attached)' : ''}`;
             showToast(`Persona summary ready for ${res.name} ✓`);
         } catch (err) {
+            stopProgress(false);
             statusEl.textContent = `Failed: ${err}`;
             showToast(`AI summarize failed: ${err}`, true);
         } finally {
+            if (unlisten) unlisten();
             aiBox.classList.remove('ccm-cp-ai-busy');
-            pickBtn.disabled = false;
+            setFormLocked(false);
         }
     };
 
@@ -5156,20 +5206,24 @@ function showCreatePersonaDialog(preloadedCardFile = null) {
         e.target.value = '';
         if (f) runCardSummarize(f);
     });
-    aiBox?.addEventListener('dragover', (e) => { e.preventDefault(); aiBox.classList.add('ccm-cp-ai-drag'); });
-    aiBox?.addEventListener('dragleave', () => aiBox.classList.remove('ccm-cp-ai-drag'));
-    aiBox?.addEventListener('drop', (e) => {
-        e.preventDefault();
-        aiBox.classList.remove('ccm-cp-ai-drag');
-        const f = e.dataTransfer?.files?.[0];
-        if (f) runCardSummarize(f);
-    });
+    if (!preloadedCardFile) {
+        aiBox?.addEventListener('dragover', (e) => { e.preventDefault(); aiBox.classList.add('ccm-cp-ai-drag'); });
+        aiBox?.addEventListener('dragleave', () => aiBox.classList.remove('ccm-cp-ai-drag'));
+        aiBox?.addEventListener('drop', (e) => {
+            e.preventDefault();
+            aiBox.classList.remove('ccm-cp-ai-drag');
+            const f = e.dataTransfer?.files?.[0];
+            if (f) runCardSummarize(f);
+        });
+    }
 
     if (preloadedCardFile) {
         runCardSummarize(preloadedCardFile);
     }
 
-    document.getElementById('ccm-cp-cancel').addEventListener('click', closeDialog);
+    document.getElementById('ccm-cp-cancel').addEventListener('click', () => {
+        if (!state.isSummarizingPersona) closeDialog();
+    });
     document.getElementById('ccm-cp-submit').addEventListener('click', async () => {
         const name = document.getElementById('ccm-cp-name').value.trim();
         if (!name) { showToast('Persona name is required', true); return; }

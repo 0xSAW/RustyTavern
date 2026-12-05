@@ -715,12 +715,30 @@ struct PersonaFromCardResult {
     description: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct PersonaProgressEvent {
+    percent: u8,
+    stage: String,
+}
+
 #[tauri::command]
 async fn summarize_card_to_persona(
+    app: AppHandle,
     state: State<'_, AppState>,
     png_bytes: Option<Vec<u8>>,
     json_str: Option<String>,
 ) -> Result<PersonaFromCardResult, String> {
+    let emit_prog = |percent: u8, stage: &str| {
+        let _ = app.emit(
+            "persona-summarize-progress",
+            PersonaProgressEvent {
+                percent,
+                stage: stage.to_string(),
+            },
+        );
+    };
+
+    emit_prog(10, "Reading character card metadata…");
     let card = if let Some(bytes) = png_bytes {
         st_domain::png::read_card_from_png(&bytes).map_err(map_err)?
     } else if let Some(raw_json) = json_str {
@@ -737,37 +755,40 @@ async fn summarize_card_to_persona(
         (settings, formatting, api_key)
     };
 
+    emit_prog(24, "Preparing physical & demeanor prompt…");
     let char_name = card.data.name.trim().to_string();
-    let mut card_source = format!("Character Name: {}\n", char_name);
+    let mut card_source = format!("Name: {}\n", char_name);
     if !card.data.description.trim().is_empty() {
         card_source.push_str(&format!("\nDescription:\n{}\n", card.data.description.trim()));
     }
     if !card.data.personality.trim().is_empty() {
         card_source.push_str(&format!("\nPersonality:\n{}\n", card.data.personality.trim()));
     }
-    if !card.data.scenario.trim().is_empty() {
-        card_source.push_str(&format!("\nScenario / Context:\n{}\n", card.data.scenario.trim()));
-    }
-    if !card.data.first_mes.trim().is_empty() {
-        let excerpt: String = card.data.first_mes.trim().chars().take(600).collect();
-        card_source.push_str(&format!("\nFirst Message Excerpt (for visual/demeanor cues):\n{}\n", excerpt));
+    if card.data.description.trim().is_empty()
+        && card.data.personality.trim().is_empty()
+        && !card.data.scenario.trim().is_empty()
+    {
+        card_source.push_str(&format!("\nContext:\n{}\n", card.data.scenario.trim()));
     }
     if !card.data.tags.is_empty() {
         card_source.push_str(&format!("\nTags: {}\n", card.data.tags.join(", ")));
     }
 
-    let sys_prompt = "You are an expert roleplay character-to-persona adapter. Convert the provided Character Card into a vivid, concise **User Persona** description.\n\n\
-STRICT GUIDELINES:\n\
-1. PRIORITIZE PHYSICAL APPEARANCE & PRESENCE (~75% of the summary):\n\
-   - Detail build, stature/height, facial features, eyes, hair, skin, posture, voice/aura, signature outfit/accessories, and notable visual traits (scars, markings, species features, etc.).\n\
-   - Give enough concrete visual detail so an AI roleplay partner can accurately see, describe, and react to this persona.\n\
-2. KEEP PERSONALITY LIGHT & FLEXIBLE (~25% subtle nods):\n\
-   - Do NOT lock the user into rigid behavior, dialogue rules, or strict personality mandates, because the player's own personality varies.\n\
-   - Instead, weave in brief, natural nods to their core vibe, temperament, or signature mannerisms (e.g., \"carries a quiet, observant air\" or \"quick with a dry smirk\") so the persona still feels close and faithful to the character.\n\
-3. FORMAT & TONE:\n\
-   - Write 1-2 tight, evocative paragraphs in natural third-person prose (~100-180 words).\n\
-   - Output ONLY the final Persona description text (no headers, no bullet points, no markdown labels, no OOC notes).\n\
-   - Match the primary language of the character card.";
+    let sys_prompt = "You are a concise profile extractor and editor. Your ONLY task is to distill the supplied character data into a static, factual **User Persona Reference Sheet**.\n\n\
+STRICT RULES:\n\
+- NEVER write a story, roleplay turn, scene narration, or present-tense action (no \"stands in...\", no \"glances at...\", no *asterisks*).\n\
+- NEVER write spoken dialogue or quotes (\"...\").\n\
+- Write an evergreen descriptive summary of who this person is and what they look like, NOT a moment in time.\n\n\
+REQUIRED STRUCTURE & FOCUS:\n\
+1. PHYSICAL APPEARANCE & VISUAL DETAILS (~75-80% of the summary):\n\
+   - Focus heavily on concrete visual traits: stature/build, apparent age, facial structure, eyes (color, heterochromia, markings), hair (color, length, style), skin, distinctive marks (moles, scars, tattoos), posture, voice quality, and typical clothing/outfit or signature gear.\n\
+2. SUBTLE PERSONALITY & DEMEANOR CUES (~20-25% of the summary):\n\
+   - Since the user controls how this persona acts, DO NOT impose rigid behavioral rules or scripted speech.\n\
+   - Instead, weave in brief, light nods to their baseline temperament, natural aura, or small mannerisms so the summary still feels true to the character.\n\
+3. FORMAT:\n\
+   - 1 to 2 clean, compact third-person paragraphs (~90-160 words).\n\
+   - Plain prose only: no markdown headers, no bullet lists, no meta-commentary.\n\
+   - Match the primary language of the source card.";
 
     let messages = vec![
         PromptMessage {
@@ -778,7 +799,7 @@ STRICT GUIDELINES:\n\
         PromptMessage {
             role: MessageRole::User,
             content: format!(
-                "Summarize this character card into a User Persona description following the guidelines:\n\n{}",
+                "[Character Data to Summarize]\n{}\n\nWrite ONLY the static physical-focused Persona description (no dialogue, no scene actions, no titles):",
                 card_source
             ),
             images: Vec::new(),
@@ -792,8 +813,8 @@ STRICT GUIDELINES:\n\
         endpoint: settings.api_endpoint.clone(),
         api_key,
         model: settings.model.clone(),
-        temperature: settings.temperature.min(0.6),
-        max_tokens: settings.max_tokens.max(512),
+        temperature: settings.temperature.min(0.35),
+        max_tokens: settings.max_tokens.clamp(256, 768),
         max_context_tokens: settings.max_context_tokens,
         messages,
         raw_prompt: None,
@@ -803,11 +824,36 @@ STRICT GUIDELINES:\n\
         reasoning_effort: "low".to_string(),
     };
 
-    let (_tx, rx) = watch::channel(false);
-    let output = stream_completion(&state.http, &llm_req, rx, |_| {})
-        .await
-        .map_err(|e| e.to_string())?;
+    emit_prog(28, "Waiting for AI model response…");
+    let (tx, rx) = watch::channel(false);
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = Some(tx);
+    }
+    let mut received_chars: usize = 0;
+    let mut last_emitted_pct: u8 = 28;
+    let result = stream_completion(&state.http, &llm_req, rx, |delta| {
+        received_chars += delta.chars().count();
+        let pct = (30 + (((received_chars as f32 / 750.0).min(1.0)) * 60.0) as u8).min(90);
+        if pct > last_emitted_pct || received_chars == delta.chars().count() {
+            last_emitted_pct = pct;
+            let est_tok = (received_chars / 4).max(1);
+            emit_prog(pct, &format!("Generating persona summary (~{est_tok} tok)…"));
+        }
+    })
+    .await;
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = None;
+    }
+    let output = match result {
+        Ok(out) if out.aborted => return Err("Persona summarization stopped".to_string()),
+        Ok(out) => out,
+        Err(LlmError::Aborted) => return Err("Persona summarization stopped".to_string()),
+        Err(err) => return Err(err.to_string()),
+    };
 
+    emit_prog(95, "Formatting persona description…");
     let cleaned = strip_reasoning_blocks(
         &output.text,
         formatting.reasoning.prefix.as_str(),
@@ -819,12 +865,7 @@ STRICT GUIDELINES:\n\
     if description.is_empty() {
         return Err("Model returned an empty persona summary.".to_string());
     }
-
-    let title = if !card.data.creator.trim().is_empty() {
-        format!("by {}", card.data.creator.trim())
-    } else {
-        String::new()
-    };
+    emit_prog(100, "Done!");
 
     Ok(PersonaFromCardResult {
         name: if char_name.is_empty() {
@@ -832,7 +873,7 @@ STRICT GUIDELINES:\n\
         } else {
             char_name
         },
-        title,
+        title: String::new(),
         description,
     })
 }
