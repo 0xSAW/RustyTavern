@@ -1,0 +1,501 @@
+/**
+ * ═══════════════════════════════════════════════════════════════════
+ *  Context inspector — read-only view of the prompt provenance trace
+ *  that the backend stores on every assistant reply
+ *  (`extra.context_trace`, restored per swipe).
+ *
+ *  - Nothing here talks to Tauri; callers pass in the trace object and
+ *    get back HTML strings, so the whole module is testable with jsdom.
+ *  - Every field is treated as optional: a partial trace, an old chat
+ *    with no trace, or a trace from a future version must never throw.
+ *  - Field names mirror `st_domain::ContextTrace`
+ *    (crates/st-domain/src/prompt.rs): mode, budget_tokens, used_tokens,
+ *    sections[{id,tokens}], lore[{book,entry_uid,title,source,position,
+ *    tokens,shortened}], dropped[{book,title,tokens,reason}],
+ *    recalled[{title,score}].
+ * ═══════════════════════════════════════════════════════════════════
+ */
+
+export const LORE_MODES = [
+    {
+        id: 'faithful',
+        label: 'Faithful',
+        desc: 'Keyword and constant triggers only — exactly what SillyTavern would inject.',
+    },
+    {
+        id: 'balanced',
+        label: 'Balanced',
+        desc: 'Keywords first, then up to a few high-scoring entries recalled from the chat so far.',
+    },
+    {
+        id: 'wide',
+        label: 'Wide',
+        desc: 'Balanced with a deeper scan and a larger lorebook budget — more recall, more tokens.',
+    },
+];
+
+const MODE_IDS = new Set(LORE_MODES.map((m) => m.id));
+const SOURCES = {
+    keyword: { label: 'keyword', title: 'Matched a keyword in the recent chat' },
+    constant: { label: 'constant', title: 'Always-on entry (constant)' },
+    semantic: { label: 'semantic', title: 'Recalled by similarity, no keyword match' },
+    recursive: { label: 'recursive', title: 'Pulled in by another entry’s text (recursion)' },
+    unknown: { label: 'unknown', title: 'Origin not reported by the backend' },
+};
+
+const SECTION_LABELS = {
+    main: 'System prompt',
+    charDescription: 'Character description',
+    charPersonality: 'Character personality',
+    charExamples: 'Example dialogue',
+    scenario: 'Scenario',
+    personaDescription: 'Persona',
+    worldInfoBefore: 'World info (before / persona)',
+    worldInfoAfter: 'World info (after / description)',
+    chatHistory: 'Chat history',
+    jailbreak: 'Post-history instructions',
+    quickMemories: 'Quick memories',
+    pinnedMemories: 'Pinned memories',
+    chatSummary: 'Story summary',
+    ragMemory: 'Recalled memories (RAG)',
+    characterPrompt: 'Card system prompt',
+};
+
+export function esc(value) {
+    return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+/** Coerces anything (missing key, string, garbage) to a known lore mode id. */
+export function normalizeLoreMode(value) {
+    const id = String(value ?? '').trim().toLowerCase();
+    return MODE_IDS.has(id) ? id : 'faithful';
+}
+
+export function modeLabel(value) {
+    const id = normalizeLoreMode(value);
+    return LORE_MODES.find((m) => m.id === id)?.label || 'Faithful';
+}
+
+export function modeDescription(value) {
+    const id = normalizeLoreMode(value);
+    return LORE_MODES.find((m) => m.id === id)?.desc || '';
+}
+
+function toCount(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) return 0;
+    return Math.round(n);
+}
+
+function toText(value, fallback = '') {
+    if (value === null || value === undefined) return fallback;
+    return String(value);
+}
+
+function toList(value) {
+    return Array.isArray(value) ? value : [];
+}
+
+function normalizeSource(value) {
+    const id = String(value ?? '').trim().toLowerCase();
+    return SOURCES[id] ? id : 'unknown';
+}
+
+function normalizePosition(value) {
+    const raw = String(value ?? '').trim().toLowerCase();
+    if (raw === 'before_char') return { id: 'before_char', label: 'before char' };
+    if (raw === 'after_char') return { id: 'after_char', label: 'after char' };
+    return { id: raw || 'unknown', label: raw ? raw.replace(/_/g, ' ') : 'unknown' };
+}
+
+export function sectionLabel(id) {
+    const key = String(id ?? '');
+    if (SECTION_LABELS[key]) return SECTION_LABELS[key];
+    if (!key) return 'Unnamed section';
+    const spaced = key
+        .replace(/[_-]+/g, ' ')
+        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+        .trim();
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/**
+ * Defensive view of a raw `context_trace`. Returns `null` when the value
+ * carries no usable information (missing, not an object, or an empty `{}`
+ * as written by older code), so callers can say "no trace" honestly.
+ */
+export function normalizeTrace(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+
+    const sections = toList(raw.sections)
+        .map((s) => ({
+            id: toText(s?.id, 'unknown') || 'unknown',
+            tokens: toCount(s?.tokens),
+        }))
+        .filter((s) => s.id !== 'unknown' || s.tokens > 0);
+
+    const lore = toList(raw.lore).map((l) => ({
+        book: toText(l?.book),
+        entryUid: Number.isFinite(Number(l?.entry_uid)) ? Number(l.entry_uid) : null,
+        title: toText(l?.title, 'Untitled entry') || 'Untitled entry',
+        source: normalizeSource(l?.source),
+        position: normalizePosition(l?.position),
+        tokens: toCount(l?.tokens),
+        shortened: Boolean(l?.shortened),
+    }));
+
+    const dropped = toList(raw.dropped).map((d) => ({
+        book: toText(d?.book),
+        title: toText(d?.title, 'Untitled entry') || 'Untitled entry',
+        tokens: toCount(d?.tokens),
+        reason: toText(d?.reason, 'unknown') || 'unknown',
+    }));
+
+    const recalled = toList(raw.recalled).map((r) => {
+        const score = Number(r?.score);
+        return {
+            title: toText(r?.title, 'Untitled entry') || 'Untitled entry',
+            score: Number.isFinite(score) ? score : null,
+        };
+    });
+
+    const budgetTokens = toCount(raw.budget_tokens);
+    const usedTokens = toCount(raw.used_tokens);
+    const mode = String(raw.mode ?? '').trim();
+
+    const isEmpty =
+        !sections.length &&
+        !lore.length &&
+        !dropped.length &&
+        !recalled.length &&
+        usedTokens === 0 &&
+        budgetTokens === 0 &&
+        !mode;
+    if (isEmpty) return null;
+
+    const loreTokens = lore.reduce((sum, l) => sum + l.tokens, 0);
+    return {
+        mode: mode ? normalizeLoreMode(mode) : null,
+        rawMode: mode,
+        budgetTokens,
+        usedTokens,
+        loreTokens,
+        sections,
+        lore,
+        dropped,
+        recalled,
+        hasBudget: budgetTokens > 0,
+        overBudget: budgetTokens > 0 && usedTokens > budgetTokens,
+    };
+}
+
+/** Finds the trace of the newest assistant message, or null. */
+export function latestAssistantTrace(messages) {
+    const list = toList(messages);
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+        const msg = list[i];
+        if (!msg || msg.is_user) continue;
+        const trace = normalizeTrace(msg?.extra?.context_trace);
+        if (trace) return { trace, index: i, message: msg };
+    }
+    return null;
+}
+
+function usageBar(trace) {
+    const pct = trace.hasBudget
+        ? Math.max(0, Math.min(100, Math.round((trace.usedTokens / trace.budgetTokens) * 100)))
+        : 0;
+    const warn = trace.overBudget || pct > 95 ? ' rt-ci-bar-warn' : '';
+    return `
+        <div class="rt-ci-bar${warn}" title="${esc(trace.usedTokens)} / ${esc(trace.budgetTokens)} lore tokens">
+            <span style="width:${pct}%"></span>
+        </div>`;
+}
+
+function entryRow(entry) {
+    const src = SOURCES[entry.source] || SOURCES.unknown;
+    const short = entry.shortened
+        ? '<span class="rt-ci-flag" title="Re-sent as a shortened version because it fired recently">✂ shortened</span>'
+        : '';
+    const book = entry.book ? `<span class="rt-ci-book" title="${esc(entry.book)}">${esc(entry.book)}</span>` : '';
+    return `
+        <div class="rt-ci-row" data-source="${esc(entry.source)}">
+            <div class="rt-ci-row-main">
+                <span class="rt-ci-name" title="${esc(entry.title)}">${esc(entry.title)}</span>
+                <span class="rt-ci-badge rt-ci-badge-${esc(entry.source)}" title="${esc(src.title)}">${esc(src.label)}</span>
+                ${short}
+            </div>
+            <div class="rt-ci-row-meta">
+                ${book}
+                <span class="rt-ci-pos">${esc(entry.position.label)}</span>
+                <span class="rt-ci-tok">${entry.tokens.toLocaleString()} tok</span>
+            </div>
+        </div>`;
+}
+
+function droppedRow(item) {
+    return `
+        <div class="rt-ci-row rt-ci-row-dropped">
+            <div class="rt-ci-row-main">
+                <span class="rt-ci-name" title="${esc(item.title)}">${esc(item.title)}</span>
+                <span class="rt-ci-badge rt-ci-badge-drop">${esc(item.reason)}</span>
+            </div>
+            <div class="rt-ci-row-meta">
+                ${item.book ? `<span class="rt-ci-book" title="${esc(item.book)}">${esc(item.book)}</span>` : ''}
+                <span class="rt-ci-tok">${item.tokens.toLocaleString()} tok</span>
+            </div>
+        </div>`;
+}
+
+function recalledRow(item) {
+    const score = item.score === null ? '—' : item.score.toFixed(2);
+    return `
+        <div class="rt-ci-row rt-ci-row-recalled">
+            <div class="rt-ci-row-main">
+                <span class="rt-ci-name" title="${esc(item.title)}">${esc(item.title)}</span>
+            </div>
+            <div class="rt-ci-row-meta"><span class="rt-ci-score">score ${esc(score)}</span></div>
+        </div>`;
+}
+
+function sectionsTable(trace) {
+    if (!trace.sections.length) {
+        return '<div class="rt-ci-muted">The backend did not report a section breakdown for this turn.</div>';
+    }
+    const rows = [...trace.sections]
+        .sort((a, b) => b.tokens - a.tokens)
+        .map((s) => `
+            <tr>
+                <td>${esc(sectionLabel(s.id))}<span class="rt-ci-sec-id">${esc(s.id)}</span></td>
+                <td class="rt-ci-num">${s.tokens.toLocaleString()}</td>
+            </tr>`)
+        .join('');
+    const total = trace.sections.reduce((sum, s) => sum + s.tokens, 0);
+    return `
+        <table class="rt-ci-table rt-ci-sections">
+            <thead><tr><th>Section</th><th class="rt-ci-num">Tokens</th></tr></thead>
+            <tbody>${rows}</tbody>
+            <tfoot><tr><th>Sum of sections</th><td class="rt-ci-num">${total.toLocaleString()}</td></tr></tfoot>
+        </table>`;
+}
+
+/**
+ * The per-message inspector body.
+ * `opts.title` / `opts.subtitle` are optional context lines (e.g. the
+ * speaker's name and swipe position).
+ */
+export function renderTracePanel(rawTrace, opts = {}) {
+    const trace = normalizeTrace(rawTrace);
+    if (!trace) {
+        return `
+            <div class="rt-ci-empty">
+                <strong>No context trace for this message.</strong>
+                <p>Replies store a trace only when they are generated with context tracking on.
+                Chats written before that existed — or swipes generated earlier — have none.
+                Regenerate (or swipe) this reply to capture one.</p>
+            </div>`;
+    }
+
+    const modeText = trace.mode ? modeLabel(trace.mode) : 'mode not recorded';
+    const budgetText = trace.hasBudget ? trace.budgetTokens.toLocaleString() : '—';
+    const usedText = trace.usedTokens.toLocaleString();
+    const headSub = [
+        opts.subtitle ? esc(opts.subtitle) : '',
+        `mode <strong>${esc(modeText)}</strong>`,
+        `<strong>${usedText}</strong> / ${budgetText} lore tokens`,
+    ].filter(Boolean).join(' · ');
+
+    const loreList = trace.lore.length
+        ? `<div class="rt-ci-list">${trace.lore.map(entryRow).join('')}</div>`
+        : '<div class="rt-ci-muted">No lorebook entries were injected into this turn.</div>';
+
+    const droppedBlock = trace.dropped.length
+        ? `<div class="rt-ci-sec-title">Dropped (${trace.dropped.length})</div>
+           <div class="rt-ci-list">${trace.dropped.map(droppedRow).join('')}</div>`
+        : '';
+
+    const recalledBlock = trace.recalled.length
+        ? `<div class="rt-ci-sec-title">Recalled candidates (${trace.recalled.length})</div>
+           <div class="rt-ci-list">${trace.recalled.map(recalledRow).join('')}</div>`
+        : '';
+
+    const overBudget = trace.overBudget
+        ? `<div class="rt-ci-warn">Trace reports ${esc(usedText)} tokens against a ${esc(budgetText)} budget — the last assembly overspent.</div>`
+        : '';
+
+    return `
+        <div class="rt-ci" data-rt-ci-mode="${esc(trace.mode || 'unknown')}">
+            <div class="rt-ci-head">
+                <div>
+                    <div class="rt-ci-title">${esc(opts.title || 'Context for this reply')}</div>
+                    <div class="rt-ci-sub">${headSub}</div>
+                </div>
+                <span class="rt-ci-pct${trace.overBudget ? ' rt-ci-pct-warn' : ''}">${trace.hasBudget ? Math.max(0, Math.min(999, Math.round((trace.usedTokens / trace.budgetTokens) * 100))) + '%' : '—'}</span>
+            </div>
+            ${usageBar(trace)}
+            ${overBudget}
+            <div class="rt-ci-sec-title">Injected entries (${trace.lore.length})</div>
+            ${loreList}
+            ${droppedBlock}
+            ${recalledBlock}
+            <div class="rt-ci-sec-title">Prompt sections (${trace.sections.length})</div>
+            ${sectionsTable(trace)}
+        </div>`;
+}
+
+/** Three-mode radio selector used inside Advanced Text Formatting. */
+export function renderLoreModeSelector(rawMode) {
+    const current = normalizeLoreMode(rawMode);
+    return LORE_MODES.map((mode) => `
+        <label class="rt-lore-mode-opt" data-mode="${esc(mode.id)}">
+            <input type="radio" name="af-lore-mode" value="${esc(mode.id)}" ${mode.id === current ? 'checked' : ''} />
+            <span class="rt-lore-mode-body">
+                <strong>${esc(mode.label)}</strong>
+                <small>${esc(mode.desc)}</small>
+            </span>
+        </label>`).join('');
+}
+
+/** Compact "lore mode" note for the existing chat popovers. */
+export function renderLoreModeNote(rawMode, { id = 'rt-lore-mode-link' } = {}) {
+    const mode = normalizeLoreMode(rawMode);
+    return `
+        <div class="rt-cmode-line">
+            <span>Lore mode: <strong>${esc(modeLabel(mode))}</strong> · ${esc(modeDescription(mode))}</span>
+            <button type="button" class="rt-cmode-link" data-rt-lore-mode-link="${esc(id)}">Change</button>
+        </div>`;
+}
+
+function keyFor(entry) {
+    const uid = entry.entryUid === null || entry.entryUid === undefined ? '' : String(entry.entryUid);
+    return `${entry.book}\u0000${uid}\u0000${entry.title}`;
+}
+
+function asTrace(value) {
+    if (!value) return null;
+    if (typeof value === 'object' && 'trace' in value) return normalizeTrace(value.trace);
+    return normalizeTrace(value);
+}
+
+/**
+ * Side-by-side diff of two simulated assemblies (same probe, two modes).
+ * Accepts either `{trace, prompt_tokens, message_count}` results or bare traces.
+ */
+export function compareSimulations(left, right) {
+    const a = asTrace(left);
+    const b = asTrace(right);
+
+    const summarize = (trace, raw) => ({
+        present: Boolean(trace),
+        mode: trace?.mode || null,
+        usedTokens: trace?.usedTokens ?? 0,
+        budgetTokens: trace?.budgetTokens ?? 0,
+        promptTokens: toCount(raw && typeof raw === 'object' ? raw.prompt_tokens : 0),
+        messageCount: toCount(raw && typeof raw === 'object' ? raw.message_count : 0),
+        entries: trace ? trace.lore : [],
+    });
+
+    const sideA = summarize(a, left);
+    const sideB = summarize(b, right);
+    const mapA = new Map(sideA.entries.map((e) => [keyFor(e), e]));
+    const mapB = new Map(sideB.entries.map((e) => [keyFor(e), e]));
+
+    const onlyA = [];
+    const both = [];
+    for (const [key, entry] of mapA) {
+        if (mapB.has(key)) both.push({ a: entry, b: mapB.get(key) });
+        else onlyA.push(entry);
+    }
+    const onlyB = [];
+    for (const [key, entry] of mapB) {
+        if (!mapA.has(key)) onlyB.push(entry);
+    }
+
+    return {
+        left: sideA,
+        right: sideB,
+        onlyLeft: onlyA,
+        onlyRight: onlyB,
+        both,
+        identical: onlyA.length === 0 && onlyB.length === 0,
+    };
+}
+
+function diffRow(entry, extra = '') {
+    const src = SOURCES[entry.source] || SOURCES.unknown;
+    return `
+        <div class="rt-sim-row" data-source="${esc(entry.source)}">
+            <div class="rt-ci-row-main">
+                <span class="rt-ci-name" title="${esc(entry.title)}">${esc(entry.title)}</span>
+                <span class="rt-ci-badge rt-ci-badge-${esc(entry.source)}">${esc(src.label)}</span>
+                ${entry.shortened ? '<span class="rt-ci-flag">✂</span>' : ''}
+            </div>
+            <div class="rt-ci-row-meta">
+                ${entry.book ? `<span class="rt-ci-book">${esc(entry.book)}</span>` : ''}
+                <span class="rt-ci-pos">${esc(entry.position.label)}</span>
+                <span class="rt-ci-tok">${entry.tokens.toLocaleString()} tok</span>
+                ${extra}
+            </div>
+        </div>`;
+}
+
+function diffList(title, rows, emptyText, tone) {
+    return `
+        <div class="rt-sim-col rt-sim-col-${tone}">
+            <div class="rt-sim-col-title">${esc(title)} <span class="rt-sim-count">${rows.length}</span></div>
+            ${rows.length ? `<div class="rt-ci-list">${rows.join('')}</div>` : `<div class="rt-ci-muted">${esc(emptyText)}</div>`}
+        </div>`;
+}
+
+/** Legible (not pretty) Faithful-vs-Balanced comparison for the dry-run panel. */
+export function renderSimulationComparison(comparison, opts = {}) {
+    if (!comparison) {
+        return '<div class="rt-ci-empty">Run a simulation to compare modes.</div>';
+    }
+    const { left, right, onlyLeft, onlyRight, both } = comparison;
+    if (!left.present && !right.present) {
+        return `<div class="rt-ci-empty"><strong>No trace came back.</strong>
+            <p>The dry run returned no lorebook trace for either mode — check that a character and at least one lorebook are active.</p></div>`;
+    }
+
+    const summary = (side, cls) => {
+        const pct = side.budgetTokens > 0 ? Math.round((side.usedTokens / side.budgetTokens) * 100) : 0;
+        return `
+            <div class="rt-sim-stat ${cls}">
+                <div class="rt-sim-mode">${esc(modeLabel(side.mode))}</div>
+                <div class="rt-sim-big">${side.usedTokens.toLocaleString()}<span> / ${side.budgetTokens.toLocaleString()} tok</span></div>
+                <div class="rt-sim-sub">${side.entries.length} entries · ${pct}% of budget</div>
+                <div class="rt-sim-sub">${side.promptTokens ? `~${side.promptTokens.toLocaleString()} prompt tok · ` : ''}${side.messageCount || 0} messages</div>
+            </div>`;
+    };
+
+    const delta = right.usedTokens - left.usedTokens;
+    const deltaText = delta === 0
+        ? 'Both modes cost the same number of lore tokens.'
+        : `${modeLabel(right.mode)} costs ${delta > 0 ? '+' : '−'}${Math.abs(delta).toLocaleString()} lore tokens vs ${modeLabel(left.mode)}.`;
+
+    const modeNames = `${esc(modeLabel(left.mode))} vs ${esc(modeLabel(right.mode))}`;
+    const onlyLeftTitle = `Only in ${modeLabel(left.mode)}`;
+    const onlyRightTitle = `Only in ${modeLabel(right.mode)}`;
+    const probe = opts.probe ? `<div class="rt-ci-sub">Probe: “${esc(opts.probe)}”</div>` : '';
+
+    return `
+        <div class="rt-sim" data-rt-sim="1">
+            <div class="rt-ci-head">
+                <div>
+                    <div class="rt-ci-title">Dry run — ${modeNames}</div>
+                    ${probe}
+                </div>
+            </div>
+            <div class="rt-sim-stats">${summary(left, 'rt-sim-stat-a')}${summary(right, 'rt-sim-stat-b')}</div>
+            <div class="rt-sim-delta">${esc(deltaText)}${comparison.identical ? ' Entry sets are identical.' : ''}</div>
+            ${diffList(onlyLeftTitle, onlyLeft.map((e) => diffRow(e)), `Nothing fires only in ${modeLabel(left.mode)}.`, 'a')}
+            ${diffList(onlyRightTitle, onlyRight.map((e) => diffRow(e)), `Nothing fires only in ${modeLabel(right.mode)}.`, 'b')}
+            ${diffList('In both', both.map(({ a, b }) => diffRow(a, b.tokens !== a.tokens ? `<span class="rt-ci-tok">(other: ${b.tokens.toLocaleString()} tok)</span>` : '')), 'No entries fire in both modes.', 'both')}
+        </div>`;
+}
