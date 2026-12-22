@@ -23,6 +23,16 @@ import {
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
+import {
+    normalizeLoreMode,
+    renderLoreModeSelector,
+    renderLoreModeNote,
+    renderSimulationComparison,
+    compareSimulations,
+    latestAssistantTrace,
+    modeLabel,
+    modeDescription,
+} from './context-inspector.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -319,6 +329,42 @@ function setChk(id, v) {
 
 let lastUsageStats = null;
 
+/** Trace of the newest assistant reply in the open chat, or null. */
+function getLiveContextTrace() {
+    try {
+        return latestAssistantTrace(deps.getActiveTranscript?.()?.messages);
+    } catch {
+        return null;
+    }
+}
+
+/** Makes the "Change" links inside a popover open Advanced Text Formatting. */
+function wireContextModeLinks(root) {
+    root?.querySelectorAll('[data-rt-lore-mode-link]').forEach(btn => {
+        btn.addEventListener('click', (event) => {
+            event.stopPropagation();
+            toggleDrawer('AdvancedFormatting');
+        });
+    });
+}
+
+/** Lore line shared by the lorebook and context popovers: last reply's trace when available. */
+function loreFootHtml(stats, live, loreBooks) {
+    const modeLine = renderLoreModeNote(deps.getFormatting?.()?.lore_mode, { id: 'chat-popover' });
+    if (!live) {
+        return `
+            <div class="rt-hc-foot">Lore tokens in next prompt: <strong>${stats.lorebook_tokens || 0}</strong> tok</div>
+            <div class="rt-hc-foot rt-hc-muted">No reply trace yet — numbers are from the current assembly.</div>
+            ${modeLine}`;
+    }
+    const t = live.trace;
+    const dropped = t.dropped.length ? ` · ${t.dropped.length} dropped` : '';
+    return `
+        <div class="rt-hc-foot">Last reply lore: <strong>${t.usedTokens.toLocaleString()}</strong> / ${t.budgetTokens.toLocaleString()} tok · ${t.lore.length} entr${t.lore.length === 1 ? 'y' : 'ies'}${dropped}</div>
+        <div class="rt-hc-foot rt-hc-muted">Now: ${(stats.lorebook_tokens || 0).toLocaleString()} tok with ${loreBooks.length} active book${loreBooks.length === 1 ? '' : 's'}.</div>
+        ${modeLine}`;
+}
+
 export function updateLastTokenUsage(usage) {
     lastUsageStats = usage || null;
     refreshTokenCounter();
@@ -335,6 +381,7 @@ export async function refreshTokenCounter() {
             chatFile,
         });
         lastPromptStats = stats;
+        const liveTrace = getLiveContextTrace();
 
         // 1) Isolated Model Pill (Icon + hover name)
         const modelIconEl = document.getElementById('rt-model-icon');
@@ -409,8 +456,9 @@ export async function refreshTokenCounter() {
                 if (!activeChar.has_lorebook && !allWorlds.length) {
                     html += `<div class="rt-hc-muted">No lorebooks available.</div>`;
                 }
-                html += `<div class="rt-hc-foot">Lore tokens injected: <strong>${stats.lorebook_tokens || 0}</strong> tok</div>`;
+                html += loreFootHtml(stats, liveTrace, loreBooks);
                 lorePop.innerHTML = html;
+                wireContextModeLinks(lorePop);
 
                 const syncLorePrefs = async () => {
                     const cardChk = document.getElementById('rt-lore-toggle-card');
@@ -439,8 +487,9 @@ export async function refreshTokenCounter() {
                 lorePop.innerHTML = loreBooks.length
                     ? `<div class="rt-hc-title">📖 Active Lorebooks (${loreBooks.length})</div>
                        <ul class="rt-lore-list">${loreBooks.map(name => `<li><span class="rt-lore-dot"></span><span>${deps.esc(name)}</span></li>`).join('')}</ul>
-                       <div class="rt-hc-foot">Lore tokens injected: <strong>${stats.lorebook_tokens || 0}</strong> tok</div>`
-                    : `<div class="rt-hc-title">📖 Lorebooks</div><div class="rt-hc-muted">No active lorebooks in this session.</div>`;
+                       ${loreFootHtml(stats, liveTrace, loreBooks)}`
+                    : `<div class="rt-hc-title">📖 Lorebooks</div><div class="rt-hc-muted">No active lorebooks in this session.</div>${loreFootHtml(stats, liveTrace, loreBooks)}`;
+                wireContextModeLinks(lorePop);
             }
         }
 
@@ -457,7 +506,11 @@ export async function refreshTokenCounter() {
             const baseTok = Number(stats.base_profile_tokens || 0);
             const genTok = Number(stats.gen_prompts_tokens || 0);
             const charTok = Number(stats.character_tokens || 0);
-            const loreTok = Number(stats.lorebook_tokens || 0);
+            const liveLore = liveTrace ? liveTrace.trace : null;
+            const loreTok = liveLore ? liveLore.usedTokens : Number(stats.lorebook_tokens || 0);
+            const loreSmall = liveLore
+                ? `last reply · ${liveLore.lore.length} entries${liveLore.hasBudget ? ` · cap ${liveLore.budgetTokens.toLocaleString()}` : ''}`
+                : `${loreBooks.length} active`;
             const memTok = Number(stats.memory_tokens || 0);
             const sumTok = Number(stats.summary_tokens || 0);
             const qmTok = Number(stats.quick_memory_tokens || 0);
@@ -502,7 +555,7 @@ export async function refreshTokenCounter() {
                         <strong>${charTok.toLocaleString()} tok</strong>
                     </div>
                     <div class="rt-tok-row">
-                        <span class="rt-tok-k"><i class="rt-dot rt-seg-lore"></i>Lorebooks <small>(${loreBooks.length} active)</small></span>
+                        <span class="rt-tok-k"><i class="rt-dot rt-seg-lore"></i>Lorebooks <small>(${loreSmall})</small></span>
                         <strong>${loreTok.toLocaleString()} tok</strong>
                     </div>
                     <div class="rt-tok-row">
@@ -519,7 +572,9 @@ export async function refreshTokenCounter() {
                     <span>Max Ctx: <strong>${maxCtx.toLocaleString()}</strong> · Max Out: <strong>${stats.max_response_tokens}</strong></span>
                 </div>
                 ${lastLine}
+                ${renderLoreModeNote(deps.getFormatting?.()?.lore_mode, { id: 'token-popover' })}
             `;
+            wireContextModeLinks(tokPop);
         }
         renderChatPresetPrompts();
     } catch { /* ignore when state not ready */ }
@@ -931,6 +986,17 @@ export function syncPanelsFromState() {
         setVal('af-tokenizer', String(fmt.tokenizer ?? 99));
         setVal('af-token-pad', String(fmt.token_padding ?? 0));
 
+        const modeHost = document.getElementById('af-lore-mode');
+        if (modeHost) modeHost.innerHTML = renderLoreModeSelector(fmt.lore_mode);
+        setVal('af-semantic-cap', String(fmt.semantic_cap ?? 3));
+        setVal('af-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
+        setChk('af-shorten-repeats', Boolean(fmt.shorten_repeats));
+        const modeHint = document.getElementById('rt-opt-lore-mode-hint');
+        if (modeHint) {
+            const mode = normalizeLoreMode(fmt.lore_mode);
+            modeHint.textContent = `${modeLabel(mode)} — ${modeDescription(mode)}`;
+        }
+
         const rsn = fmt.reasoning || {};
         setChk('af-rsn-parse', fmt.reasoning_auto_parse);
         setChk('af-rsn-expand', fmt.reasoning_auto_expand);
@@ -1156,6 +1222,16 @@ function readFormattingFromDom() {
     fmt.custom_stopping_strings_macro = document.getElementById('af-custom-stops-macro').checked;
     fmt.tokenizer = intOr(document.getElementById('af-tokenizer').value, 99);
     fmt.token_padding = intOr(document.getElementById('af-token-pad').value, 0);
+    fmt.lore_mode = normalizeLoreMode(
+        document.querySelector('input[name="af-lore-mode"]:checked')?.value || fmt.lore_mode,
+    );
+    const capEl = document.getElementById('af-semantic-cap');
+    const minScoreEl = document.getElementById('af-semantic-min-score');
+    const shortenEl = document.getElementById('af-shorten-repeats');
+    fmt.semantic_cap = Math.max(0, Math.min(12, intOr(capEl?.value, fmt.semantic_cap ?? 3)));
+    fmt.semantic_min_score = Math.max(0.01, Math.min(0.95, numOr(minScoreEl?.value, fmt.semantic_min_score ?? 0.35)));
+    fmt.shorten_repeats = shortenEl ? Boolean(shortenEl.checked) : Boolean(fmt.shorten_repeats);
+
     fmt.lorebook_scan_depth = Math.max(1, intOr(document.getElementById('wi-scan-depth')?.value, 6));
     fmt.lorebook_budget_tokens = Math.max(64, intOr(document.getElementById('wi-token-budget')?.value, 800));
     fmt.lorebook_recursive = document.getElementById('wi-recursive')?.checked !== false;
@@ -1219,6 +1295,44 @@ async function persistFormatting(toastMsg = null) {
     const fmt = readFormattingFromDom();
     await invoke('save_formatting', { formatting: fmt });
     if (toastMsg) deps.showToast(toastMsg);
+}
+
+/**
+ * Faithful-vs-Balanced dry run. Both calls assemble a prompt with the probe as the next
+ * user message and return only the trace — no model request, no transcript write.
+ */
+export async function runLoreDryRun() {
+    const statusEl = document.getElementById('wi-probe-status');
+    const host = document.getElementById('wi-probe-results');
+    const btn = document.getElementById('wi-probe-run');
+    if (!statusEl || !host || !btn) return;
+
+    const charFile = deps.getPreviewCharacterFile?.() || null;
+    const chatFile = deps.getActiveChatFile?.() || null;
+    if (!charFile) {
+        statusEl.textContent = 'Open a single-character chat first — the dry run needs a card to assemble against.';
+        host.innerHTML = '';
+        return;
+    }
+    const probeText = document.getElementById('wi-probe-text')?.value?.trim() || '';
+    btn.disabled = true;
+    statusEl.textContent = 'Running Faithful and Balanced…';
+    try {
+        const base = { characterFile: charFile, chatFile: chatFile || null, probeText: probeText || null };
+        const [faithful, balanced] = await Promise.all([
+            invoke('simulate_lorebook_context', { ...base, mode: 'faithful' }),
+            invoke('simulate_lorebook_context', { ...base, mode: 'balanced' }),
+        ]);
+        host.innerHTML = renderSimulationComparison(compareSimulations(faithful, balanced), { probe: probeText });
+        statusEl.textContent = probeText
+            ? 'Same probe, both modes, no model call.'
+            : 'No probe text — comparing the current transcript only.';
+    } catch (err) {
+        host.innerHTML = '';
+        statusEl.textContent = `Dry run failed: ${err}`;
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 function wirePresetGroup({
@@ -1441,6 +1555,27 @@ export function initStPanels(depObj) {
             await persistFormatting();
             await refreshTokenCounter();
         });
+    });
+
+    // Lore mode selector + advanced knobs (Advanced Formatting)
+    document.getElementById('af-lore-mode')?.addEventListener('change', async () => {
+        await persistFormatting('Lorebook mode saved ✓');
+        await refreshTokenCounter();
+    });
+    ['af-semantic-cap', 'af-semantic-min-score', 'af-shorten-repeats'].forEach(id => {
+        document.getElementById(id)?.addEventListener('change', async () => {
+            await persistFormatting();
+            await refreshTokenCounter();
+        });
+    });
+
+    // Dry run: same probe through Faithful and Balanced, no model call
+    document.getElementById('wi-probe-run')?.addEventListener('click', runLoreDryRun);
+    document.getElementById('wi-probe-text')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            runLoreDryRun();
+        }
     });
 
     document.getElementById('gen-open-af-btn')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));

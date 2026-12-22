@@ -52,6 +52,7 @@ import {
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
+import { renderTracePanel } from './context-inspector.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -668,6 +669,56 @@ function applyFeatureVisibility() {
     document.body.classList.toggle('rt-hide-imggen', prefs.enable_image_gen === false);
 }
 
+// ═════════════════════════════════════════════════════════════════
+//  ADVANCED CONTEXT MODE  (UiPrefs.context_advanced, off by default)
+//  While off no new control is rendered: bubbles, popovers and the
+//  top bar look exactly as they did before this feature existed.
+// ═════════════════════════════════════════════════════════════════
+
+function isContextAdvanced() {
+    return Boolean(state.uiState?.prefs?.context_advanced);
+}
+
+function applyContextAdvancedChrome() {
+    const on = isContextAdvanced();
+    document.body.classList.toggle('rt-ctx-advanced', on);
+    const pill = document.getElementById('rt-ctx-adv-pill');
+    if (pill) {
+        pill.classList.toggle('hidden', !on);
+        pill.setAttribute('aria-pressed', String(on));
+    }
+    const chk = document.getElementById('rt-opt-context-advanced');
+    if (chk) chk.checked = on;
+    if (!on) document.getElementById('rt-ctx-inspector')?.classList.add('closedDrawer');
+}
+
+async function setContextAdvanced(on, { announce = true } = {}) {
+    if (!state.uiState?.prefs) return;
+    state.uiState.prefs.context_advanced = Boolean(on);
+    applyContextAdvancedChrome();
+    await persistUiState();
+    renderChatMessages({ preserveScroll: true });
+    await refreshTokenCounter();
+    if (announce) showToast(on ? 'Advanced context inspector enabled' : 'Advanced context inspector disabled');
+}
+
+function openContextInspector(index) {
+    const msg = state.transcript?.messages?.[index];
+    const body = document.getElementById('rt-ctx-inspector-body');
+    const pill = document.getElementById('rt-ctx-inspector-pill');
+    const panel = document.getElementById('rt-ctx-inspector');
+    if (!body || !panel) return;
+    const swipes = Array.isArray(msg?.swipes) ? msg.swipes : [];
+    const swipePos = Math.min(Math.max(0, msg?.swipe_id ?? 0), Math.max(0, swipes.length - 1));
+    const subtitle = `message ${index + 1}${swipes.length > 1 ? ` · swipe ${swipePos + 1}/${swipes.length}` : ''}`;
+    body.innerHTML = renderTracePanel(msg?.extra?.context_trace, {
+        title: `Context for ${msg?.name || 'this reply'}`,
+        subtitle,
+    });
+    if (pill) pill.textContent = msg?.name || '';
+    if (panel.classList.contains('closedDrawer')) toggleDrawer('rt-ctx-inspector');
+}
+
 function updateChatClock() {
     const el = document.getElementById('rt-chat-clock');
     if (!el) return;
@@ -1267,6 +1318,9 @@ function renderChatMessages({ preserveScroll = false } = {}) {
         const ttsBtn = !isUser
             ? `<button class="mes_btn" data-action="tts" title="Read aloud (TTS)">${UI_ICONS.tts}</button>`
             : '';
+        const ctxBtn = !isUser && !msg.is_system && isContextAdvanced()
+            ? `<button class="mes_btn rt-ctx-btn" data-action="context" title="Inspect the context this reply used">${UI_ICONS.lorebook}<span class="rt-ctx-btn-label">ctx</span></button>`
+            : '';
         const attachments = Array.isArray(msg.extra?.attachments) ? msg.extra.attachments : [];
         const attachmentsHtml = attachments.length
             ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
@@ -1296,6 +1350,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                         ${ghostBtn}
                         ${forkBtn}
                         ${ttsBtn}
+                        ${ctxBtn}
                         ${regenBtn}
                         <button class="mes_btn" data-action="edit" title="Edit">${UI_ICONS.edit}</button>
                         <button class="mes_btn" data-action="delete" title="Delete">${UI_ICONS.del}</button>
@@ -1318,6 +1373,10 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             img.addEventListener('click', () => {
                 openLightbox([{ src: img.src, title: img.alt || 'Media', is_video: false }], 0);
             });
+        });
+
+        row.querySelector('[data-action="context"]')?.addEventListener('click', () => {
+            openContextInspector(index);
         });
 
         row.querySelector('[data-action="ghost"]')?.addEventListener('click', async () => {
@@ -6289,6 +6348,7 @@ async function reloadAllState({ resetChat = false } = {}) {
     applyUiReworkClasses();
     applyBackgroundFilters();
     applyFeatureVisibility();
+    applyContextAdvancedChrome();
     syncTopbarPersonaSelector();
     updateChatClock();
     await updateDialogueStyles();
@@ -6590,6 +6650,11 @@ async function bootstrap() {
         pop.classList.toggle('hidden', !willOpen);
         trig?.setAttribute('aria-expanded', String(willOpen));
     });
+    document.getElementById('rt-ctx-adv-pill')?.addEventListener('click', () => setContextAdvanced(false));
+    document.getElementById('rt-opt-context-advanced')?.addEventListener('change', async (e) => {
+        await setContextAdvanced(e.target.checked);
+    });
+    document.getElementById('rt-opt-open-lore-mode')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));
     document.getElementById('rt-lore-indicator')?.addEventListener('click', (e) => {
         e.stopPropagation();
         const wrap = document.getElementById('rt-lore-wrap');
@@ -6749,6 +6814,7 @@ async function bootstrap() {
 
     applyBackgroundFilters();
     applyFeatureVisibility();
+    applyContextAdvancedChrome();
     syncChatShellVisibility();
     updateChatClock();
     setInterval(updateChatClock, 1000);
