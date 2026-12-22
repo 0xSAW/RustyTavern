@@ -2038,7 +2038,8 @@ impl UserStore {
 /// Avatar data URLs are heavy (a full PNG in base64 per card), so summaries are memoized per
 /// `(path, mtime, size)`; a card that is rewritten (favourite, avatar, import) is invalidated
 /// explicitly and also misses on mtime/size.
-static CHARACTER_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, (i64, u64, CharacterSummary)>>> =
+type CharacterSummaryEntry = (i64, u64, CharacterSummary);
+static CHARACTER_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, CharacterSummaryEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const CHARACTER_SUMMARY_CACHE_LIMIT: usize = 4096;
@@ -2129,7 +2130,8 @@ struct JsonlSummary {
     preview: String,
 }
 
-static CHAT_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, (i64, u64, JsonlSummary)>>> =
+type ChatSummaryEntry = (i64, u64, JsonlSummary);
+static CHAT_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, ChatSummaryEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const CHAT_SUMMARY_CACHE_LIMIT: usize = 4096;
@@ -2859,7 +2861,9 @@ mod tests {
         assert_eq!(world_back.entries["0"].content, "Maps everywhere.");
 
         // Reading the same world into a CharacterBook keeps the entry extras for prompts.
-        let loaded = store.load_worlds_named(&[saved_world.file_name.clone()]).unwrap();
+        let loaded = store
+            .load_worlds_named(std::slice::from_ref(&saved_world.file_name))
+            .unwrap();
         assert_eq!(
             loaded[0].1.entries[0].extra.get("depth"),
             Some(&serde_json::json!(3))
