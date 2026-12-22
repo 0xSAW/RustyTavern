@@ -17,7 +17,7 @@ Prebuilt binaries for **v0.1.0 (Windows x64)** are on the [Releases page](https:
 | :-- | :-- |
 | Windows 10/11 x64 | `RustyTavern-0.1.0-windows-x64.zip` |
 
-The zip contains the desktop app (`RustyTavern.exe`), the optional browser server (`st-server.exe`) and a `README.txt` with the run instructions.
+The zip contains the desktop app (`RustyTavern.exe`), the optional browser server (`st-server.exe`) with the `ui/` folder it serves, and a `README.txt` with the run instructions.
 
 - The build is not code-signed, so SmartScreen needs "More info" → "Run anyway".
 - There is no installer and no auto-update yet; it is a plain binary in a zip.
