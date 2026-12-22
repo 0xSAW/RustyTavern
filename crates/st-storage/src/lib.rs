@@ -1633,8 +1633,8 @@ impl UserStore {
         image_name: &str,
         bytes: &[u8],
     ) -> Result<GalleryItem, StorageError> {
-        let safe_sub = sanitize_segment(subfolder)?;
-        let dir = self.images_dir().join(safe_sub);
+        // `subfolder` is a relative path such as `chat-attachments/<character>`.
+        let dir = self.images_dir().join(sanitize_rel_path(subfolder)?);
         fs::create_dir_all(&dir)?;
         let stamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f").to_string();
         let base_clean = sanitize_image_filename(image_name, "image.png")?;
@@ -2140,6 +2140,30 @@ fn image_mime_for_path(path: &Path) -> Option<&'static str> {
         "gif" => Some("image/gif"),
         _ => None,
     }
+}
+
+/// Sanitizes a relative path made of one or more segments (`chat-attachments/<char>`) by
+/// validating each segment with [`sanitize_segment`]. Absolute paths, drive prefixes, empty
+/// segments and `.`/`..` traversal are rejected, so the result can be joined under a store
+/// directory safely.
+fn sanitize_rel_path(path: &str) -> Result<PathBuf, StorageError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(StorageError::InvalidPath(path.to_string()));
+    }
+    let starts_absolute = trimmed.starts_with('/') || trimmed.starts_with('\\');
+    if starts_absolute || trimmed.contains(':') {
+        return Err(StorageError::InvalidPath(path.to_string()));
+    }
+    let mut out = PathBuf::new();
+    for segment in trimmed.split(['/', '\\']) {
+        let segment = segment.trim();
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return Err(StorageError::InvalidPath(path.to_string()));
+        }
+        out.push(sanitize_segment(segment)?);
+    }
+    Ok(out)
 }
 
 fn sanitize_segment(segment: &str) -> Result<String, StorageError> {
@@ -2767,6 +2791,58 @@ mod tests {
         assert!(fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| {
             !e.file_name().to_string_lossy().ends_with(".tmp")
         }));
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn saves_embedded_images_into_a_subfolder_and_refuses_traversal() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_images_test_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+
+        // The shape the desktop commands pass: a two-segment relative folder.
+        let item = store
+            .save_embedded_image("chat-attachments/ann.png", "pic.png", b"PNG-BYTES")
+            .expect("chat attachment subfolder is accepted");
+        assert!(item.src.starts_with("data:image/png;base64,"));
+        let saved = store
+            .images_dir()
+            .join("chat-attachments")
+            .join("ann.png")
+            .join(&item.title);
+        assert!(saved.is_file(), "image written under images/chat-attachments/<char>/");
+        assert_eq!(fs::read(&saved).unwrap(), b"PNG-BYTES");
+
+        // Backslashes are accepted as separators too (Windows-style input).
+        let item2 = store
+            .save_embedded_image("chat-attachments\\bob.png", "pic.png", b"X")
+            .expect("backslash separators are normalised");
+        assert!(store
+            .images_dir()
+            .join("chat-attachments")
+            .join("bob.png")
+            .join(&item2.title)
+            .is_file());
+
+        // Traversal and absolute paths stay refused.
+        for bad in [
+            "../escape",
+            "chat-attachments/../../escape",
+            "chat-attachments//nested",
+            "/etc/passwd",
+            "C:\\Windows\\system32",
+            "",
+        ] {
+            assert!(
+                store.save_embedded_image(bad, "pic.png", b"X").is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        assert!(!temp_root.join("default-user").join("escape").exists());
 
         let _ = fs::remove_dir_all(temp_root);
     }
