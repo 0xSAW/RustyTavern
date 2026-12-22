@@ -5,6 +5,7 @@
 //! `{{time}}`, `{{date}}`, `{{weekday}}`, `{{newline}}`, `{{trim}}`,
 //! `{{// comment}}`, `{{random:a,b,c}}`, and `{{roll:XdY}}`.
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,6 +15,15 @@ use regex::{Captures, Regex};
 use crate::CharacterCard;
 
 static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Compiled once per process: these patterns are identical on every call and
+/// `substitute_macros` runs for every history message and lorebook entry.
+static TAG_MACRO_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<(user|bot|char)>").expect("valid tag macro regex"));
+static MACRO_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{([^{}]+)\}\}").expect("valid macro regex"));
+static TRIM_MARKER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\s*\{\{__ST_TRIM__\}\}\s*").expect("valid trim regex"));
 
 /// Context values available during macro expansion.
 #[derive(Debug, Clone, Default)]
@@ -43,8 +53,7 @@ impl<'a> MacroContext<'a> {
 /// Expands `{{...}}` and legacy `<USER>` / `<BOT>` macros inside `input`.
 pub fn substitute_macros(input: &str, ctx: &MacroContext<'_>) -> String {
     let pre = if input.contains('<') {
-        let tag_re = Regex::new(r"(?i)<(user|bot|char)>").expect("valid tag macro regex");
-        tag_re
+        TAG_MACRO_RE
             .replace_all(input, |caps: &Captures<'_>| {
                 if caps[1].eq_ignore_ascii_case("user") {
                     ctx.user_name.to_string()
@@ -62,9 +71,8 @@ pub fn substitute_macros(input: &str, ctx: &MacroContext<'_>) -> String {
     }
 
     let now = Local::now();
-    let re = Regex::new(r"\{\{([^{}]+)\}\}").expect("valid macro regex");
 
-    let replaced = re.replace_all(&pre, |caps: &Captures<'_>| {
+    let replaced = MACRO_RE.replace_all(&pre, |caps: &Captures<'_>| {
         let raw_expr = caps[1].trim();
         let lower = raw_expr.to_ascii_lowercase();
 
@@ -108,8 +116,7 @@ pub fn substitute_macros(input: &str, ctx: &MacroContext<'_>) -> String {
 
     // Apply {{trim}} behavior by collapsing surrounding whitespace around markers.
     if replaced.contains("{{__ST_TRIM__}}") {
-        let trim_re = Regex::new(r"\s*\{\{__ST_TRIM__\}\}\s*").expect("valid trim regex");
-        trim_re.replace_all(&replaced, "").into_owned()
+        TRIM_MARKER_RE.replace_all(&replaced, "").into_owned()
     } else {
         replaced.into_owned()
     }
@@ -172,4 +179,46 @@ mod tests {
         let value: i64 = out.parse().expect("numeric roll output");
         assert!((2..=12).contains(&value));
     }
+
+    #[test]
+    fn cached_regexes_keep_expansion_semantics() {
+        let ctx = MacroContext {
+            user_name: "Alex",
+            char_name: "Aria",
+            persona: "Traveler",
+            description: "Archivist",
+            personality: "Calm",
+            scenario: "Library",
+        };
+
+        assert_eq!(substitute_macros("{{user}} meets {{char}}", &ctx), "Alex meets Aria");
+        assert_eq!(substitute_macros("<USER> and <BOT>", &ctx), "Alex and Aria");
+        assert_eq!(substitute_macros("line{{newline}}break", &ctx), "line\nbreak");
+        assert_eq!(substitute_macros("keep {{// hidden}}this", &ctx), "keep this");
+        assert_eq!(substitute_macros("{{unknown_macro}}", &ctx), "{{unknown_macro}}");
+        assert_eq!(substitute_macros("no macros here", &ctx), "no macros here");
+
+        // Static templates expand identically on every call (the regexes are shared now).
+        let template = "{{char}} greets {{user}} in the {{scenario}}.";
+        let expected = "Aria greets Alex in the Library.";
+        for _ in 0..25 {
+            assert_eq!(substitute_macros(template, &ctx), expected);
+        }
+
+        // Random picks stay inside the option list and rolls stay in range.
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            let pick = substitute_macros("{{random:red,green,blue}}", &ctx);
+            assert!(["red", "green", "blue"].contains(&pick.as_str()), "{pick}");
+            seen.insert(pick);
+            let roll = substitute_macros("{{roll:2d6}}", &ctx);
+            let roll: i64 = roll.parse().expect("numeric roll output");
+            assert!((2..=12).contains(&roll), "{roll}");
+        }
+        assert!(seen.len() > 1, "random should vary across calls, saw {seen:?}");
+
+        // Trim markers still collapse surrounding whitespace.
+        assert_eq!(substitute_macros("a   {{trim}}   b", &ctx), "ab");
+    }
+
 }
