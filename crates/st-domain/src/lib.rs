@@ -29,11 +29,16 @@ pub use formatting::{
     ReasoningPreset, SamplerProfile, StoryStringParts, SysPromptPreset, collect_stop_strings,
     format_completion_prompt, post_process_reply, render_story_string, strip_reasoning_blocks,
 };
-pub use lorebook::{LorebookPosition, LorebookScanResult, WorldInfoBook, scan_lorebooks};
+pub use lorebook::{
+    ActivatedLoreEntry, DetailedLoreScan, DroppedLoreEntry, LorebookPosition, LorebookScanResult,
+    LoreSource, WorldInfoBook, lore_entry_title, normalize_lore_title, scan_lorebooks,
+    scan_lorebooks_detailed, shorten_lore_text,
+};
 pub use macros::{MacroContext, substitute_macros};
 pub use prompt::{
-    PromptAssemblyConfig, PromptImage, PromptMessage, assemble_prompt, assemble_prompt_with_stats,
-    estimate_tokens,
+    ContextTrace, LoreMode, PromptAssemblyConfig, PromptImage, PromptMessage, REPEAT_SUPPRESSION_TURNS,
+    TraceDropped, TraceLoreHit, TraceRecalled, TraceSection, WIDE_SCAN_DEPTH, WIDE_TOKEN_BUDGET,
+    assemble_prompt, assemble_prompt_with_stats, assemble_prompt_with_trace, estimate_tokens,
 };
 pub use rag::{
     MemoryDocument, MemoryMatch, RagIndex, retrieve_relevant_memories,

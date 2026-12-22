@@ -4,7 +4,7 @@
 //! similarity so semantic/morphological recall works locally with zero external
 //! embedding API or native dependencies.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -33,7 +33,7 @@ pub struct MemoryMatch {
 pub struct RagIndex {
     fingerprint: u64,
     docs: Vec<MemoryDocument>,
-    doc_terms: Vec<HashMap<String, f32>>,
+    doc_terms: Vec<BTreeMap<String, f32>>,
     df: HashMap<String, usize>,
     doc_count: f32,
 }
@@ -41,7 +41,8 @@ pub struct RagIndex {
 impl RagIndex {
     /// Tokenizes `docs` and computes their term/document frequencies.
     pub fn build(docs: &[MemoryDocument]) -> Self {
-        let doc_terms: Vec<HashMap<String, f32>> = docs.iter().map(|d| extract_tf(&d.text)).collect();
+        let doc_terms: Vec<BTreeMap<String, f32>> =
+            docs.iter().map(|d| extract_tf(&d.text)).collect();
         let mut df: HashMap<String, usize> = HashMap::new();
         for map in &doc_terms {
             for term in map.keys() {
@@ -184,8 +185,8 @@ pub fn retrieve_relevant_memories(
     RagIndex::build(docs).retrieve(query, top_k, min_score)
 }
 
-fn extract_tf(text: &str) -> HashMap<String, f32> {
-    let mut counts: HashMap<String, f32> = HashMap::new();
+fn extract_tf(text: &str) -> BTreeMap<String, f32> {
+    let mut counts: BTreeMap<String, f32> = BTreeMap::new();
     let lower = text.to_ascii_lowercase();
     let mut seen_tri: HashSet<&str> = HashSet::new();
     let mut total = 0.0f32;
@@ -219,15 +220,15 @@ fn extract_tf(text: &str) -> HashMap<String, f32> {
 }
 
 fn weight_tfidf<'a>(
-    tf: &'a HashMap<String, f32>,
+    tf: &'a BTreeMap<String, f32>,
     idf: &dyn Fn(&str) -> f32,
-) -> HashMap<&'a str, f32> {
+) -> BTreeMap<&'a str, f32> {
     tf.iter()
         .map(|(k, v)| (k.as_str(), *v * idf(k.as_str())))
         .collect()
 }
 
-fn l2_norm(vec: &HashMap<&str, f32>) -> f32 {
+fn l2_norm(vec: &BTreeMap<&str, f32>) -> f32 {
     vec.values().map(|v| v * v).sum::<f32>().sqrt()
 }
 
