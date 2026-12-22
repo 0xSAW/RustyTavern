@@ -7,8 +7,42 @@
  *    their own field names; original entry objects are carried on the
  *    draft as `_src` so untouched fields (extensions, priority, name…)
  *    survive a round-trip.
+ *  - `extra` carries every key the editor does not model, so a world entry
+ *    copied into a card (or edited and saved back) keeps fields such as
+ *    `use_regex`, `match_whole_words`, `group`, `depth` or `role`.
  * ═══════════════════════════════════════════════════════════════════
  */
+
+/** Keys declared by a card `CharacterBookEntry` (anything else must travel in `extra`). */
+const CARD_ENTRY_KEYS = new Set([
+    'keys', 'content', 'extensions', 'enabled', 'insertion_order', 'case_sensitive',
+    'name', 'priority', 'id', 'comment', 'selective', 'secondary_keys', 'constant', 'position',
+]);
+
+/** Keys declared by a `worlds/*.json` entry. */
+const WORLD_ENTRY_KEYS = new Set([
+    'uid', 'key', 'keysecondary', 'comment', 'content', 'constant', 'selective',
+    'order', 'position', 'disable', 'case_sensitive',
+]);
+
+/** Drops keys the target format declares itself, so no field is written twice. */
+function unknownKeys(extra, declared) {
+    const out = {};
+    for (const [key, value] of Object.entries(extra || {})) {
+        if (!declared.has(key)) out[key] = value;
+    }
+    return out;
+}
+
+function mergeExtras(...sources) {
+    const out = {};
+    for (const source of sources) {
+        if (source && typeof source === 'object' && !Array.isArray(source)) {
+            Object.assign(out, source);
+        }
+    }
+    return out;
+}
 
 export function newDraftEntry() {
     return {
@@ -23,6 +57,7 @@ export function newDraftEntry() {
         position: 0,
         disable: false,
         case_sensitive: null,
+        extra: {},
         _src: null,
     };
 }
@@ -41,14 +76,15 @@ export function draftFromWorldEntry(entry, uid) {
         position: Number(e.position ?? 0) || 0,
         disable: Boolean(e.disable),
         case_sensitive: e.case_sensitive ?? null,
+        // Rust flattens unknown keys inline, so the IPC payload carries them at the top level.
+        extra: unknownKeys(e, WORLD_ENTRY_KEYS),
         _src: e,
     };
 }
 
 export function draftToWorldEntry(draft) {
     const src = draft._src || {};
-    return {
-        ...src,
+    const declared = {
         uid: Number(draft.uid ?? src.uid ?? 0),
         key: [...draft.key],
         keysecondary: [...draft.keysecondary],
@@ -61,6 +97,13 @@ export function draftToWorldEntry(draft) {
         disable: Boolean(draft.disable),
         case_sensitive: draft.case_sensitive ?? null,
     };
+    const out = {
+        ...src,
+        ...unknownKeys(mergeExtras(src.extra, draft.extra), WORLD_ENTRY_KEYS),
+        ...declared,
+    };
+    delete out.extra;
+    return out;
 }
 
 export function draftFromCardEntry(entry, idx) {
@@ -77,12 +120,19 @@ export function draftFromCardEntry(entry, idx) {
         position: e.position === 'after_char' ? 1 : 0,
         disable: e.enabled === false,
         case_sensitive: e.case_sensitive ?? null,
+        extra: unknownKeys(e, CARD_ENTRY_KEYS),
         _src: e,
     };
 }
 
 export function draftToCardEntry(draft, idx) {
-    const updates = {
+    const src = draft._src || {};
+    const extras = unknownKeys(mergeExtras(src.extra, draft.extra), CARD_ENTRY_KEYS);
+    // A world entry's `extensions` object arrives as an unknown key; card entries declare it,
+    // so fold it into the real field instead of writing the key twice.
+    const extensions = mergeExtras(src.extensions, extras.extensions);
+    delete extras.extensions;
+    const declared = {
         keys: [...draft.key],
         content: draft.content,
         enabled: !draft.disable,
@@ -94,9 +144,11 @@ export function draftToCardEntry(draft, idx) {
         secondary_keys: [...draft.keysecondary],
         constant: Boolean(draft.constant),
         position: Number(draft.position) === 1 ? 'after_char' : 'before_char',
+        extensions,
     };
-    if (draft._src) return { ...draft._src, ...updates };
-    return { extensions: {}, ...updates };
+    const out = { ...src, ...extras, ...declared };
+    delete out.extra;
+    return out;
 }
 
 export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui, onSave }) {
