@@ -353,7 +353,7 @@ export function renderLoreModeSelector(rawMode) {
     const current = normalizeLoreMode(rawMode);
     return LORE_MODES.map((mode) => `
         <label class="rt-lore-mode-opt" data-mode="${esc(mode.id)}">
-            <input type="radio" name="af-lore-mode" value="${esc(mode.id)}" ${mode.id === current ? 'checked' : ''} />
+            <input type="radio" name="wi-lore-mode" value="${esc(mode.id)}" ${mode.id === current ? 'checked' : ''} />
             <span class="rt-lore-mode-body">
                 <strong>${esc(mode.label)}</strong>
                 <small>${esc(mode.desc)}</small>
@@ -455,47 +455,55 @@ function diffList(title, rows, emptyText, tone) {
 /** Legible (not pretty) Faithful-vs-Balanced comparison for the dry-run panel. */
 export function renderSimulationComparison(comparison, opts = {}) {
     if (!comparison) {
-        return '<div class="rt-ci-empty">Run a simulation to compare modes.</div>';
+        return '<div class="rt-ci-empty">Nothing to compare yet — run the comparison first.</div>';
     }
     const { left, right, onlyLeft, onlyRight, both } = comparison;
     if (!left.present && !right.present) {
         return `<div class="rt-ci-empty"><strong>No trace came back.</strong>
-            <p>The dry run returned no lorebook trace for either mode — check that a character and at least one lorebook are active.</p></div>`;
+            <p>The dry run returned no lorebook trace for either side — check that a character and at least one lorebook are active.</p></div>`;
     }
 
-    const summary = (side, cls) => {
+    const leftName = opts.leftName || modeLabel(left.mode);
+    const rightName = opts.rightName || modeLabel(right.mode);
+
+    const summary = (side, name, cls) => {
         const pct = side.budgetTokens > 0 ? Math.round((side.usedTokens / side.budgetTokens) * 100) : 0;
+        const modeSub = side.mode ? `mode ${modeLabel(side.mode)} · ` : '';
         return `
             <div class="rt-sim-stat ${cls}">
-                <div class="rt-sim-mode">${esc(modeLabel(side.mode))}</div>
+                <div class="rt-sim-mode">${esc(name)}</div>
                 <div class="rt-sim-big">${side.usedTokens.toLocaleString()}<span> / ${side.budgetTokens.toLocaleString()} tok</span></div>
-                <div class="rt-sim-sub">${side.entries.length} entries · ${pct}% of budget</div>
+                <div class="rt-sim-sub">${esc(modeSub)}${side.entries.length} entries · ${pct}% of budget</div>
                 <div class="rt-sim-sub">${side.promptTokens ? `~${side.promptTokens.toLocaleString()} prompt tok · ` : ''}${side.messageCount || 0} messages</div>
             </div>`;
     };
 
     const delta = right.usedTokens - left.usedTokens;
+    const entryDelta = right.entries.length - left.entries.length;
+    const entryText = entryDelta === 0
+        ? 'same number of entries'
+        : `${entryDelta > 0 ? '+' : '−'}${Math.abs(entryDelta)} entr${Math.abs(entryDelta) === 1 ? 'y' : 'ies'}`;
     const deltaText = delta === 0
-        ? 'Both modes cost the same number of lore tokens.'
-        : `${modeLabel(right.mode)} costs ${delta > 0 ? '+' : '−'}${Math.abs(delta).toLocaleString()} lore tokens vs ${modeLabel(left.mode)}.`;
+        ? `Same lore tokens on both sides (${entryText}).`
+        : `${rightName} costs ${delta > 0 ? '+' : '−'}${Math.abs(delta).toLocaleString()} lore tokens vs ${leftName} (${entryText}).`;
 
-    const modeNames = `${esc(modeLabel(left.mode))} vs ${esc(modeLabel(right.mode))}`;
-    const onlyLeftTitle = `Only in ${modeLabel(left.mode)}`;
-    const onlyRightTitle = `Only in ${modeLabel(right.mode)}`;
+    const title = opts.title || `Dry run — ${leftName} vs ${rightName}`;
     const probe = opts.probe ? `<div class="rt-ci-sub">Probe: “${esc(opts.probe)}”</div>` : '';
+    const note = opts.note ? `<div class="rt-ci-sub">${esc(opts.note)}</div>` : '';
 
     return `
         <div class="rt-sim" data-rt-sim="1">
             <div class="rt-ci-head">
                 <div>
-                    <div class="rt-ci-title">Dry run — ${modeNames}</div>
+                    <div class="rt-ci-title">${esc(title)}</div>
                     ${probe}
+                    ${note}
                 </div>
             </div>
-            <div class="rt-sim-stats">${summary(left, 'rt-sim-stat-a')}${summary(right, 'rt-sim-stat-b')}</div>
+            <div class="rt-sim-stats">${summary(left, leftName, 'rt-sim-stat-a')}${summary(right, rightName, 'rt-sim-stat-b')}</div>
             <div class="rt-sim-delta">${esc(deltaText)}${comparison.identical ? ' Entry sets are identical.' : ''}</div>
-            ${diffList(onlyLeftTitle, onlyLeft.map((e) => diffRow(e)), `Nothing fires only in ${modeLabel(left.mode)}.`, 'a')}
-            ${diffList(onlyRightTitle, onlyRight.map((e) => diffRow(e)), `Nothing fires only in ${modeLabel(right.mode)}.`, 'b')}
-            ${diffList('In both', both.map(({ a, b }) => diffRow(a, b.tokens !== a.tokens ? `<span class="rt-ci-tok">(other: ${b.tokens.toLocaleString()} tok)</span>` : '')), 'No entries fire in both modes.', 'both')}
+            ${diffList(`Only in ${leftName}`, onlyLeft.map((e) => diffRow(e)), `Nothing fires only in ${leftName}.`, 'a')}
+            ${diffList(`Only in ${rightName}`, onlyRight.map((e) => diffRow(e)), `Nothing fires only in ${rightName}.`, 'b')}
+            ${diffList('In both', both.map(({ a, b }) => diffRow(a, b.tokens !== a.tokens ? `<span class="rt-ci-tok">(other: ${b.tokens.toLocaleString()} tok)</span>` : '')), 'No entries fire on both sides.', 'both')}
         </div>`;
 }
