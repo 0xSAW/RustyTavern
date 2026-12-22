@@ -289,15 +289,88 @@ function sectionsTable(trace) {
  * `opts.title` / `opts.subtitle` are optional context lines (e.g. the
  * speaker's name and swipe position).
  */
+/**
+ * Traces of every swipe of one message, in swipe order. `extra.context_traces[i]` is the
+ * backend's per-swipe array; `extra.context_trace` mirrors the active swipe and is used as a
+ * fallback when only that flat key exists. Entries that carry no usable data stay `null` so the
+ * UI can say "no trace" for that swipe instead of pretending it had zero lore.
+ */
+export function normalizeSwipeTraces(extra) {
+    const list = Array.isArray(extra?.context_traces) ? extra.context_traces : [];
+    const traces = list.map((entry) => normalizeTrace(entry));
+    if (traces.some((trace) => trace)) return traces;
+    const flat = normalizeTrace(extra?.context_trace);
+    return flat ? [flat] : [];
+}
+
+/** Accepts either a raw trace (snake_case) or an already-normalised one. */
+function coerceTrace(value) {
+    if (!value || typeof value !== 'object') return null;
+    if ('usedTokens' in value && Array.isArray(value.lore)) return value;
+    return normalizeTrace(value);
+}
+
+function signed(value, suffix) {
+    if (value === 0) return '0';
+    return `${value > 0 ? '+' : '−'}${Math.abs(value).toLocaleString()}${suffix}`;
+}
+
+/** One row per swipe, with deltas measured against the swipe currently being inspected. */
+export function renderSwipePanel(swipes, current) {
+    const list = (Array.isArray(swipes) ? swipes : []).map(coerceTrace);
+    if (list.length < 2) return '';
+    const currentIdx = Math.min(Math.max(0, Number(current) || 0), list.length - 1);
+    const currentTrace = list[currentIdx] || null;
+
+    const rows = list.map((trace, index) => {
+        const isCurrent = index === currentIdx;
+        const label = `Swipe ${index + 1}/${list.length}`;
+        if (!trace) {
+            return `
+                <button type="button" class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" data-rt-swipe-index="${index}">
+                    <span class="rt-sw-name">${esc(label)}${isCurrent ? '<span class="rt-sw-tag">viewing</span>' : ''}</span>
+                    <span class="rt-sw-meta rt-sw-missing">no trace stored for this swipe</span>
+                </button>`;
+        }
+        const deltas = [];
+        if (!isCurrent && currentTrace) {
+            const tokDelta = trace.usedTokens - currentTrace.usedTokens;
+            const entryDelta = trace.lore.length - currentTrace.lore.length;
+            const dropDelta = trace.dropped.length - currentTrace.dropped.length;
+            if (tokDelta !== 0) deltas.push(signed(tokDelta, ' tok'));
+            if (entryDelta !== 0) deltas.push(signed(entryDelta, entryDelta === 1 || entryDelta === -1 ? ' entry' : ' entries'));
+            if (dropDelta !== 0) deltas.push(signed(dropDelta, dropDelta === 1 || dropDelta === -1 ? ' dropped' : ' dropped'));
+        }
+        const modeBit = trace.mode && currentTrace && trace.mode !== currentTrace.mode
+            ? ` · ${esc(modeLabel(trace.mode))}`
+            : '';
+        return `
+            <button type="button" class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" data-rt-swipe-index="${index}">
+                <span class="rt-sw-name">${esc(label)}${isCurrent ? '<span class="rt-sw-tag">viewing</span>' : ''}</span>
+                <span class="rt-sw-meta">${trace.usedTokens.toLocaleString()} tok · ${trace.lore.length} entr${trace.lore.length === 1 ? 'y' : 'ies'} · ${trace.dropped.length} dropped${modeBit}</span>
+                ${deltas.length ? `<span class="rt-sw-delta">${esc(deltas.join(' · '))} vs viewing</span>` : ''}
+            </button>`;
+    }).join('');
+
+    return `
+        <div class="rt-sw" data-rt-swipes="${list.length}">
+            <div class="rt-ci-sec-title">Swipes of this message (${list.length})</div>
+            <div class="rt-sw-list">${rows}</div>
+        </div>`;
+}
+
 export function renderTracePanel(rawTrace, opts = {}) {
     const trace = normalizeTrace(rawTrace);
     if (!trace) {
         return `
-            <div class="rt-ci-empty">
-                <strong>No context trace for this message.</strong>
-                <p>Replies store a trace only when they are generated with context tracking on.
-                Chats written before that existed — or swipes generated earlier — have none.
-                Regenerate (or swipe) this reply to capture one.</p>
+            <div class="rt-ci">
+                ${renderSwipePanel(opts.swipes, opts.swipeIndex)}
+                <div class="rt-ci-empty">
+                    <strong>No context trace for this ${opts.swipeLabel || 'message'}.</strong>
+                    <p>Replies store a trace only when they are generated with context tracking on.
+                    Chats written before that existed — or swipes generated earlier — have none.
+                    Regenerate (or swipe) this reply to capture one.</p>
+                </div>
             </div>`;
     }
 
@@ -338,6 +411,7 @@ export function renderTracePanel(rawTrace, opts = {}) {
                 <span class="rt-ci-pct${trace.overBudget ? ' rt-ci-pct-warn' : ''}">${trace.hasBudget ? Math.max(0, Math.min(999, Math.round((trace.usedTokens / trace.budgetTokens) * 100))) + '%' : '—'}</span>
             </div>
             ${usageBar(trace)}
+            ${renderSwipePanel(opts.swipes, opts.swipeIndex)}
             ${overBudget}
             <div class="rt-ci-sec-title">Injected entries (${trace.lore.length})</div>
             ${loreList}

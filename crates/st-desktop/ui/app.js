@@ -52,7 +52,7 @@ import {
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
-import { renderTracePanel } from './context-inspector.js';
+import { renderTracePanel, normalizeSwipeTraces } from './context-inspector.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -697,18 +697,41 @@ async function setContextAdvanced(on, { announce = true } = {}) {
     if (announce) showToast(on ? 'Advanced context inspector enabled' : 'Advanced context inspector disabled');
 }
 
-function openContextInspector(index) {
+function openContextInspector(index, swipeIndex = null) {
     const msg = state.transcript?.messages?.[index];
     const body = document.getElementById('rt-ctx-inspector-body');
     const pill = document.getElementById('rt-ctx-inspector-pill');
     const panel = document.getElementById('rt-ctx-inspector');
     if (!body || !panel) return;
-    const swipes = Array.isArray(msg?.swipes) ? msg.swipes : [];
-    const swipePos = Math.min(Math.max(0, msg?.swipe_id ?? 0), Math.max(0, swipes.length - 1));
-    const subtitle = `message ${index + 1}${swipes.length > 1 ? ` · swipe ${swipePos + 1}/${swipes.length}` : ''}`;
-    body.innerHTML = renderTracePanel(msg?.extra?.context_trace, {
+
+    const declaredSwipes = Array.isArray(msg?.swipes) ? msg.swipes.length : 1;
+    const currentSwipe = Math.min(Math.max(0, Number(msg?.swipe_id) || 0), Math.max(0, declaredSwipes - 1));
+    let swipeTraces = normalizeSwipeTraces(msg?.extra);
+    const swipeCount = Math.max(declaredSwipes, swipeTraces.length, 1);
+    if (swipeTraces.length < swipeCount) {
+        const padded = new Array(swipeCount).fill(null);
+        if (swipeTraces.length === 1) padded[currentSwipe] = swipeTraces[0];
+        else swipeTraces.forEach((trace, i) => { if (i < swipeCount) padded[i] = trace; });
+        swipeTraces = padded;
+    }
+    const viewIndex = Number.isInteger(swipeIndex)
+        ? Math.min(Math.max(0, swipeIndex), swipeCount - 1)
+        : currentSwipe;
+    const viewingCurrent = viewIndex === currentSwipe;
+    const subtitle = `message ${index + 1}${swipeCount > 1
+        ? ` · swipe ${viewIndex + 1}/${swipeCount}${viewingCurrent ? ' (current)' : ''}`
+        : ''}`;
+
+    body.innerHTML = renderTracePanel(swipeTraces[viewIndex], {
         title: `Context for ${msg?.name || 'this reply'}`,
         subtitle,
+        swipes: swipeTraces,
+        swipeIndex: viewIndex,
+    });
+    body.querySelectorAll('[data-rt-swipe-index]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            openContextInspector(index, Number(btn.dataset.rtSwipeIndex));
+        });
     });
     if (pill) pill.textContent = msg?.name || '';
     if (panel.classList.contains('closedDrawer')) toggleDrawer('rt-ctx-inspector');
