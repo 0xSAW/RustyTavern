@@ -52,7 +52,7 @@ import {
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
-import { renderTracePanel, normalizeSwipeTraces } from './context-inspector.js';
+import { renderTracePanel, normalizeSwipeTraces, suspectForExtra } from './context-inspector.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -727,6 +727,7 @@ function openContextInspector(index, swipeIndex = null) {
         subtitle,
         swipes: swipeTraces,
         swipeIndex: viewIndex,
+        suspect: suspectForExtra(msg?.extra, viewIndex, currentSwipe),
     });
     body.querySelectorAll('[data-rt-swipe-index]').forEach((btn) => {
         btn.addEventListener('click', () => {
