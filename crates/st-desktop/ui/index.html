@@ -629,22 +629,6 @@
             </label>
           </div>
 
-          <div class="rt-section-title" style="margin-top:4px">Lorebook Mode</div>
-          <div id="af-lore-mode" class="rt-lore-mode-grid" role="radiogroup" aria-label="Lorebook retrieval mode"></div>
-          <details class="rt-adv-disclosure" id="af-lore-adv">
-            <summary>Advanced</summary>
-            <div class="ccm-per-options-grid">
-              <label class="ccm-form-label">Semantic cap
-                <input id="af-semantic-cap" type="number" class="ccm-field-input" min="0" max="12" step="1" value="3" />
-              </label>
-              <label class="ccm-form-label">Minimum score
-                <input id="af-semantic-min-score" type="number" class="ccm-field-input" min="0.01" max="0.95" step="0.01" value="0.35" />
-              </label>
-            </div>
-            <label class="rt-check-row"><input type="checkbox" id="af-shorten-repeats" /><span>Shorten repeated entries to their first sentence</span></label>
-            <div class="rt-ci-muted">Balanced and Wide always shorten repeats; this toggle also applies it in Faithful.</div>
-          </details>
-
           <div class="rt-section-title" style="margin-top:4px">Reasoning (Thinking Tags)</div>
           <div class="rt-af-preset-row">
             <select id="af-rsn-preset" class="ccm-field-input rt-preset-select"></select>
@@ -711,6 +695,21 @@
               <input type="number" id="wi-rag-minscore" class="ccm-field-input" min="0.01" max="0.95" step="0.05" value="0.15" />
             </label>
           </div>
+          <div class="rt-section-title" style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.06)">Lorebook Mode</div>
+          <div id="wi-lore-mode" class="rt-lore-mode-grid" role="radiogroup" aria-label="Lorebook retrieval mode"></div>
+          <details class="rt-adv-disclosure" id="wi-lore-adv">
+            <summary>Advanced</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Semantic cap
+                <input id="wi-semantic-cap" type="number" class="ccm-field-input" min="0" max="12" step="1" value="3" />
+              </label>
+              <label class="ccm-form-label">Minimum score
+                <input id="wi-semantic-min-score" type="number" class="ccm-field-input" min="0.01" max="0.95" step="0.01" value="0.35" />
+              </label>
+            </div>
+            <label class="rt-check-row"><input type="checkbox" id="wi-shorten-repeats" /><span>Shorten repeated entries to their first sentence</span></label>
+            <div class="rt-ci-muted">Balanced and Wide always shorten repeats; this toggle also applies it in Faithful.</div>
+          </details>
         </div>
         <div class="rt-panel-section">
           <div class="rt-section-title">Enabled Books (Applied to All Characters)</div>
@@ -825,7 +824,7 @@
                 <label>Lorebook Mode
                   <small class="rt-set-hint" id="rt-opt-lore-mode-hint">Faithful — keyword and constant triggers only.</small>
                 </label>
-                <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Change</button>
+                <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Open Lorebooks</button>
               </div>
             </div>
           </div>
@@ -1116,12 +1115,6 @@
           </button>
           <div id="rt-persona-popover" class="rt-persona-popover hidden" role="listbox" aria-label="Quick Persona Swap"></div>
         </div>
-
-        <!-- Advanced context pillar (visible only while the inspector is on) -->
-        <button type="button" id="rt-ctx-adv-pill" class="rt-chat-pill rt-ctx-adv-pill hidden" aria-pressed="false" title="Context inspector is ON — click to turn it off">
-          <span class="rt-ctx-adv-ico" aria-hidden="true">🔍</span>
-          <span class="rt-ctx-adv-label">Context</span>
-        </button>
 
         <!-- Active Lorebook Toggleable Badge + Popover -->
         <div id="rt-lore-wrap" class="rt-lore-wrap">

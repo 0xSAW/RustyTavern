@@ -682,11 +682,6 @@ function isContextAdvanced() {
 function applyContextAdvancedChrome() {
     const on = isContextAdvanced();
     document.body.classList.toggle('rt-ctx-advanced', on);
-    const pill = document.getElementById('rt-ctx-adv-pill');
-    if (pill) {
-        pill.classList.toggle('hidden', !on);
-        pill.setAttribute('aria-pressed', String(on));
-    }
     const chk = document.getElementById('rt-opt-context-advanced');
     if (chk) chk.checked = on;
     if (!on) document.getElementById('rt-ctx-inspector')?.classList.add('closedDrawer');
@@ -6650,11 +6645,10 @@ async function bootstrap() {
         pop.classList.toggle('hidden', !willOpen);
         trig?.setAttribute('aria-expanded', String(willOpen));
     });
-    document.getElementById('rt-ctx-adv-pill')?.addEventListener('click', () => setContextAdvanced(false));
     document.getElementById('rt-opt-context-advanced')?.addEventListener('change', async (e) => {
         await setContextAdvanced(e.target.checked);
     });
-    document.getElementById('rt-opt-open-lore-mode')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));
+    document.getElementById('rt-opt-open-lore-mode')?.addEventListener('click', () => toggleDrawer('WorldInfo'));
     document.getElementById('rt-lore-indicator')?.addEventListener('click', (e) => {
         e.stopPropagation();
         const wrap = document.getElementById('rt-lore-wrap');
