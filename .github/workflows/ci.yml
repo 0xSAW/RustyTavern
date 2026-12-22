@@ -8,9 +8,10 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# st-domain and st-storage are still rustfmt-dirty, so the fmt and clippy jobs check the crates
-# this workflow can keep clean today: st-llm, st-server and st-desktop. Widen both to
-# `--workspace` / `--all` once the data-layer formatting pass lands.
+# st-domain and st-storage are still rustfmt-dirty (the data-layer feature pass landed without a
+# formatting sweep), so the fmt and clippy jobs check the crates this repository keeps clean
+# today: st-llm, st-server and st-desktop. Widen both to `--workspace` / `--all` once those two
+# crates get their formatting pass.
 jobs:
   fmt:
     name: rustfmt
