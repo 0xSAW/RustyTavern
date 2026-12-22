@@ -1107,6 +1107,7 @@ impl UserStore {
                         name: world.name,
                         entries,
                         extensions: world.extensions,
+                        extra: world.extra,
                         ..Default::default()
                     },
                 ));
@@ -1136,6 +1137,7 @@ impl UserStore {
                     name: world.name,
                     entries,
                     extensions: world.extensions,
+                    extra: world.extra,
                     ..Default::default()
                 });
             }
@@ -1311,6 +1313,7 @@ impl UserStore {
                                 },
                                 disable: !e.enabled,
                                 case_sensitive: e.case_sensitive,
+                                extra: e.extra.clone(),
                             },
                         );
                     }
@@ -1318,6 +1321,7 @@ impl UserStore {
                         name: Some(book_name.clone()),
                         entries,
                         extensions: book.extensions.clone(),
+                        extra: book.extra.clone(),
                     };
                     let json = serde_json::to_string_pretty(&world)?;
                     atomic_write(&world_path, json.as_bytes())?;
@@ -2543,6 +2547,130 @@ mod tests {
         assert_eq!(reread.data.name, "Nova");
         assert_eq!(reread.data.description, "Keeper of the archive.");
         assert_eq!(reread.spec, CardSpec::V3);
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn preserves_unknown_card_and_world_fields_through_disk_roundtrip() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_unknown_fields_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+
+        let raw = r#"{
+            "spec": "chara_card_v3",
+            "spec_version": "3.0",
+            "creation_date": 1600000000,
+            "data": {
+                "name": "Kaja",
+                "description": "Cartographer.",
+                "first_mes": "Hi.",
+                "nickname": "Kae",
+                "group_only_greetings": ["Hello travellers."],
+                "extensions": {"world": "Kaja Lore", "talkativeness": "0.5"},
+                "character_book": {
+                    "name": "Kaja Lore",
+                    "unknown_book_key": {"nested": [1, 2]},
+                    "entries": [
+                        {
+                            "keys": ["map"],
+                            "content": "Maps everywhere.",
+                            "enabled": true,
+                            "use_regex": true,
+                            "match_whole_words": true,
+                            "group": "geo",
+                            "probability": 90,
+                            "extensions": {"entry_meta": {"keep": true}}
+                        }
+                    ]
+                }
+            }
+        }"#;
+        let card = st_domain::CharacterCard::from_card_json(raw).unwrap();
+        let summary = store.create_character_png(&minimal_png(), &card).unwrap();
+
+        // Saving a favorite rewrites the whole PNG card — the path that used to drop fields.
+        store.set_character_favorite(&summary.file_name, true).unwrap();
+        let after_fav = store.get_character(&summary.file_name).unwrap();
+        assert_eq!(after_fav.data.extra.get("nickname"), Some(&serde_json::json!("Kae")));
+        assert_eq!(
+            after_fav.data.extra.get("group_only_greetings"),
+            Some(&serde_json::json!(["Hello travellers."]))
+        );
+        assert_eq!(after_fav.extra.get("creation_date"), Some(&serde_json::json!(1600000000)));
+        assert_eq!(
+            after_fav.data.extensions.get("talkativeness"),
+            Some(&serde_json::json!("0.5"))
+        );
+
+        // Saving the embedded lorebook through save_character keeps unknown keys too.
+        let mut edited = after_fav.clone();
+        let book = edited.data.character_book.as_mut().unwrap();
+        book.entries[0].content = "Maps, maps, maps.".to_string();
+        store.save_character(&summary.file_name, &edited).unwrap();
+
+        let reloaded = store.get_character(&summary.file_name).unwrap();
+        let book = reloaded.data.character_book.as_ref().unwrap();
+        assert_eq!(book.entries[0].content, "Maps, maps, maps.");
+        assert_eq!(book.extra.get("unknown_book_key"), Some(&serde_json::json!({"nested": [1, 2]})));
+        let entry = &book.entries[0];
+        assert_eq!(entry.extra.get("use_regex"), Some(&serde_json::json!(true)));
+        assert_eq!(entry.extra.get("match_whole_words"), Some(&serde_json::json!(true)));
+        assert_eq!(entry.extra.get("group"), Some(&serde_json::json!("geo")));
+        assert_eq!(entry.extra.get("probability"), Some(&serde_json::json!(90)));
+        assert_eq!(entry.extensions.get("entry_meta"), Some(&serde_json::json!({"keep": true})));
+        assert_eq!(reloaded.data.extra.get("nickname"), Some(&serde_json::json!("Kae")));
+        assert_eq!(reloaded.extra.get("creation_date"), Some(&serde_json::json!(1600000000)));
+
+        // Worlds keep unknown book and entry keys through save_world → get_world.
+        let world = st_domain::WorldInfoBook {
+            name: Some("Kaja Lore".to_string()),
+            entries: [(
+                "0".to_string(),
+                st_domain::lorebook::WorldInfoEntryJson {
+                    uid: 0,
+                    key: vec!["map".to_string()],
+                    content: "Maps everywhere.".to_string(),
+                    extra: [
+                        ("use_regex".to_string(), serde_json::json!(true)),
+                        ("match_whole_words".to_string(), serde_json::json!(true)),
+                        ("selectiveLogic".to_string(), serde_json::json!(1)),
+                        ("depth".to_string(), serde_json::json!(3)),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                },
+            )]
+            .into_iter()
+            .collect(),
+            extensions: [("x".to_string(), serde_json::json!(1))].into_iter().collect(),
+            extra: [("wacky_book_key".to_string(), serde_json::json!("keep"))]
+                .into_iter()
+                .collect(),
+        };
+        let saved_world = store.save_world("Kaja Lore.json", &world).unwrap();
+        let world_back = store.get_world(&saved_world.file_name).unwrap();
+        assert_eq!(world_back.extra.get("wacky_book_key"), Some(&serde_json::json!("keep")));
+        assert_eq!(
+            world_back.entries["0"].extra.get("selectiveLogic"),
+            Some(&serde_json::json!(1))
+        );
+        assert_eq!(
+            world_back.entries["0"].extra.get("match_whole_words"),
+            Some(&serde_json::json!(true))
+        );
+        assert_eq!(world_back.entries["0"].content, "Maps everywhere.");
+
+        // Reading the same world into a CharacterBook keeps the entry extras for prompts.
+        let loaded = store.load_worlds_named(&[saved_world.file_name.clone()]).unwrap();
+        assert_eq!(
+            loaded[0].1.entries[0].extra.get("depth"),
+            Some(&serde_json::json!(3))
+        );
 
         let _ = fs::remove_dir_all(temp_root);
     }

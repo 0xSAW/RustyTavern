@@ -27,6 +27,9 @@ pub struct WorldInfoBook {
     pub entries: BTreeMap<String, WorldInfoEntryJson>,
     #[serde(default)]
     pub extensions: BTreeMap<String, Value>,
+    /// Unknown book-level keys carried through verbatim for SillyTavern compatibility.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// Entry schema inside standalone `worlds/*.json` files.
@@ -54,6 +57,10 @@ pub struct WorldInfoEntryJson {
     pub disable: bool,
     #[serde(default)]
     pub case_sensitive: Option<bool>,
+    /// Unknown entry keys (`use_regex`, `match_whole_words`, `group`, `selectiveLogic`,
+    /// `probability`, `depth`, `role`, …) carried through verbatim.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl From<&WorldInfoEntryJson> for CharacterBookEntry {
@@ -78,6 +85,7 @@ impl From<&WorldInfoEntryJson> for CharacterBookEntry {
             } else {
                 "before_char".to_string()
             }),
+            extra: entry.extra.clone(),
             ..Default::default()
         }
     }
