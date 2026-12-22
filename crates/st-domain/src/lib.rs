@@ -35,7 +35,10 @@ pub use prompt::{
     PromptAssemblyConfig, PromptImage, PromptMessage, assemble_prompt, assemble_prompt_with_stats,
     estimate_tokens,
 };
-pub use rag::{MemoryDocument, MemoryMatch, retrieve_relevant_memories};
+pub use rag::{
+    MemoryDocument, MemoryMatch, RagIndex, retrieve_relevant_memories,
+    retrieve_relevant_memories_cached,
+};
 pub use tokenizer::{TokenizerKind, count_tokens_for};
 
 use thiserror::Error;

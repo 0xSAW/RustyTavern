@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
     MemoryDocument, MessageRole, StoryStringParts, count_tokens_for, render_story_string,
-    retrieve_relevant_memories, scan_lorebooks, strip_reasoning_blocks, substitute_macros,
+    retrieve_relevant_memories_cached, scan_lorebooks, strip_reasoning_blocks, substitute_macros,
 };
 
 /// Base64 image attachment carried alongside a prompt message for Vision LLMs.
@@ -596,7 +596,7 @@ pub fn assemble_prompt_with_stats(
         let fmt_ref = cfg.formatting.as_ref();
         let top_k = fmt_ref.map(|f| f.rag_top_k).unwrap_or(3);
         let min_score = fmt_ref.map(|f| f.rag_min_score).unwrap_or(0.15);
-        let hits = retrieve_relevant_memories(&rag_corpus, &rag_query, top_k, min_score);
+        let hits = retrieve_relevant_memories_cached(&rag_corpus, &rag_query, top_k, min_score);
         if !hits.is_empty() {
             let recalled = hits
                 .into_iter()
