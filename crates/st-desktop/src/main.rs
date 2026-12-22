@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, AtomicU64, Ordering},
+    atomic::{AtomicU64, Ordering},
 };
 
 use base64::Engine;
@@ -21,8 +21,8 @@ use st_domain::{
     RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY,
     RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook, assemble_prompt,
     assemble_prompt_with_stats, assemble_prompt_with_trace, collect_stop_strings, count_tokens_for,
-    format_completion_prompt, is_degenerate_reply, is_predominantly_meta, looks_like_meta_head,
-    post_process_reply, sanitize_reply_head, strip_reasoning_blocks, substitute_macros,
+    format_completion_prompt, is_degenerate_reply, post_process_reply, strip_reasoning_blocks,
+    substitute_macros,
 };
 use st_llm::{
     CompletionOutput, ConnectionTestResult, GenerationRequest, LlmError, ProviderKind,
@@ -90,41 +90,14 @@ struct StreamDeltaEvent {
     delta: String,
 }
 
-/// Streaming head buffer: the first characters of a reply are held back until they can be checked
-/// for echoed prompt framing, so a leaked head never reaches the transcript.
-#[derive(Debug)]
-enum HeadGate {
-    Buffering(String),
-    Released,
-    Restarted,
-}
-
-impl Default for HeadGate {
-    fn default() -> Self {
-        Self::Buffering(String::new())
-    }
-}
-
-/// Hold the head until either a sentence end shows up after a few characters, or enough text arrives
-/// to judge it without waiting for punctuation the model may never emit.
-const META_GATE_MIN_CHARS: usize = 12;
-const META_GATE_MAX_CHARS: usize = 240;
-/// One clean retry, then the caller gets an error instead of leaked text in the transcript.
-const MAX_GENERATION_ATTEMPTS: usize = 2;
-
-/// Why a reply head cannot be shown: prompt framing (`System:`-style labels) or an echo of the
-/// configured prompt itself. Kept separate from the degenerate gate so the trace says which fired.
-fn head_leak_reason(
-    head: &str,
-    char_name: &str,
-    user_name: &str,
-    probe: &EchoProbe,
-) -> Option<&'static str> {
-    if probe.reply_echoes_prompt(head) {
+/// Passive classification of a finished reply for the message trace. Nothing is retried, hidden or
+/// rewritten: the reply the model produced is what the user sees.
+fn suspect_for_reply(reply: &str, probe: &EchoProbe) -> Option<&'static str> {
+    if probe.reply_echoes_prompt(reply) {
         return Some("echo");
     }
-    if looks_like_meta_head(head, char_name, user_name) {
-        return Some("framing");
+    if is_degenerate_reply(reply) {
+        return Some("degenerate");
     }
     None
 }
@@ -1960,179 +1933,41 @@ async fn execute_llm_generation(
 
     let started = std::time::Instant::now();
     let streaming_enabled = formatting.sampler.streaming;
-    let mut attempt = 0usize;
-    let mut meta_retry = false;
-    let mut meta_retry_reason = "framing";
-    let mut degenerate_retry = false;
-    let leak_reason: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
-    let output = loop {
-        attempt += 1;
-        let (tx, rx) = watch::channel(false);
-        {
-            let mut guard = state.abort_tx.lock().map_err(map_err)?;
-            *guard = Some(tx.clone());
+    let (tx, rx) = watch::channel(false);
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = Some(tx);
+    }
+    let app_handle = app.clone();
+    let result = stream_completion(&state.http, &llm_req, rx, |delta| {
+        if streaming_enabled {
+            let _ = app_handle.emit(
+                "llm-delta",
+                StreamDeltaEvent {
+                    delta: delta.to_string(),
+                },
+            );
         }
-        let gate = Arc::new(Mutex::new(HeadGate::default()));
-        let restart = Arc::new(AtomicBool::new(false));
-        // A retry after a degenerate reply re-streams from scratch, so its deltas are held back to
-        // keep the bubble from showing both attempts.
-        let streaming_enabled = streaming_enabled && !degenerate_retry;
-        let app_handle = app.clone();
-        let char_name = card.data.name.clone();
-        let user_name = settings.user_name.clone();
-        let result = {
-            let gate = Arc::clone(&gate);
-            let restart = Arc::clone(&restart);
-            let abort = tx.clone();
-            let probe = Arc::clone(&echo_probe);
-            let leak_reason = Arc::clone(&leak_reason);
-            stream_completion(&state.http, &llm_req, rx, move |delta| {
-                let mut state = match gate.lock() {
-                    Ok(guard) => guard,
-                    Err(_) => return,
-                };
-                match std::mem::take(&mut *state) {
-                    HeadGate::Buffering(mut head) => {
-                        head.push_str(delta);
-                        let settled = head.len() >= META_GATE_MIN_CHARS
-                            && (head.contains('\n')
-                                || head.contains('.')
-                                || head.contains('!')
-                                || head.contains('?'));
-                        if !settled && head.len() < META_GATE_MAX_CHARS {
-                            *state = HeadGate::Buffering(head);
-                            return;
-                        }
-                        if let Some(reason) =
-                            head_leak_reason(&head, &char_name, &user_name, &probe)
-                        {
-                            if let Ok(mut slot) = leak_reason.lock() {
-                                *slot = Some(reason);
-                            }
-                            restart.store(true, Ordering::SeqCst);
-                            *state = HeadGate::Restarted;
-                            drop(state);
-                            let _ = abort.send(true);
-                            return;
-                        }
-                        *state = HeadGate::Released;
-                        drop(state);
-                        if streaming_enabled {
-                            let _ = app_handle.emit("llm-delta", StreamDeltaEvent { delta: head });
-                        }
-                    }
-                    HeadGate::Released => {
-                        *state = HeadGate::Released;
-                        drop(state);
-                        if streaming_enabled {
-                            let _ = app_handle.emit(
-                                "llm-delta",
-                                StreamDeltaEvent {
-                                    delta: delta.to_string(),
-                                },
-                            );
-                        }
-                    }
-                    HeadGate::Restarted => {}
-                }
-            })
-            .await
-        };
-
-        {
-            let mut guard = state.abort_tx.lock().map_err(map_err)?;
-            *guard = None;
-        }
-
-        // A head that never reached a sentence end is judged here instead, before it is emitted.
-        if let Ok(mut gate) = gate.lock()
-            && let HeadGate::Buffering(head) = std::mem::take(&mut *gate)
-            && !head.is_empty()
-        {
-            match head_leak_reason(&head, &card.data.name, &settings.user_name, &echo_probe) {
-                Some(reason) => {
-                    if let Ok(mut slot) = leak_reason.lock() {
-                        *slot = Some(reason);
-                    }
-                }
-                None => {
-                    if streaming_enabled {
-                        let _ = app.emit("llm-delta", StreamDeltaEvent { delta: head });
-                    }
-                }
-            }
-        }
-
-        let gate_reason = leak_reason.lock().ok().and_then(|slot| *slot);
-        let restarted = restart.load(Ordering::SeqCst) || gate_reason.is_some();
-        match result {
-            Err(LlmError::Aborted) if restarted && attempt < MAX_GENERATION_ATTEMPTS => {
-                meta_retry = true;
-                meta_retry_reason = gate_reason.unwrap_or("framing");
-                eprintln!("[LLM RETRY] reply opened with {meta_retry_reason}; retrying once");
-                continue;
-            }
-            Err(LlmError::Aborted) if !restarted => {
-                eprintln!("[LLM] generation aborted by user");
-                return Err("Generation stopped".to_string());
-            }
-            Err(LlmError::Aborted) => {
-                eprintln!("[LLM EMPTY] the model kept replying with {meta_retry_reason}");
-                return Err(format!(
-                    "The model kept replying with {} instead of a scene reply. Nothing was saved — try again, or trim the instructions in your prompt.",
-                    if meta_retry_reason == "echo" {
-                        "your own prompt text"
-                    } else {
-                        "prompt framing"
-                    }
-                ));
-            }
-            Err(err) => {
-                eprintln!("[LLM ERROR] {}", err);
-                return Err(err.to_string());
-            }
-            Ok(out) => {
-                // Second, independent gate: a short reply made only of rules and framing is a
-                // failed generation even when it echoes nothing we configured.
-                let candidate = sanitize_reply_head(
-                    &post_process_reply(&out.text, formatting),
-                    &card.data.name,
-                    &settings.user_name,
-                    Some(&echo_probe),
-                );
-                if is_degenerate_reply(&candidate)
-                    && out.interrupted.is_none()
-                    && attempt < MAX_GENERATION_ATTEMPTS
-                {
-                    degenerate_retry = true;
-                    eprintln!(
-                        "[LLM RETRY] degenerate reply ({} chars, no narration or dialogue); retrying once",
-                        candidate.chars().count()
-                    );
-                    continue;
-                }
-                if is_degenerate_reply(&candidate) {
-                    eprintln!("[LLM EMPTY] degenerate reply on the final attempt; nothing saved");
-                    return Err(
-                        "The model replied with a rule about the roleplay instead of a scene reply. Nothing was saved — try again."
-                            .to_string(),
-                    );
-                }
-                break out;
-            }
-        }
-    };
+    })
+    .await;
+    {
+        let mut guard = state.abort_tx.lock().map_err(map_err)?;
+        *guard = None;
+    }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let reply_text = sanitize_reply_head(
-        &post_process_reply(&output.text, formatting),
-        &card.data.name,
-        &settings.user_name,
-        Some(&echo_probe),
-    );
-    if is_predominantly_meta(&reply_text, &card.data.name, &settings.user_name) {
-        eprintln!("[LLM WARN] reply still reads as prompt framing after sanitising");
-    }
+    let output = match result {
+        Ok(out) => out,
+        Err(LlmError::Aborted) => {
+            eprintln!("[LLM] generation aborted by user");
+            return Err("Generation stopped".to_string());
+        }
+        Err(err) => {
+            eprintln!("[LLM ERROR] {}", err);
+            return Err(err.to_string());
+        }
+    };
+    let reply_text = post_process_reply(&output.text, formatting);
     if let Some(reason) = output.interrupted.as_deref() {
         if reply_text.trim().is_empty() {
             eprintln!(
@@ -2186,15 +2021,10 @@ async fn execute_llm_generation(
         is_estimated,
         elapsed_ms,
     );
-    if meta_retry && let Some(obj) = trace_val.as_object_mut() {
-        obj.insert("meta_retry".to_string(), Value::Bool(true));
-        obj.insert(
-            "meta_retry_reason".to_string(),
-            Value::String(meta_retry_reason.to_string()),
-        );
-    }
-    if degenerate_retry && let Some(obj) = trace_val.as_object_mut() {
-        obj.insert("degenerate_retry".to_string(), Value::Bool(true));
+    if let Some(suspect) = suspect_for_reply(&reply_text, &echo_probe)
+        && let Some(obj) = trace_val.as_object_mut()
+    {
+        obj.insert("suspect".to_string(), Value::String(suspect.to_string()));
     }
     if output.aborted
         && let Some(obj) = trace_val.as_object_mut()
@@ -4717,38 +4547,31 @@ mod context_trace_tests {
     }
 
     #[test]
-    fn head_gate_tells_prompt_echoes_from_framing_and_clean_prose() {
+    fn flags_suspect_replies_without_changing_them() {
         let probe = EchoProbe::new(
-            "[Guidance]
-Sou Miyamoto is a player character. I will never write for Sou Miyamoto.",
+            "[Guidance]\nSou Miyamoto is a player character. I will never write for Sou Miyamoto.",
         );
         let specimen = "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]";
+        assert_eq!(suspect_for_reply(specimen, &probe), Some("echo"));
         assert_eq!(
-            head_leak_reason(specimen, "Aria", "Alex", &probe),
-            Some("echo")
-        );
-        assert!(is_degenerate_reply(specimen));
-        assert_eq!(
-            head_leak_reason(
-                "System: you are Aria, stay in character.",
-                "Aria",
-                "Alex",
-                &probe
-            ),
-            Some("framing")
+            specimen,
+            "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]"
         );
         assert_eq!(
-            head_leak_reason(
-                "Aria sets the ledger down and turns to the window.",
-                "Aria",
-                "Alex",
+            suspect_for_reply("I must not narrate for the player.", &probe),
+            Some("degenerate")
+        );
+        assert_eq!(
+            suspect_for_reply(
+                "Aria sets the ledger down. \"You came back,\" she says.",
                 &probe
             ),
             None
         );
-        assert!(!is_degenerate_reply(
-            "Aria sets the ledger down. \"You came back,\" she says."
-        ));
+        assert_eq!(
+            suspect_for_reply("Aria nods and turns to the window.", &probe),
+            None
+        );
     }
 
     #[test]
