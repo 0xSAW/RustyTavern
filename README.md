@@ -9,6 +9,24 @@
 
 ---
 
+## Download
+
+Prebuilt binaries for **v0.1.0 (Windows x64)** are on the [Releases page](https://github.com/0xSAW/RustyTavern/releases) — unzip, run `RustyTavern.exe`, no runtime to install.
+
+| Platform | Asset |
+| :-- | :-- |
+| Windows 10/11 x64 | `RustyTavern-0.1.0-windows-x64.zip` |
+
+The zip contains the desktop app (`RustyTavern.exe`), the optional browser server (`st-server.exe`) and a `README.txt` with the run instructions.
+
+- The build is not code-signed, so SmartScreen needs "More info" → "Run anyway".
+- There is no installer and no auto-update yet; it is a plain binary in a zip.
+- **macOS and Linux builds are planned but not published yet** — nothing to download for them today. `st-server` is loopback-only by default and has no authentication.
+
+Source code ships with every release as the automatically attached **Source code (zip)** / **Source code (tar.gz)** archives, and the repository itself is browsable at [github.com/0xSAW/RustyTavern](https://github.com/0xSAW/RustyTavern). To build from source: `cargo build --release -p st-desktop -p st-server`.
+
+---
+
 ## Why RustyTavern?
 
 - **Zero Runtime Bloat:** Compiles to native Rust binaries (`st-desktop` & `st-server`). No Node.js, `npm`, or `node_modules` required to run.
@@ -69,7 +87,7 @@
 | **Phase 4** | LLM API Connectors (Chat & Text Completion) | Complete | `3 / 3` |
 | **Phase 5** | Mode Launcher, Extras & Release CI | In Progress | `3 / 4` |
 
-CI (`.github/workflows/ci.yml`) runs rustfmt, clippy `-D warnings` and `cargo test --workspace` on every push and PR. Cross-platform release builds are still pending.
+CI (`.github/workflows/ci.yml`) runs rustfmt, clippy `-D warnings` and `cargo test --workspace` on every push and PR. `.github/workflows/release.yml` builds and publishes the **Windows x64** zips on a `v*` tag; the macOS and Linux legs are planned.
 
 See [ROADMAP.md](./ROADMAP.md) and [PROGRESS.md](./PROGRESS.md) for detailed milestone tracking.
 
