@@ -66,5 +66,5 @@
 
 ### 2026-12-22 — v0.1.0 release packaging (Windows x64)
 - **Release workflow:** `.github/workflows/release.yml` triggers on a `v*` tag and on `workflow_dispatch`, builds `st-desktop` and `st-server` in release mode on `windows-latest` (a single matrix leg; the macOS/Linux entries are commented out and each is a one-line addition), zips them as `RustyTavern-<version>-windows-x64.zip` together with a `README.txt`, and publishes or updates the GitHub release with `contents: write` and `make_latest`. The release body is the checked-in `.github/release-notes/v0.1.0.md`.
-- **Known packaging limits:** `bundle.active` is still false, so there is no installer and no auto-update — the release ships raw binaries; `st-server.exe` needs a `ui` folder next to it for the browser UI (its REST API works without one), which the zip does not include.
+- **Known packaging limits:** `bundle.active` is still false, so there is no installer and no auto-update — the release ships raw binaries. The zip bundles the `ui` folder next to `st-server.exe` so browser mode serves its page out of the box; the desktop binary has the UI embedded.
 - **Docs:** new Download section in the README (Windows x64 asset, unsigned-build and source-archive notes) and per-platform caveats in the release notes.
