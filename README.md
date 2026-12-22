@@ -4,7 +4,7 @@
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
-![Tests](https://img.shields.io/badge/tests-39%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-47%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
 ---
@@ -12,7 +12,7 @@
 ## Why RustyTavern?
 
 - **Zero Runtime Bloat:** Compiles to native Rust binaries (`st-desktop` & `st-server`). No Node.js, `npm`, or `node_modules` required to run.
-- **Responsive UI & Low Resource Usage:** Async `spawn_blocking` storage IPC, O(1) streaming `.jsonl` chat indexing, lazy async image decoding, client-side WebP attachment optimization, and `requestAnimationFrame`-coalesced token streaming.
+- **Responsive UI & Low Resource Usage:** Lazy async image decoding, client-side WebP attachment optimization, and `requestAnimationFrame`-coalesced token streaming.
 - **Standard Roleplay Data Format Support:** Supports `config.yaml`, V1/V2/V3 PNG character cards (`chara` / `ccv3` `tEXt` chunks), `.jsonl` transcripts, World Info lorebooks, and Context / Instruct / System Prompt / Reasoning / OpenAI / TextGen presets.
 - **Per-Machine Secret Isolation:** API keys are stored per host under `machines/<machine_id>/secrets.json` (plus optional untracked `secrets.local.json` / env overrides), keeping user sync folders safe to back up or share.
 
@@ -41,7 +41,7 @@
 
 ### Customizable Desktop & Server Workspace
 - **Flexible Navigation & Display:** Switch navigation sidebar between **Left** and **Right** with mouse-proximity **Auto-Hide**, toggle **Fullscreen (`F11`)**, live top-bar **PC Clock** (`12h`/`24h`), customizable **Background Dim & Blur** filters, and **UI Feature Visibility** switches (show/hide TTS, image attach, and image-gen icons).
-- **Browser & Multi-User Modes:** Full `config.yaml` support with Settings user-profile switching (`data/<user>/...`), non-destructive external data importer, and standalone `st-server` HTTP/static UI mode (`--server` / `--port`).
+- **Browser & Multi-User Modes:** Full `config.yaml` support with Settings user-profile switching (`data/<user>/...`), non-destructive external data importer, and standalone `st-server` HTTP/static UI mode (`--server` / `--port`). The server has no login: it listens on `127.0.0.1` only unless you set `listen: true`, and a `0.0.0.0` bind is refused unless `whitelistMode` is on with a non-empty `whitelist` that then admits only those client addresses and Origins.
 - **Browser-Style Controls:** `Esc` closes modals/drawers/chat back to Home, `Mouse4` navigates back step-by-step, and `F11` toggles fullscreen.
 
 ---
@@ -69,6 +69,8 @@
 | **Phase 4** | LLM API Connectors (Chat & Text Completion) | Complete | `3 / 3` |
 | **Phase 5** | Mode Launcher, Extras & Release CI | In Progress | `3 / 4` |
 
+CI (`.github/workflows/ci.yml`) runs rustfmt, clippy `-D warnings` and `cargo test --workspace` on every push and PR. Cross-platform release builds are still pending.
+
 See [ROADMAP.md](./ROADMAP.md) and [PROGRESS.md](./PROGRESS.md) for detailed milestone tracking.
 
 ---
@@ -78,6 +80,10 @@ See [ROADMAP.md](./ROADMAP.md) and [PROGRESS.md](./PROGRESS.md) for detailed mil
 ```powershell
 # Run workspace unit tests
 cargo test --workspace
+
+# Same gates CI runs on every push and PR (.github/workflows/ci.yml)
+cargo fmt -p st-llm -p st-server -p st-desktop --check
+cargo clippy -p st-llm -p st-server -p st-desktop --all-targets -- -D warnings
 
 # Launch the RustyTavern Desktop App
 cargo run -p st-desktop

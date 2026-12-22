@@ -53,16 +53,19 @@ impl ProviderKind {
             "gemini" | "google" | "makersuite" | "vertexai" => Self::Gemini,
             "azure_openai" | "azure-openai" | "azure" => Self::AzureOpenAi,
             "fireworks" | "togetherai" | "chutes" | "electronhub" | "siliconflow"
-            | "siliconflow_cn" | "moonshot" | "minimax" | "minimax_cn" | "zai"
-            | "zai_coding" | "ai21" | "aimlapi" | "nanogpt" | "perplexity"
-            | "pollinations" | "cometapi" | "workers_ai" | "featherless"
-            | "infermaticai" | "mancer" | "dreamgen" | "huggingface" => Self::CloudOpenAi,
+            | "siliconflow_cn" | "moonshot" | "minimax" | "minimax_cn" | "zai" | "zai_coding"
+            | "ai21" | "aimlapi" | "nanogpt" | "perplexity" | "pollinations" | "cometapi"
+            | "workers_ai" | "featherless" | "infermaticai" | "mancer" | "dreamgen"
+            | "huggingface" => Self::CloudOpenAi,
             _ => Self::OpenaiCompatible,
         }
     }
 
     pub fn supports_text_completion(self) -> bool {
-        matches!(self, Self::OpenaiCompatible | Self::OpenRouter | Self::CloudOpenAi)
+        matches!(
+            self,
+            Self::OpenaiCompatible | Self::OpenRouter | Self::CloudOpenAi
+        )
     }
 
     fn is_openai_dialect(self) -> bool {
@@ -137,13 +140,17 @@ fn detect_text_dialect(raw_provider_id: &str, endpoint: &str) -> TextDialect {
     if lower_ep.contains("/api/extra/generate") || lower_ep.contains("/api/v1") {
         return TextDialect::KoboldNative;
     }
-    if lower_prov == "koboldcpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+    if lower_prov == "koboldcpp"
+        && !lower_ep.ends_with("/v1")
+        && !lower_ep.ends_with("/completions")
+    {
         return TextDialect::KoboldNative;
     }
     if lower_ep.ends_with("/completion") && !lower_ep.ends_with("/chat/completions") {
         return TextDialect::LlamaCppNative;
     }
-    if lower_prov == "llamacpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+    if lower_prov == "llamacpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions")
+    {
         return TextDialect::LlamaCppNative;
     }
     TextDialect::OpenAiCompletions
@@ -265,9 +272,7 @@ fn build_models_url(provider: ProviderKind, endpoint: &str, api_key: &str) -> St
             format!("{root}/models")
         }
         ProviderKind::Cohere => {
-            let root = base
-                .trim_end_matches("/chat")
-                .trim_end_matches("/v2");
+            let root = base.trim_end_matches("/chat").trim_end_matches("/v2");
             if root == base && base.ends_with("/v1") {
                 format!("{base}/models")
             } else if root.ends_with("/v1") {
@@ -290,9 +295,12 @@ fn build_models_url(provider: ProviderKind, endpoint: &str, api_key: &str) -> St
             append_azure_api_version(&url)
         }
         _ => {
-            if lower.contains("api.cloudflare.com/client/v4/accounts") && lower.ends_with("/ai/v1") {
+            if lower.contains("api.cloudflare.com/client/v4/accounts") && lower.ends_with("/ai/v1")
+            {
                 let account_root = base.trim_end_matches("/ai/v1").trim_end_matches("/ai/V1");
-                return format!("{account_root}/ai/models/search?task=Text+Generation&per_page=1000");
+                return format!(
+                    "{account_root}/ai/models/search?task=Text+Generation&per_page=1000"
+                );
             }
             if lower.contains("pollinations.ai") && lower.ends_with("/v1") {
                 return format!("{}/models", base.trim_end_matches("/v1"));
@@ -395,10 +403,15 @@ pub async fn test_connection(
 
             // Endpoints that do not expose GET /models (e.g. Perplexity, KoboldCpp, TabbyAPI).
             if matches!(status, 404 | 405 | 501)
-                && matches!(provider, ProviderKind::OpenaiCompatible | ProviderKind::CloudOpenAi)
+                && matches!(
+                    provider,
+                    ProviderKind::OpenaiCompatible | ProviderKind::CloudOpenAi
+                )
             {
-                return probe_minimal_completion(client, provider, base, &clean_key, model, started)
-                    .await;
+                return probe_minimal_completion(
+                    client, provider, base, &clean_key, model, started,
+                )
+                .await;
             }
 
             let detail = extract_api_error(&body);
@@ -458,7 +471,10 @@ async fn probe_minimal_completion(
         "stream": false,
     });
     let builder = apply_provider_auth_headers(
-        client.post(&url).timeout(Duration::from_secs(12)).json(&payload),
+        client
+            .post(&url)
+            .timeout(Duration::from_secs(12))
+            .json(&payload),
         provider,
         base,
         clean_key,
@@ -476,7 +492,9 @@ async fn probe_minimal_completion(
                     latency_ms,
                     endpoint_tested: url,
                     key_hint,
-                    message: format!("Connected via chat/completions probe in {latency_ms} ms ({provider:?})."),
+                    message: format!(
+                        "Connected via chat/completions probe in {latency_ms} ms ({provider:?})."
+                    ),
                     models: Vec::new(),
                 }
             } else {
@@ -617,6 +635,8 @@ pub struct CompletionOutput {
     pub text: String,
     pub usage: TokenUsage,
     pub aborted: bool,
+    /// Set when the stream died mid-reply and `text` is the salvaged partial.
+    pub interrupted: Option<String>,
 }
 
 /// Streams tokens for `req`, invoking `on_delta` for each incremental text chunk,
@@ -652,7 +672,11 @@ where
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        eprintln!("[LLM ERROR] status={} body={}", status.as_u16(), body.chars().take(300).collect::<String>());
+        eprintln!(
+            "[LLM ERROR] status={} body={}",
+            status.as_u16(),
+            body.chars().take(300).collect::<String>()
+        );
         return Err(LlmError::ApiStatus {
             status: status.as_u16(),
             body,
@@ -660,99 +684,140 @@ where
     }
 
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut full_text = String::new();
-    let mut in_thinking = false;
-    let mut usage = TokenUsage::default();
-
-    let mut emit_chunk = |chunk: &str| {
-        if !chunk.is_empty() {
-            full_text.push_str(chunk);
-            on_delta(chunk);
-        }
-    };
+    let mut aggregator = StreamAggregator::default();
 
     loop {
         tokio::select! {
             changed = abort_rx.changed() => {
                 if changed.is_ok() && *abort_rx.borrow() {
-                    if full_text.trim().is_empty() {
+                    if aggregator.is_empty() {
                         return Err(LlmError::Aborted);
                     }
-                    if in_thinking {
-                        full_text.push_str("\n</think>\n");
-                    }
-                    if usage.total_tokens.is_none()
-                        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
-                    {
-                        usage.total_tokens = Some(p + c);
-                    }
-                    return Ok(CompletionOutput {
-                        text: full_text,
-                        usage,
-                        aborted: true,
-                    });
+                    let mut out = aggregator.finish();
+                    out.aborted = true;
+                    return Ok(out);
                 }
             }
             next_chunk = stream.next() => {
                 let Some(chunk_res) = next_chunk else {
                     break;
                 };
-                let bytes = chunk_res?;
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-                while let Some(newline_pos) = buffer.find('\n') {
-                    let line = buffer[..newline_pos].trim_end_matches('\r').to_string();
-                    buffer.drain(..=newline_pos);
-
-                    let delta = parse_sse_delta(req.provider, &line);
-                    if delta.usage.prompt_tokens.is_some() {
-                        usage.prompt_tokens = delta.usage.prompt_tokens;
-                    }
-                    if delta.usage.completion_tokens.is_some() {
-                        usage.completion_tokens = delta.usage.completion_tokens;
-                    }
-                    if delta.usage.total_tokens.is_some() {
-                        usage.total_tokens = delta.usage.total_tokens;
-                    }
-                    if let Some(reason) = delta.reasoning
-                        && !reason.is_empty()
-                    {
-                        if !in_thinking {
-                            in_thinking = true;
-                            emit_chunk("<think>\n");
-                        }
-                        emit_chunk(&reason);
-                    }
-                    if let Some(content) = delta.content
-                        && !content.is_empty()
-                    {
-                        if in_thinking {
-                            in_thinking = false;
-                            emit_chunk("\n</think>\n\n");
-                        }
-                        emit_chunk(&content);
-                    }
+                match chunk_res {
+                    Ok(bytes) => aggregator.push_bytes(&bytes, req.provider, &mut on_delta),
+                    Err(err) => return finish_on_stream_error(aggregator, err.into()),
                 }
             }
         }
     }
 
-    if in_thinking {
-        emit_chunk("\n</think>\n");
+    Ok(aggregator.finish())
+}
+
+/// Accumulates one streaming completion: SSE framing, delta text and token usage.
+#[derive(Default)]
+struct StreamAggregator {
+    buffer: String,
+    full_text: String,
+    in_thinking: bool,
+    usage: TokenUsage,
+}
+
+impl StreamAggregator {
+    fn is_empty(&self) -> bool {
+        self.full_text.trim().is_empty()
     }
 
-    if usage.total_tokens.is_none()
-        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
+    /// Feeds raw bytes from the response body, emitting every complete SSE delta.
+    fn push_bytes<F>(&mut self, bytes: &[u8], provider: ProviderKind, on_delta: &mut F)
+    where
+        F: FnMut(&str),
     {
-        usage.total_tokens = Some(p + c);
+        self.buffer.push_str(&String::from_utf8_lossy(bytes));
+
+        while let Some(newline_pos) = self.buffer.find('\n') {
+            let line = self.buffer[..newline_pos]
+                .trim_end_matches('\r')
+                .to_string();
+            self.buffer.drain(..=newline_pos);
+
+            let delta = parse_sse_delta(provider, &line);
+            if delta.usage.prompt_tokens.is_some() {
+                self.usage.prompt_tokens = delta.usage.prompt_tokens;
+            }
+            if delta.usage.completion_tokens.is_some() {
+                self.usage.completion_tokens = delta.usage.completion_tokens;
+            }
+            if delta.usage.total_tokens.is_some() {
+                self.usage.total_tokens = delta.usage.total_tokens;
+            }
+            if let Some(reason) = delta.reasoning
+                && !reason.is_empty()
+            {
+                if !self.in_thinking {
+                    self.in_thinking = true;
+                    self.emit("<\u{200b}think>\n", on_delta);
+                }
+                self.emit(&reason, on_delta);
+            }
+            if let Some(content) = delta.content
+                && !content.is_empty()
+            {
+                if self.in_thinking {
+                    self.in_thinking = false;
+                    self.emit("\n<\u{200b}/think>\n\n", on_delta);
+                }
+                self.emit(&content, on_delta);
+            }
+        }
     }
 
-    Ok(CompletionOutput {
-        text: full_text,
-        usage,
-        aborted: false,
-    })
+    fn emit<F>(&mut self, chunk: &str, on_delta: &mut F)
+    where
+        F: FnMut(&str),
+    {
+        if !chunk.is_empty() {
+            self.full_text.push_str(chunk);
+            on_delta(chunk);
+        }
+    }
+
+    /// Closes any unterminated reasoning block and derives the missing token totals.
+    fn finish(mut self) -> CompletionOutput {
+        if self.in_thinking {
+            self.full_text.push_str("\n<\u{200b}/think>\n");
+        }
+        if self.usage.total_tokens.is_none()
+            && let (Some(p), Some(c)) = (self.usage.prompt_tokens, self.usage.completion_tokens)
+        {
+            self.usage.total_tokens = Some(p + c);
+        }
+        CompletionOutput {
+            text: self.full_text,
+            usage: self.usage,
+            aborted: false,
+            interrupted: None,
+        }
+    }
+}
+
+/// Keeps the text that already arrived when the connection dies mid-stream, and only
+/// reports a hard error when nothing was streamed at all.
+fn finish_on_stream_error(
+    aggregator: StreamAggregator,
+    err: LlmError,
+) -> Result<CompletionOutput, LlmError> {
+    if aggregator.is_empty() {
+        return Err(err);
+    }
+    eprintln!(
+        "[LLM] stream interrupted after {} chars: {}",
+        aggregator.full_text.chars().count(),
+        err
+    );
+    let mut out = aggregator.finish();
+    out.aborted = true;
+    out.interrupted = Some(err.to_string());
+    Ok(out)
 }
 
 async fn send_openai_request(
@@ -795,7 +860,10 @@ async fn send_openai_request(
     body.insert("max_tokens".to_string(), json!(max_tokens));
     body.insert("stream".to_string(), json!(true));
     if !text_completion && req.provider != ProviderKind::OpenaiCompatible {
-        body.insert("stream_options".to_string(), json!({ "include_usage": true }));
+        body.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
     }
 
     if text_completion {
@@ -838,10 +906,7 @@ async fn send_openai_request(
         body.insert("messages".to_string(), Value::Array(messages));
     }
 
-    if !is_deepseek_reasoner
-        && !text_completion
-        && req.request_reasoning
-    {
+    if !is_deepseek_reasoner && !text_completion && req.request_reasoning {
         let effort = req.reasoning_effort.trim().to_ascii_lowercase();
         if !effort.is_empty() && effort != "auto" {
             body.insert("reasoning_effort".to_string(), json!(effort));
@@ -885,7 +950,11 @@ async fn send_openai_request(
         "[LLM HTTP] POST {} model={} mode={} temp={} max_tokens={}",
         url,
         req.model.trim(),
-        if text_completion { "text/completions" } else { "chat/completions" },
+        if text_completion {
+            "text/completions"
+        } else {
+            "chat/completions"
+        },
         req.temperature,
         max_tokens
     );
@@ -920,7 +989,11 @@ async fn send_kobold_request(
     req: &GenerationRequest,
 ) -> Result<reqwest::Response, LlmError> {
     let base = req.endpoint.trim().trim_end_matches('/');
-    let root = base.split("/api/").next().unwrap_or(base).trim_end_matches('/');
+    let root = base
+        .split("/api/")
+        .next()
+        .unwrap_or(base)
+        .trim_end_matches('/');
     let url = format!("{root}/api/extra/generate/stream");
     let samp = req.sampler.clone().unwrap_or_default();
     let mut body = json!({
@@ -942,7 +1015,10 @@ async fn send_kobold_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!("[LLM HTTP KoboldCpp] POST {} max_len={}", url, req.max_tokens);
+    eprintln!(
+        "[LLM HTTP KoboldCpp] POST {} max_len={}",
+        url, req.max_tokens
+    );
     Ok(client.post(url).json(&body).send().await?)
 }
 
@@ -975,7 +1051,10 @@ async fn send_llamacpp_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!("[LLM HTTP llama.cpp] POST {} n_predict={}", url, req.max_tokens);
+    eprintln!(
+        "[LLM HTTP llama.cpp] POST {} n_predict={}",
+        url, req.max_tokens
+    );
     Ok(client.post(url).json(&body).send().await?)
 }
 
@@ -1131,7 +1210,10 @@ async fn send_gemini_request(
     let base = req.endpoint.trim().trim_end_matches('/');
     let clean_key = clean_api_key(&req.api_key);
     let url = if clean_key.starts_with("ya29.") || clean_key.is_empty() {
-        format!("{base}/models/{}:streamGenerateContent?alt=sse", req.model.trim())
+        format!(
+            "{base}/models/{}:streamGenerateContent?alt=sse",
+            req.model.trim()
+        )
     } else {
         format!(
             "{base}/models/{}:streamGenerateContent?alt=sse&key={clean_key}",
@@ -1226,17 +1308,32 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .get("usage")
                 .or_else(|| json.get("message").and_then(|m| m.get("usage")));
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("input_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("output_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
                 total_tokens: None,
             }
         }
         ProviderKind::Gemini => {
             let u = json.get("usageMetadata");
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("promptTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("candidatesTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                total_tokens: u.and_then(|x| x.get("totalTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("promptTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("candidatesTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                total_tokens: u
+                    .and_then(|x| x.get("totalTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
             }
         }
         ProviderKind::Cohere => {
@@ -1245,17 +1342,32 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .and_then(|d| d.get("usage"))
                 .and_then(|u| u.get("tokens").or_else(|| u.get("billed_units")));
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("input_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("output_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
                 total_tokens: None,
             }
         }
         _ => {
             let u = json.get("usage");
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("prompt_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("completion_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                total_tokens: u.and_then(|x| x.get("total_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("prompt_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("completion_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                total_tokens: u
+                    .and_then(|x| x.get("total_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
             }
         }
     }
@@ -1393,7 +1505,9 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
                 });
             // Mistral interleaved content/thinking array support
             if content.is_none()
-                && let Some(arr) = delta.and_then(|d| d.get("content")).and_then(|c| c.as_array())
+                && let Some(arr) = delta
+                    .and_then(|d| d.get("content"))
+                    .and_then(|c| c.as_array())
             {
                 let mut txt = String::new();
                 let mut rsn = String::new();
@@ -1464,12 +1578,16 @@ pub async fn generate_image(
         let encoded: String = prompt
             .bytes()
             .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                    (b as char).to_string()
+                }
                 b' ' => "%20".to_string(),
                 _ => format!("%{b:02X}"),
             })
             .collect();
-        let url = format!("https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true");
+        let url = format!(
+            "https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true"
+        );
         let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("Image HTTP {}", resp.status()));
@@ -1497,7 +1615,11 @@ pub async fn generate_image(
     let status = resp.status();
     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("Image API {}: {}", status.as_u16(), extract_api_error(&val.to_string())));
+        return Err(format!(
+            "Image API {}: {}",
+            status.as_u16(),
+            extract_api_error(&val.to_string())
+        ));
     }
     let item = val
         .get("data")
@@ -1572,10 +1694,13 @@ mod tests {
         );
         let openrouter_reason = r#"data: {"choices":[{"delta":{"reasoning":"Step 1"}}]}"#;
         assert_eq!(
-            parse_sse_delta(ProviderKind::OpenRouter, openrouter_reason).reasoning.as_deref(),
+            parse_sse_delta(ProviderKind::OpenRouter, openrouter_reason)
+                .reasoning
+                .as_deref(),
             Some("Step 1")
         );
-        let cohere_line = r#"data: {"type":"content-delta","delta":{"message":{"content":{"text":"Cohere!"}}}}"#;
+        let cohere_line =
+            r#"data: {"type":"content-delta","delta":{"message":{"content":{"text":"Cohere!"}}}}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::Cohere, cohere_line).as_deref(),
             Some("Cohere!")
@@ -1586,11 +1711,19 @@ mod tests {
             Some(" raw")
         );
         assert_eq!(
-            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"token":" kobold"}"#).as_deref(),
+            parse_sse_line(
+                ProviderKind::OpenaiCompatible,
+                r#"data: {"token":" kobold"}"#
+            )
+            .as_deref(),
             Some(" kobold")
         );
         assert_eq!(
-            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"content":" llamacpp"}"#).as_deref(),
+            parse_sse_line(
+                ProviderKind::OpenaiCompatible,
+                r#"data: {"content":" llamacpp"}"#
+            )
+            .as_deref(),
             Some(" llamacpp")
         );
         assert_eq!(
@@ -1605,12 +1738,10 @@ mod tests {
             detect_text_dialect("koboldcpp", "http://127.0.0.1:5001/v1"),
             TextDialect::OpenAiCompletions
         );
-        assert_eq!(
-            parse_sse_line(ProviderKind::Openai, "data: [DONE]"),
-            None
-        );
+        assert_eq!(parse_sse_line(ProviderKind::Openai, "data: [DONE]"), None);
 
-        let ds_reason_line = r#"data: {"choices":[{"delta":{"reasoning_content":"Let me think"}}]}"#;
+        let ds_reason_line =
+            r#"data: {"choices":[{"delta":{"reasoning_content":"Let me think"}}]}"#;
         let ds_delta = parse_sse_delta(ProviderKind::DeepSeek, ds_reason_line);
         assert_eq!(ds_delta.reasoning.as_deref(), Some("Let me think"));
         assert_eq!(ds_delta.content, None);
@@ -1619,7 +1750,8 @@ mod tests {
         let ds_c_delta = parse_sse_delta(ProviderKind::DeepSeek, ds_content_line);
         assert_eq!(ds_c_delta.content.as_deref(), Some("Final answer"));
 
-        let claude_line = r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}"#;
+        let claude_line =
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::Anthropic, claude_line).as_deref(),
             Some(" world")
@@ -1633,12 +1765,88 @@ mod tests {
     }
 
     #[test]
+    fn keeps_partial_text_when_the_stream_dies() {
+        let mut aggregator = StreamAggregator::default();
+        let mut streamed = String::new();
+        let mut on_delta = |chunk: &str| streamed.push_str(chunk);
+
+        // A delta split across two TCP reads must not lose the line.
+        aggregator.push_bytes(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Once upon\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"conten",
+            ProviderKind::OpenaiCompatible,
+            &mut on_delta,
+        );
+        aggregator.push_bytes(
+            b"t\":\" a time\"}}]}\n\n",
+            ProviderKind::OpenaiCompatible,
+            &mut on_delta,
+        );
+        assert_eq!(streamed, "Once upon a time");
+
+        let out = finish_on_stream_error(
+            aggregator,
+            LlmError::ApiStatus {
+                status: 0,
+                body: "connection reset by peer".to_string(),
+            },
+        )
+        .expect("a stream that already produced text must not fail");
+
+        assert_eq!(out.text, "Once upon a time");
+        assert!(
+            out.aborted,
+            "salvaged replies keep the stopped marker so the UI keeps the partial and warns the user"
+        );
+        assert_eq!(
+            out.interrupted.as_deref(),
+            Some("API returned status 0: connection reset by peer")
+        );
+    }
+
+    #[test]
+    fn interrupted_stream_closes_an_open_reasoning_block() {
+        let mut aggregator = StreamAggregator::default();
+        let mut on_delta = |_chunk: &str| {};
+        aggregator.push_bytes(
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Thinking\"}}]}\n",
+            ProviderKind::DeepSeek,
+            &mut on_delta,
+        );
+        let out = finish_on_stream_error(
+            aggregator,
+            LlmError::ApiStatus {
+                status: 0,
+                body: "unexpected EOF".to_string(),
+            },
+        )
+        .expect("partial reasoning is still partial text");
+        assert_eq!(out.text, "<\u{200b}think>\nThinking\n<\u{200b}/think>\n");
+        assert!(out.interrupted.is_some());
+    }
+
+    #[test]
+    fn stream_error_before_any_text_stays_an_error() {
+        let res = finish_on_stream_error(
+            StreamAggregator::default(),
+            LlmError::ApiStatus {
+                status: 0,
+                body: "connection reset by peer".to_string(),
+            },
+        );
+        assert!(matches!(res, Err(LlmError::ApiStatus { status: 0, .. })));
+    }
+
+    #[test]
     fn cleans_keys_masks_hints_and_builds_models_urls() {
         assert_eq!(clean_api_key("  Bearer \"sk-ds-123456\"\n"), "sk-ds-123456");
         assert_eq!(mask_key_hint("sk-ds-abcd"), "****abcd (len 10)");
         assert_eq!(mask_key_hint(""), "none");
         assert_eq!(
-            build_models_url(ProviderKind::DeepSeek, "https://api.deepseek.com/v1/", "sk-1"),
+            build_models_url(
+                ProviderKind::DeepSeek,
+                "https://api.deepseek.com/v1/",
+                "sk-1"
+            ),
             "https://api.deepseek.com/v1/models"
         );
         assert_eq!(
