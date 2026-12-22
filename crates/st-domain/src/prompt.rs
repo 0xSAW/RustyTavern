@@ -69,6 +69,57 @@ pub fn estimate_tokens(text: &str) -> usize {
     }
 }
 
+/// Normalized lorebook identity: trimmed, case-insensitive, empty names dropped.
+fn book_identity(name: Option<&str>) -> Option<String> {
+    name.map(|n| n.trim().to_lowercase())
+        .filter(|n| !n.is_empty())
+}
+
+/// Whether two books carry the same enabled entries (content + keys), ignoring ordering.
+fn books_have_same_entries(a: &CharacterBook, b: &CharacterBook) -> bool {
+    if a.entries.len() != b.entries.len() {
+        return false;
+    }
+    let fingerprint = |book: &CharacterBook| {
+        let mut rows: Vec<(String, Vec<String>, bool)> = book
+            .entries
+            .iter()
+            .map(|e| (e.content.trim().to_string(), e.keys.clone(), e.enabled))
+            .collect();
+        rows.sort();
+        rows
+    };
+    fingerprint(a) == fingerprint(b)
+}
+
+/// True when a character's embedded book is also present as one of the active worlds, so
+/// scanning both would inject every entry twice. This happens when the card declares the link
+/// through `extensions["world"]`, or when an active world carries the same book name (trimmed,
+/// case-insensitive) *and* the same entries — same-named books with different content are kept.
+fn card_book_is_active_world(
+    card: &CharacterCard,
+    card_book: &CharacterBook,
+    extra_books: &[&CharacterBook],
+) -> bool {
+    let linked = card
+        .data
+        .extensions
+        .get("world")
+        .and_then(|v| v.as_str())
+        .and_then(|s| book_identity(Some(s)));
+    let card_name = book_identity(card_book.name.as_deref());
+
+    extra_books.iter().any(|world| {
+        let Some(world_name) = book_identity(world.name.as_deref()) else {
+            return false;
+        };
+        if linked.as_deref() == Some(world_name.as_str()) {
+            return true;
+        }
+        card_name.as_deref() == Some(world_name.as_str()) && books_have_same_entries(card_book, world)
+    })
+}
+
 /// Assembles a budgeted prompt from the character card, optional extra lorebooks,
 /// Advanced Text Formatting templates, and the current chat transcript.
 pub fn assemble_prompt(
@@ -96,6 +147,7 @@ pub fn assemble_prompt_with_stats(
     let mut books: Vec<&CharacterBook> = Vec::new();
     if !transcript.is_char_lorebook_disabled()
         && let Some(book) = &card.data.character_book
+        && !card_book_is_active_world(card, book, extra_books)
     {
         books.push(book);
     }
@@ -622,6 +674,7 @@ fn extract_message_images(msg: &crate::ChatMessage) -> Vec<PromptImage> {
 mod tests {
     use super::*;
     use crate::{CardSpec, CharacterBookEntry, ChatMessage};
+    use serde_json::Value;
 
     #[test]
     fn assembles_prompt_with_macros_lore_and_history_budget() {
@@ -791,4 +844,148 @@ mod tests {
         assert!(entry_tokens.get("pinnedMemories").copied().unwrap_or(0) > 0);
         assert!(entry_tokens.get("chatSummary").copied().unwrap_or(0) > 0);
     }
+
+    fn lore_prompt(card: &CharacterCard, worlds: &[&CharacterBook]) -> String {
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Alex",
+            "Tell me about the vault.",
+        ));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            ..Default::default()
+        };
+        assemble_prompt(card, worlds, &transcript, &cfg)
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("
+")
+    }
+
+    fn count_occurrences(haystack: &str, needle: &str) -> usize {
+        haystack.matches(needle).count()
+    }
+
+    fn vault_entry(content: &str) -> CharacterBookEntry {
+        CharacterBookEntry {
+            keys: vec!["vault".to_string()],
+            content: content.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn linked_world_and_card_book_inject_each_entry_once() {
+        let mut card = CharacterCard::new("Nova", "Keeper.", "Hello.", CardSpec::V3).unwrap();
+        card.data
+            .extensions
+            .insert("world".to_string(), Value::String("Nova Lore".to_string()));
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The vault holds the brass key.")],
+            ..Default::default()
+        });
+        let world = CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The vault holds the brass key.")],
+            ..Default::default()
+        };
+
+        let joined = lore_prompt(&card, &[&world]);
+        assert_eq!(
+            count_occurrences(&joined, "The vault holds the brass key."),
+            1,
+            "the same book must only be scanned once: {joined}"
+        );
+    }
+
+    #[test]
+    fn same_named_active_world_dedupes_even_without_a_declared_link() {
+        let mut card = CharacterCard::new("Nova", "Keeper.", "Hello.", CardSpec::V3).unwrap();
+        card.data.character_book = Some(CharacterBook {
+            name: Some("  Nova Lore  ".to_string()),
+            entries: vec![vault_entry("The vault holds the brass key.")],
+            ..Default::default()
+        });
+        let world = CharacterBook {
+            name: Some("nova lore".to_string()),
+            entries: vec![vault_entry("The vault holds the brass key.")],
+            ..Default::default()
+        };
+
+        let joined = lore_prompt(&card, &[&world]);
+        assert_eq!(count_occurrences(&joined, "The vault holds the brass key."), 1);
+    }
+
+    #[test]
+    fn differently_named_worlds_are_still_scanned() {
+        let mut card = CharacterCard::new("Nova", "Keeper.", "Hello.", CardSpec::V3).unwrap();
+        card.data
+            .extensions
+            .insert("world".to_string(), Value::String("Nova Lore".to_string()));
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The card says the vault is old.")],
+            ..Default::default()
+        });
+        let other_world = CharacterBook {
+            name: Some("Town Lore".to_string()),
+            entries: vec![vault_entry("The town says the vault is new.")],
+            ..Default::default()
+        };
+
+        let joined = lore_prompt(&card, &[&other_world]);
+        assert_eq!(count_occurrences(&joined, "The card says the vault is old."), 1);
+        assert_eq!(count_occurrences(&joined, "The town says the vault is new."), 1);
+    }
+
+    #[test]
+    fn same_named_world_with_different_entries_is_not_swallowed() {
+        let mut card = CharacterCard::new("Nova", "Keeper.", "Hello.", CardSpec::V3).unwrap();
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The card keeps the old version.")],
+            ..Default::default()
+        });
+        let world = CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The world keeps the new version.")],
+            ..Default::default()
+        };
+
+        let joined = lore_prompt(&card, &[&world]);
+        assert_eq!(count_occurrences(&joined, "The card keeps the old version."), 1);
+        assert_eq!(count_occurrences(&joined, "The world keeps the new version."), 1);
+    }
+
+    #[test]
+    fn chat_lorebook_toggle_still_restores_the_card_book() {
+        let mut card = CharacterCard::new("Nova", "Keeper.", "Hello.", CardSpec::V3).unwrap();
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            entries: vec![vault_entry("The vault holds the brass key.")],
+            ..Default::default()
+        });
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Alex",
+            "Tell me about the vault.",
+        ));
+        transcript.set_char_lorebook_disabled(true);
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            ..Default::default()
+        };
+        let joined = assemble_prompt(&card, &[], &transcript, &cfg)
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("
+");
+        assert_eq!(count_occurrences(&joined, "The vault holds the brass key."), 0);
+    }
+
 }

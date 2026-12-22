@@ -51,6 +51,7 @@ import {
     clearCustomNotificationSound,
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
+import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -4727,18 +4728,144 @@ async function loadLinkedWorld(linkedWorld) {
     const wanted = String(linkedWorld || '').trim();
     if (!wanted) return null;
     const wantedLower = wanted.toLowerCase();
-    let worlds = Array.isArray(state.worlds) ? state.worlds : [];
-    if (!worlds.length) worlds = await invoke('list_worlds').catch(() => []);
-    const match = (worlds || []).find(w =>
+    const matchIn = (list) => (list || []).find(w =>
         String(w.name || '').toLowerCase() === wantedLower
         || String(w.file_name || '').toLowerCase() === wantedLower);
+    let worlds = Array.isArray(state.worlds) ? state.worlds : [];
+    let match = matchIn(worlds);
+    if (!match) {
+        worlds = await invoke('list_worlds').catch(() => worlds);
+        match = matchIn(worlds);
+    }
     const fileName = match?.file_name || (/\.json$/i.test(wanted) ? wanted : `${wanted}.json`);
     try {
         const book = await invoke('get_world', { fileName });
-        return { fileName, name: String(book?.name || match?.name || wanted), book };
+        return {
+            fileName,
+            name: String(book?.name || match?.name || wanted),
+            book,
+            enabled: match ? match.enabled !== false : false,
+        };
     } catch (err) {
-        return { fileName, name: wanted, book: null, error: String(err || 'not found') };
+        return { fileName, name: wanted, book: null, error: String(err || 'not found'), enabled: false };
     }
+}
+
+function loreEntriesEquivalent(a, b) {
+    if (!a.length || a.length !== b.length) return false;
+    const fingerprint = (list) => list
+        .map(e => JSON.stringify([e.content.trim(), [...e.keys].map(String).map(k => k.trim()), e.disabled ? 1 : 0]))
+        .sort()
+        .join('');
+    return fingerprint(a) === fingerprint(b);
+}
+
+function loreDraftEntries(book, source) {
+    const entries = source === 'linked' ? Object.values(book?.entries || {}) : (book?.entries || []);
+    return entries.map((e, i) => (source === 'linked'
+        ? draftFromWorldEntry(e, i)
+        : draftFromCardEntry(e, i)));
+}
+
+async function saveCardLorebookEntries(char, card, bookMeta, nextDrafts) {
+    const baseBook = bookMeta || {};
+    const updated = structuredClone(card);
+    updated.data.character_book = {
+        ...baseBook,
+        name: baseBook.name || `${char.name}'s Lorebook`,
+        entries: nextDrafts.map((d, i) => draftToCardEntry(d, i)),
+    };
+    const summary = await invoke('save_character_card', { fileName: char.file_name, card: updated });
+    state.selectedCard = updated;
+    state.selectedChar = summary;
+    await refreshCharacters();
+    return updated;
+}
+
+async function openLinkedWorldEditor(linked) {
+    const book = await invoke('get_world', { fileName: linked.fileName });
+    openLoreEntryEditor({
+        title: `📖 ${esc(book?.name || linked.name)}`,
+        subtitle: `worlds/${esc(linked.fileName)} · linked world`,
+        entries: loreDraftEntries(book, 'linked'),
+        hint: 'Saved to the world file — this is the copy prompts read while it is enabled.',
+        ui: { esc, showDialog, closeDialog, showToast },
+        onSave: async (next) => {
+            const map = {};
+            next.forEach((d, i) => { map[String(i)] = draftToWorldEntry(d); });
+            book.entries = map;
+            await invoke('save_world', { fileName: linked.fileName, book });
+            state.worlds = await invoke('list_worlds').catch(() => state.worlds);
+            showToast(`Saved world "${book.name || linked.name}" ✓`);
+            renderDetailTabs();
+            renderDetailTabPanel();
+        },
+    });
+}
+
+function openEmbeddedLoreEditor(char, card, linked, linkedEnabled) {
+    const book = card.data.character_book || {};
+    const warning = linkedEnabled && linked
+        ? `<strong>Heads up:</strong> "${esc(linked.name)}" is enabled in Global Lorebooks, so prompts read that world, not this card copy. Changes here will not affect prompts until the world is disabled or the character is unlinked.`
+        : '';
+    openLoreEntryEditor({
+        title: `🃏 ${esc(book.name || `${char.name}'s Lorebook`)}`,
+        subtitle: `embedded in ${esc(char.file_name)} · card copy`,
+        notice: warning,
+        entries: loreDraftEntries(book, 'embedded'),
+        hint: 'Written into the character PNG card on save.',
+        ui: { esc, showDialog, closeDialog, showToast },
+        onSave: async (next) => {
+            await saveCardLorebookEntries(char, card, book, next);
+            showToast('Saved the card copy of the lorebook ✓');
+            renderDetailTabs();
+            renderDetailTabPanel();
+        },
+    });
+}
+
+async function copyLinkedWorldIntoLoreCard(char, card, linked) {
+    const book = await invoke('get_world', { fileName: linked.fileName });
+    const worldEntries = Object.values(book.entries || {});
+    if (!worldEntries.length) {
+        showToast('That world has no entries to copy', true);
+        return;
+    }
+    const drafts = worldEntries.map((e, i) => draftFromWorldEntry(e, i));
+    const existing = card.data.character_book?.entries?.length || 0;
+    const proceed = async () => {
+        const meta = {
+            ...(card.data.character_book || {}),
+            name: book.name || linked.name,
+            extensions: book.extensions || {},
+        };
+        await saveCardLorebookEntries(char, card, meta, drafts);
+        showToast(`Copied ${drafts.length} entries into the card ✓`);
+        renderDetailTabs();
+        renderDetailTabPanel();
+    };
+    showDialog(`
+        <div class="ccm-dlg-content ccm-dlg-left" style="max-width:520px">
+            <h3>Replace the card copy?</h3>
+            <p>The card's embedded lorebook${existing ? ` (${existing} entries)` : ''} will be replaced with the ${drafts.length} entries from <strong>${esc(linked.name)}</strong>. The world file itself is not modified.</p>
+            <p class="ccm-muted">Prompts scan a linked world once, so keeping the copies identical is safe. The world file itself is never modified.</p>
+            <div class="ccm-dlg-actions">
+                <button type="button" class="ccm-btn-secondary" id="rt-lore-copy-cancel">Cancel</button>
+                <button type="button" class="ccm-btn-primary" id="rt-lore-copy-ok">Copy into card</button>
+            </div>
+        </div>
+    `);
+    document.getElementById('rt-lore-copy-cancel')?.addEventListener('click', () => {
+        closeDialog();
+        renderDetailTabPanel();
+    });
+    document.getElementById('rt-lore-copy-ok')?.addEventListener('click', async () => {
+        try {
+            await proceed();
+        } catch (err) {
+            showToast(String(err), true);
+        }
+    });
 }
 
 async function renderLoreTab(panel) {
@@ -4755,26 +4882,62 @@ async function renderLoreTab(panel) {
     const linkedEntries = linked?.book ? normalizeLoreEntries('linked', linked.book) : [];
     const hasEmbedded = embeddedEntries.length > 0;
     const hasLinked = linkedEntries.length > 0;
+    const linkedEnabled = Boolean(linked?.book) && linked.enabled !== false;
+    // Mirrors the prompt-assembly dedupe in st-domain: a linked + enabled world wins over the
+    // card copy when the link names it, or when both carry the same name and entries.
+    const normName = (v) => String(v || '').trim().toLowerCase();
+    const linkNamesWorld = Boolean(linked?.book) && normName(linked.name) === normName(linkedWorld);
+    const sameBookName = hasLinked && hasEmbedded && normName(embeddedBook?.name) === normName(linked?.book?.name);
+    const sameEntries = hasLinked && hasEmbedded && loreEntriesEquivalent(embeddedEntries, linkedEntries);
+    const embeddedIgnored = linkedEnabled && hasLinked && hasEmbedded && (linkNamesWorld || (sameBookName && sameEntries));
+    const ambiguousDouble = linkedEnabled && hasLinked && hasEmbedded && !embeddedIgnored && sameEntries;
+    const promptSource = hasLinked && linkedEnabled ? 'linked' : (hasEmbedded ? 'embedded' : 'linked');
+
     let mode = loreTabView.mode === 'embedded' && hasEmbedded ? 'embedded'
         : loreTabView.mode === 'linked' && hasLinked ? 'linked'
-        : hasLinked ? 'linked' : 'embedded';
+        : promptSource === 'linked' && hasLinked ? 'linked' : (hasEmbedded ? 'embedded' : 'linked');
     if (loreTabView.mode !== mode) {
         loreTabView.mode = mode;
         loreTabView.filter = '';
         loreTabView.expanded = new Set();
     }
-    let entries = mode === 'linked' ? linkedEntries : embeddedEntries;
+    const entries = mode === 'linked' ? linkedEntries : embeddedEntries;
     const showBothSwitch = hasEmbedded && hasLinked;
     const activeCount = entries.filter(e => !e.disabled).length;
 
     const sourceLabel = mode === 'linked'
-        ? `Linked world · ${esc(linked?.name || linkedWorld)}`
-        : 'Embedded book';
+        ? `🔗 Linked world · ${esc(linked?.name || linkedWorld)}`
+        : '🃏 Embedded book';
     const sourcePath = mode === 'linked'
         ? `worlds/${linked?.fileName || ''}`
         : 'card data';
+    const isLive = mode === promptSource;
+    const liveBadge = isLive
+        ? '<span class="rt-lore-badge rt-lore-badge-live" title="This is the copy the prompt reads">read in prompts</span>'
+        : mode === 'embedded' && embeddedIgnored
+            ? '<span class="rt-lore-badge rt-lore-badge-off" title="Skipped while the linked world is active">ignored while linked</span>'
+            : '<span class="rt-lore-badge" title="This copy is not read by prompts right now">not used in prompts</span>';
     const loadError = linked && !linked.book
         ? `<div class="ccm-empty-box rt-lore-warn"><p>Could not load the linked world "${esc(linked.name)}" (${esc(linked.error)}).${hasEmbedded ? ' Showing the embedded book instead.' : ''}</p></div>`
+        : '';
+    const enabledLine = linked && linked.book
+        ? (linkedEnabled ? 'enabled in Global Lorebooks' : 'not enabled in Global Lorebooks')
+        : '';
+    const dualNote = embeddedIgnored
+        ? `<div class="rt-lore-note">Prompts use <strong>${esc(linked?.name || linkedWorld)}</strong> for this character — the card copy (${embeddedEntries.length} ${embeddedEntries.length === 1 ? 'entry' : 'entries'}) is skipped while the world is linked and enabled, so nothing is injected twice. Edit the linked world here, or unlink the world to go back to the card copy.</div>`
+        : ambiguousDouble
+            ? `<div class="rt-lore-note rt-lore-warn">⚠️ "${esc(linked?.name || linkedWorld)}" and the card copy have different names but the same entries, so both are scanned and matching lore can appear in the prompt twice. Rename or unlink one — or use “Copy linked world → card” and turn the global world off.</div>`
+            : !linkedEnabled && hasLinked && hasEmbedded
+                ? `<div class="rt-lore-note">This character is linked to “${esc(linked?.name || linkedWorld)}”, but that world is not enabled in Global Lorebooks — prompts read the card copy right now.</div>`
+                : '';
+    const editButtons = showBothSwitch
+        ? `<button type="button" class="ccm-btn-xs" id="rt-lore-edit-linked">✎ Edit linked world</button>
+           <button type="button" class="ccm-btn-xs" id="rt-lore-edit-embedded">✎ Edit card copy</button>`
+        : hasLinked && linked?.book
+            ? `<button type="button" class="ccm-btn-xs" id="rt-lore-edit-linked">✎ Edit linked world</button>`
+            : `<button type="button" class="ccm-btn-xs" id="rt-lore-edit-embedded">✎ Edit card copy</button>`;
+    const copyButton = hasLinked && linked?.book
+        ? `<button type="button" class="ccm-btn-xs" id="rt-lore-copy-linked" title="Overwrite the card's embedded book with this world's entries">⤓ Copy linked world → card</button>`
         : '';
 
     panel.innerHTML = `
@@ -4782,19 +4945,23 @@ async function renderLoreTab(panel) {
             <div class="rt-lore-head-main">
                 <h3>📖 ${esc(mode === 'linked' ? (linked?.book?.name || linked?.name || linkedWorld) : (embeddedBook?.name || `${char.name}'s Lorebook`))}</h3>
                 <div class="rt-lore-sources">
-                    <span class="rt-lore-badge rt-lore-badge-source ${mode === 'linked' ? 'rt-lore-badge-linked' : ''}">${mode === 'linked' ? '🔗' : '🃏'} ${sourceLabel}</span>
-                    <span class="ccm-muted">${esc(sourcePath)} · ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · ${activeCount} active</span>
+                    <span class="rt-lore-badge rt-lore-badge-source ${mode === 'linked' ? 'rt-lore-badge-linked' : ''}">${sourceLabel}</span>
+                    ${liveBadge}
+                    <span class="ccm-muted">${esc(sourcePath)} · ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · ${activeCount} active${mode === 'linked' && enabledLine ? ` · ${enabledLine}` : ''}</span>
                 </div>
             </div>
             <div class="rt-lore-head-actions">
                 ${showBothSwitch ? `<div class="rt-lore-switch">
                     <button type="button" class="rt-lore-switch-btn ${mode === 'linked' ? 'rt-lore-switch-on' : ''}" data-src="linked">Linked world (${linkedEntries.length})</button>
-                    <button type="button" class="rt-lore-switch-btn ${mode === 'embedded' ? 'rt-lore-switch-on' : ''}" data-src="embedded">Embedded (${embeddedEntries.length})</button>
+                    <button type="button" class="rt-lore-switch-btn ${mode === 'embedded' ? 'rt-lore-switch-on' : ''}" data-src="embedded">Card copy (${embeddedEntries.length})</button>
                 </div>` : ''}
+                ${editButtons}
+                ${copyButton}
                 ${embeddedBook ? `<button id="ccm-lore-toggle-btn" class="${linkedWorld ? 'ccm-btn-secondary' : 'ccm-btn-primary'}">${linkedWorld ? 'Unlink World' : 'Import to Worlds & Enable'}</button>` : ''}
             </div>
         </div>
         ${loadError}
+        ${dualNote}
         <div class="rt-lore-toolbar">
             <input type="search" id="rt-lore-filter" class="ccm-field-input rt-lore-filter" placeholder="Filter entries by title, key or content…" value="${esc(loreTabView.filter)}" />
             <span class="ccm-muted rt-lore-match" id="rt-lore-match"></span>
@@ -4866,6 +5033,37 @@ async function renderLoreTab(panel) {
             loreTabView.mode = btn.dataset.src === 'embedded' ? 'embedded' : 'linked';
             renderDetailTabPanel();
         });
+    });
+
+    panel.querySelector('#rt-lore-edit-linked')?.addEventListener('click', () => {
+        if (linked?.book) openLinkedWorldEditor(linked);
+    });
+    panel.querySelector('#rt-lore-edit-embedded')?.addEventListener('click', () => {
+        if (!linkedEnabled || !linked) {
+            openEmbeddedLoreEditor(char, state.selectedCard, linked, linkedEnabled);
+            return;
+        }
+        showDialog(`
+            <div class="ccm-dlg-content ccm-dlg-left" style="max-width:520px">
+                <h3>Edit the card copy?</h3>
+                <p>This character is linked to <strong>${esc(linked.name)}</strong>, which is enabled in Global Lorebooks. Prompts read that world, so edits here will not change what the AI sees.</p>
+                <p class="ccm-muted">To keep a single source, use “Edit linked world” or “Copy linked world → card”.</p>
+                <div class="ccm-dlg-actions">
+                    <button type="button" class="ccm-btn-secondary" id="rt-lore-emb-cancel">Cancel</button>
+                    <button type="button" class="ccm-btn-primary" id="rt-lore-emb-ok">Edit card copy anyway</button>
+                </div>
+            </div>
+        `);
+        document.getElementById('rt-lore-emb-cancel')?.addEventListener('click', () => {
+            closeDialog();
+            renderDetailTabPanel();
+        });
+        document.getElementById('rt-lore-emb-ok')?.addEventListener('click', () => {
+            openEmbeddedLoreEditor(char, state.selectedCard, linked, linkedEnabled);
+        });
+    });
+    panel.querySelector('#rt-lore-copy-linked')?.addEventListener('click', () => {
+        if (linked?.book) copyLinkedWorldIntoLoreCard(char, state.selectedCard, linked).catch(err => showToast(String(err), true));
     });
 
     document.getElementById('ccm-lore-toggle-btn')?.addEventListener('click', async () => {

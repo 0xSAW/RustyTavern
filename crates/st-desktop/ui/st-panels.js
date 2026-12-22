@@ -22,6 +22,7 @@ import {
     playNotificationSound,
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
+import { openLoreEntryEditor, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 
 const { invoke } = window.__TAURI__.core;
 
@@ -221,194 +222,24 @@ export async function refreshWorldInfoDrawer() {
 
 async function openWorldEditorModal(fileName) {
     const book = await invoke('get_world', { fileName });
-    const entries = Object.entries(book.entries || {});
-    let selectedIdx = entries.length ? 0 : -1;
+    const drafts = Object.values(book.entries || {}).map((entry, idx) => draftFromWorldEntry(entry, idx));
 
-    deps.showDialog(`
-        <div class="ccm-dlg-content ccm-dlg-left rt-we-shell">
-            <div class="rt-we-head">
-                <h3>📖 ${deps.esc(book.name || fileName)}</h3>
-                <span class="ccm-pill" id="rt-we-count"></span>
-                <span class="rt-we-grow"></span>
-                <button type="button" id="rt-we-add" class="ccm-btn-primary ccm-btn-sm-pad">＋ New Entry</button>
-            </div>
-            <div class="rt-we-body">
-                <aside class="rt-we-list" id="rt-we-list"></aside>
-                <section class="rt-we-pane" id="rt-we-pane"></section>
-            </div>
-            <div class="rt-we-actions">
-                <span class="ccm-muted rt-we-hint">Edits are written to worlds/${deps.esc(fileName)} when you save.</span>
-                <span class="rt-we-grow"></span>
-                <button type="button" id="rt-we-cancel" class="ccm-btn-secondary">Cancel</button>
-                <button type="button" id="rt-we-save" class="ccm-btn-primary">Save Lorebook</button>
-            </div>
-        </div>
-    `, true, 'rt-dlg-xwide');
-
-    const currentEntry = () => (selectedIdx >= 0 ? entries[selectedIdx]?.[1] : null);
-
-    const syncActive = () => {
-        const item = currentEntry();
-        if (!item) return;
-        const q = (id) => document.getElementById(id);
-        if (q('rt-we-f-title')) item.comment = q('rt-we-f-title').value;
-        if (q('rt-we-f-keys')) item.key = q('rt-we-f-keys').value.split(',').map(s => s.trim()).filter(Boolean);
-        if (q('rt-we-f-keys2')) item.keysecondary = q('rt-we-f-keys2').value.split(',').map(s => s.trim()).filter(Boolean);
-        if (q('rt-we-f-constant')) item.constant = Boolean(q('rt-we-f-constant').checked);
-        if (q('rt-we-f-active')) item.disable = !q('rt-we-f-active').checked;
-        if (q('rt-we-f-selective')) item.selective = Boolean(q('rt-we-f-selective').checked);
-        if (q('rt-we-f-pos')) item.position = parseInt(q('rt-we-f-pos').value, 10) || 0;
-        if (q('rt-we-f-order')) item.order = parseInt(q('rt-we-f-order').value, 10) || 100;
-        if (q('rt-we-f-content')) item.content = q('rt-we-f-content').value;
-    };
-
-    const renderList = () => {
-        const el = document.getElementById('rt-we-list');
-        const countEl = document.getElementById('rt-we-count');
-        if (!el) return;
-        const active = entries.filter(([, e]) => !e.disable).length;
-        if (countEl) countEl.textContent = `${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · ${active} active`;
-        if (!entries.length) {
-            el.innerHTML = '<div class="rt-we-empty ccm-muted">No entries yet — add one to get started.</div>';
-            return;
-        }
-        el.innerHTML = entries.map(([, e], idx) => {
-            const title = String(e.comment || '').trim() || `Entry #${idx + 1}`;
-            const keyList = Array.isArray(e.key) ? e.key : [];
-            const keys = keyList.slice(0, 3).map(String).join(', ');
-            const moreKeys = keyList.length > 3 ? ` +${keyList.length - 3}` : '';
-            return `
-                <button type="button" class="rt-we-item ${idx === selectedIdx ? 'rt-we-item-on' : ''}" data-idx="${idx}">
-                    <span class="rt-we-item-title">${deps.esc(title)}</span>
-                    <span class="rt-we-item-keys">${keys ? `${deps.esc(keys)}${deps.esc(moreKeys)}` : '<span class="rt-we-item-nokey">no keys</span>'}</span>
-                    <span class="rt-we-item-badges">
-                        ${e.constant ? '<span class="rt-we-badge rt-we-badge-const" title="Constant">C</span>' : ''}
-                        <span class="rt-we-badge ${e.disable ? 'rt-we-badge-off' : 'rt-we-badge-on'}" title="${e.disable ? 'Disabled' : 'Active'}">${e.disable ? 'off' : 'active'}</span>
-                    </span>
-                </button>
-            `;
-        }).join('');
-        el.querySelectorAll('.rt-we-item').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const idx = Number(btn.dataset.idx);
-                if (idx === selectedIdx) return;
-                syncActive();
-                selectedIdx = idx;
-                renderList();
-                renderPane();
-            });
-        });
-    };
-
-    const updateLen = () => {
-        const el = document.getElementById('rt-we-len');
-        const content = document.getElementById('rt-we-f-content')?.value || '';
-        if (el) el.textContent = `${content.length} chars · ~${Math.ceil(content.length / 4)} tok`;
-    };
-
-    const renderPane = () => {
-        const pane = document.getElementById('rt-we-pane');
-        if (!pane) return;
-        const e = currentEntry();
-        if (!e) {
-            pane.innerHTML = '<div class="rt-we-empty rt-we-empty-pane ccm-muted">Select an entry on the left, or add a new one.</div>';
-            return;
-        }
-        pane.innerHTML = `
-            <div class="rt-we-grid">
-                <label class="ccm-form-label rt-we-field-title">Title / Comment
-                    <input type="text" id="rt-we-f-title" class="ccm-field-input" value="${deps.esc(e.comment || '')}" placeholder="Short label shown in the entry list" />
-                </label>
-                <label class="ccm-form-label">Primary keys
-                    <input type="text" id="rt-we-f-keys" class="ccm-field-input rt-af-code" value="${deps.esc((e.key || []).join(', '))}" placeholder="sword, tavern, /regex/i" />
-                </label>
-                <label class="ccm-form-label">Secondary keys
-                    <input type="text" id="rt-we-f-keys2" class="ccm-field-input rt-af-code" value="${deps.esc((e.keysecondary || []).join(', '))}" placeholder="optional AND keys" />
-                </label>
-            </div>
-            <div class="rt-we-flags">
-                <label class="rt-check-row"><input type="checkbox" id="rt-we-f-constant" ${e.constant ? 'checked' : ''} /><span>Constant</span></label>
-                <label class="rt-check-row"><input type="checkbox" id="rt-we-f-active" ${!e.disable ? 'checked' : ''} /><span>Active</span></label>
-                <label class="rt-check-row"><input type="checkbox" id="rt-we-f-selective" ${e.selective ? 'checked' : ''} /><span>Selective</span></label>
-                <label class="ccm-form-label rt-we-inline">Position
-                    <select id="rt-we-f-pos" class="ccm-field-input">
-                        <option value="0" ${(e.position ?? 0) === 0 ? 'selected' : ''}>Before Char</option>
-                        <option value="1" ${e.position === 1 ? 'selected' : ''}>After Char</option>
-                    </select>
-                </label>
-                <label class="ccm-form-label rt-we-inline">Order
-                    <input type="number" id="rt-we-f-order" class="ccm-field-input rt-we-order" value="${Number(e.order ?? 100)}" />
-                </label>
-            </div>
-            <label class="ccm-form-label rt-we-content-label">Content
-                <textarea id="rt-we-f-content" class="ccm-field-edit rt-we-content" placeholder="Lorebook entry content…">${deps.esc(e.content || '')}</textarea>
-            </label>
-            <div class="rt-we-pane-foot">
-                <span class="ccm-muted rt-we-len" id="rt-we-len"></span>
-                <span class="rt-we-grow"></span>
-                <button type="button" class="ccm-btn-xs ccm-btn-danger-ghost" id="rt-we-delete">🗑 Delete this entry</button>
-            </div>
-        `;
-
-        const q = (id) => document.getElementById(id);
-        q('rt-we-f-title')?.addEventListener('input', () => { syncActive(); renderList(); });
-        q('rt-we-f-keys')?.addEventListener('input', () => { syncActive(); renderList(); });
-        q('rt-we-f-content')?.addEventListener('input', () => { syncActive(); updateLen(); });
-        ['rt-we-f-keys2', 'rt-we-f-pos', 'rt-we-f-order'].forEach(id => {
-            q(id)?.addEventListener('input', syncActive);
-            q(id)?.addEventListener('change', syncActive);
-        });
-        q('rt-we-f-constant')?.addEventListener('change', () => { syncActive(); renderList(); });
-        q('rt-we-f-active')?.addEventListener('change', () => { syncActive(); renderList(); });
-        q('rt-we-f-selective')?.addEventListener('change', syncActive);
-        q('rt-we-delete')?.addEventListener('click', () => {
-            syncActive();
-            if (selectedIdx < 0 || selectedIdx >= entries.length) return;
-            entries.splice(selectedIdx, 1);
-            if (selectedIdx >= entries.length) selectedIdx = entries.length - 1;
-            renderList();
-            renderPane();
-            deps.showToast('Entry removed — save the lorebook to apply');
-        });
-        updateLen();
-    };
-
-    document.getElementById('rt-we-add')?.addEventListener('click', () => {
-        syncActive();
-        entries.push([String(entries.length), {
-            uid: Date.now() % 1000000,
-            key: [],
-            keysecondary: [],
-            comment: 'New Entry',
-            content: '',
-            constant: false,
-            selective: false,
-            order: 100,
-            position: 0,
-            disable: false,
-            case_sensitive: null,
-        }]);
-        selectedIdx = entries.length - 1;
-        renderList();
-        renderPane();
-        document.getElementById('rt-we-f-title')?.focus();
+    openLoreEntryEditor({
+        title: `📖 ${deps.esc(book.name || fileName)}`,
+        subtitle: `worlds/${deps.esc(fileName)}`,
+        entries: drafts,
+        hint: `Written to worlds/${deps.esc(fileName)} on save.`,
+        ui: { esc: deps.esc, showDialog: deps.showDialog, closeDialog: deps.closeDialog, showToast: deps.showToast },
+        onSave: async (next) => {
+            const map = {};
+            next.forEach((draft, idx) => { map[String(idx)] = draftToWorldEntry(draft); });
+            book.entries = map;
+            await invoke('save_world', { fileName, book });
+            await refreshWorldInfoDrawer();
+            await refreshTokenCounter();
+            deps.showToast(`Saved lorebook "${book.name || fileName}" ✓`);
+        },
     });
-
-    document.getElementById('rt-we-cancel')?.addEventListener('click', deps.closeDialog);
-    document.getElementById('rt-we-save')?.addEventListener('click', async () => {
-        syncActive();
-        const map = {};
-        entries.forEach(([, val], idx) => { map[String(idx)] = val; });
-        book.entries = map;
-        await invoke('save_world', { fileName, book });
-        deps.closeDialog();
-        await refreshWorldInfoDrawer();
-        await refreshTokenCounter();
-        deps.showToast(`Saved lorebook "${book.name || fileName}" ✓`);
-    });
-
-    renderList();
-    renderPane();
 }
 
 export async function refreshBackgroundsDrawer() {
