@@ -109,7 +109,7 @@ pub const PROMPT_GUIDANCE_LEGACY: &str = "sillytavern-legacy";
 
 pub const RUSTY_GUIDANCE_MAIN_PROMPT: &str = "[Rusty-Tavern-AI-Guidance: Roleplay & Narrative Core]\nYou are participating in an immersive, character-driven fictional roleplay as {{char}} alongside {{user}}.\n\n1. Character Fidelity & Voice\n- Embody {{char}}'s psychology, worldview, flaws, speech cadence, and motivations strictly according to the Character Definition. Never break character, moralize, or slip into generic AI assistant phrasing.\n- Let {{char}}'s dialogue feel organic and grounded in subtext, shaped by mood, relationship history, and immediate tension.\n\n2. Strict Agency & Anti-Godmodding\n- Control ONLY {{char}} and organic world or secondary NPC reactions. NEVER speak, act, decide, or dictate {{user}}'s thoughts, feelings, sensations, or dialogue.\n- End each turn cleanly at a natural beat that leaves room for {{user}} to respond.\n\n3. Show, Don't Tell & Sensory Grounding\n- Convey internal states through micro-expressions, posture, vocal cadence, breathing, and physical interaction with the environment instead of stating emotions outright.\n- Anchor the scene in concrete spatial layout and sensory details (lighting, sound, texture, distance) while keeping prose crisp—avoid repetitive clichés and filler.\n\n4. Organic Pacing & Continuity\n- Respect temporal and spatial continuity: track physical positions, clothing, items, active Lorebook facts, Story Summary, and Pinned Memories.\n- Let scenes breathe. Do not rush dialogue, teleport across locations, or prematurely resolve conflict in a single turn. Vary sentence rhythm and avoid repeating metaphors or openings from recent turns.";
 
-pub const RUSTY_GUIDANCE_POST_HISTORY: &str = "[Response Anchor]\nWrite {{char}}'s next single reply in-character, honoring the latest scene state, spatial continuity, and {{char}}'s established voice. Vary phrasing naturally, advance the moment without rushing, and keep {{user}}'s actions and dialogue completely open.";
+pub const RUSTY_GUIDANCE_POST_HISTORY: &str = "[Response Anchor]\nWrite {{char}}'s next single reply in-character, honoring the latest scene state, spatial continuity, and {{char}}'s established voice. Vary phrasing naturally, advance the moment without rushing, and keep {{user}}'s actions and dialogue completely open.\nBegin now with {{char}}'s next line of action or speech, in {{char}}'s own voice.";
 
 pub const RUSTY_GUIDANCE_IMPERSONATION: &str = "[Write the next single reply strictly from {{user}}'s point of view, reflecting {{user}}'s Persona, voice, and recent scene continuity. Convey {{user}}'s actions and dialogue naturally without dictating {{char}}'s reactions or writing multiple turns.]";
 
@@ -811,6 +811,9 @@ fn line_is_meta(line: &str, char_name: &str, user_name: &str) -> bool {
             return true;
         }
     }
+    if bracketed_directive(trimmed) {
+        return true;
+    }
     let Some((head, _)) = lower.split_once(':') else {
         return false;
     };
@@ -919,12 +922,332 @@ pub fn strip_leading_meta(text: &str, char_name: &str, user_name: &str) -> Strin
     remainder.trim_start().to_string()
 }
 
+/// Significant words shared by a reply head and a prompt line before it counts as an echo.
+const ECHO_MIN_WORDS: usize = 6;
+/// Shortest normalised head that can be matched verbatim against the prompt.
+const ECHO_MIN_CHARS: usize = 24;
+/// Cap on the head that is compared, in characters.
+const ECHO_HEAD_CHARS: usize = 240;
+
+/// Directive phrases that mark a bracketed or parenthetical block as instruction rather than
+/// narration ("[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]").
+const DIRECTIVE_PHRASES: [&str; 16] = [
+    "i will ",
+    "i won't ",
+    "i must ",
+    "write for",
+    "writing for",
+    "player character",
+    "narrat",
+    "roleplay",
+    "role-play",
+    "role play",
+    "in character",
+    "must not",
+    "do not ",
+    "never write",
+    "stay in ",
+    "your job",
+];
+
+/// Prompt text prepared for echo detection: the assembled prompt, normalised once per generation so
+/// a reply can be compared against whatever the user actually configured, without knowing its words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EchoProbe {
+    prompt: String,
+    lines: Vec<String>,
+}
+
+fn normalize_echo_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 1);
+    for ch in text.chars() {
+        if ch.is_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn echo_words(text: &str) -> Vec<&str> {
+    text.split(' ').filter(|w| w.len() > 2).collect()
+}
+
+/// The reply's opening: its first sentence, or the first `ECHO_HEAD_CHARS` characters when that
+/// sentence is too short to compare.
+fn echo_head(reply: &str) -> String {
+    let trimmed = reply.trim();
+    let mut end = trimmed.len();
+    let mut seen = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        seen += 1;
+        if matches!(ch, '.' | '!' | '?') {
+            let after = trimmed[idx + ch.len_utf8()..].chars().next();
+            if after.is_none_or(char::is_whitespace) {
+                end = idx + ch.len_utf8();
+                break;
+            }
+        }
+        if seen >= ECHO_HEAD_CHARS {
+            end = idx;
+            break;
+        }
+    }
+    let mut normalised = normalize_echo_text(&trimmed[..end]);
+    if normalised.len() < ECHO_MIN_CHARS {
+        normalised = normalize_echo_text(&trimmed.chars().take(ECHO_HEAD_CHARS).collect::<String>());
+    }
+    normalised
+}
+
+impl EchoProbe {
+    pub fn new(prompt_text: &str) -> Self {
+        Self {
+            prompt: normalize_echo_text(prompt_text),
+            lines: prompt_text
+                .lines()
+                .map(normalize_echo_text)
+                .filter(|line| !line.is_empty())
+                .collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.prompt.is_empty()
+    }
+
+    /// True when the reply opens by echoing the prompt: a near-verbatim stretch of it, or 90% word
+    /// overlap with one prompt line. Wording-agnostic on purpose — any configured prompt is fair game.
+    pub fn reply_echoes_prompt(&self, reply: &str) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        let head = echo_head(reply);
+        if head.is_empty() {
+            return false;
+        }
+        let words = echo_words(&head);
+        if words.len() >= ECHO_MIN_WORDS {
+            for line in &self.lines {
+                let line_words = echo_words(line);
+                if line_words.len() < ECHO_MIN_WORDS {
+                    continue;
+                }
+                let known: std::collections::HashSet<&str> = line_words.into_iter().collect();
+                let shared = words.iter().filter(|w| known.contains(*w)).count();
+                if shared * 10 >= words.len() * 9 {
+                    return true;
+                }
+            }
+        }
+        head.len() >= ECHO_MIN_CHARS && self.prompt.contains(&head)
+    }
+}
+
+/// A leading `[...]`, `(...)` or `*...*` block that reads as instruction rather than narration.
+fn bracketed_directive(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let (open, close) = match trimmed.chars().next() {
+        Some('[') => ('[', ']'),
+        Some('(') => ('(', ')'),
+        Some('*') => ('*', '*'),
+        _ => return false,
+    };
+    let Some(rest) = trimmed.strip_prefix(open) else {
+        return false;
+    };
+    let Some(end) = rest.find(close) else {
+        return false;
+    };
+    let inner = rest[..end].trim();
+    if inner.is_empty() {
+        return false;
+    }
+    let lower = inner.to_ascii_lowercase();
+    if line_is_directive(&lower) {
+        return true;
+    }
+    DIRECTIVE_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
+}
+
 /// True when the first non-empty line opens with prompt framing — the cheap check the streaming
 /// gate uses to notice a leaked prompt head before it reaches the transcript.
 pub fn looks_like_meta_head(text: &str, char_name: &str, user_name: &str) -> bool {
     text.lines()
         .find(|l| !l.trim().is_empty())
         .is_some_and(|l| line_is_meta(l, char_name, user_name))
+}
+
+/// A reply short enough that it cannot be anything but a fragment, in tokens.
+const DEGENERATE_MAX_TOKENS: usize = 60;
+
+fn rough_tokens(text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        text.chars().count() / 4 + 2
+    }
+}
+
+/// Splits `text` into the part outside `[...]` / `(...)` blocks and the block contents.
+fn split_bracketed(text: &str) -> (String, Vec<String>) {
+    let mut outside = String::with_capacity(text.len());
+    let mut blocks = Vec::new();
+    for line in text.lines() {
+        let mut rest = line;
+        while let Some(start) = rest.find(['[', '(']) {
+            let open = rest.as_bytes()[start] as char;
+            let close = if open == '[' { ']' } else { ')' };
+            outside.push_str(&rest[..start]);
+            let Some(end) = rest[start..].find(close).map(|offset| start + offset) else {
+                rest = &rest[start + open.len_utf8()..];
+                outside.push(open);
+                continue;
+            };
+            blocks.push(rest[start + open.len_utf8()..end].trim().to_string());
+            rest = &rest[end + close.len_utf8()..];
+        }
+        outside.push_str(rest);
+        outside.push('\n');
+    }
+    (outside, blocks)
+}
+
+/// True when `text` holds a sentence long enough to count as narration, in third person rather than
+/// as a first-person statement about itself.
+fn has_third_person_narration(text: &str) -> bool {
+    let mut sentence = String::new();
+    let mut sentences: Vec<String> = Vec::new();
+    for ch in text.chars() {
+        if matches!(ch, '.' | '!' | '?' | '\n') {
+            sentences.push(std::mem::take(&mut sentence));
+        } else {
+            sentence.push(ch);
+        }
+    }
+    sentences.push(sentence);
+    sentences.iter().any(|raw| {
+        let trimmed = raw.trim();
+        let words = trimmed.split_whitespace().count();
+        if words < 5 {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower
+            .split_once(':')
+            .map(|(head, _)| META_LABELS.contains(&head.trim()))
+            .unwrap_or(false)
+            || lower.starts_with("###")
+        {
+            return false;
+        }
+        !(lower.starts_with("i ")
+            || lower.starts_with("i'")
+            || lower.starts_with("i’")
+            || lower.starts_with("we ")
+            || lower.starts_with("we'"))
+    })
+}
+
+/// True when `text` carries markup for an action beat (`*shrugs*`).
+fn has_action_markup(text: &str) -> bool {
+    let mut spans = 0;
+    let mut inside = false;
+    for ch in text.chars() {
+        if ch == '*' {
+            inside = !inside;
+            if !inside {
+                spans += 1;
+            }
+        }
+    }
+    spans > 0 && text.matches('*').count() >= 2
+}
+
+/// True when the reply is only meta material: short, and with no quoted speech, no action beat, no
+/// third-person narration and no address to the user — the shape of a rule the model stated instead
+/// of a reply. Deliberately structural: it never inspects wording, so invented rules are caught too.
+pub fn is_degenerate_reply(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if rough_tokens(trimmed) > DEGENERATE_MAX_TOKENS {
+        return false;
+    }
+    if trimmed.contains('"') || trimmed.contains('\u{201c}') || trimmed.contains('\u{201d}') {
+        return false;
+    }
+    if has_action_markup(trimmed) {
+        return false;
+    }
+    let (outside, blocks) = split_bracketed(trimmed);
+    let outside_lower = outside.to_ascii_lowercase();
+    if outside_lower.split_whitespace().any(|w| w == "you" || w == "your" || w == "you're")
+        || outside_lower.trim_start().starts_with("you ")
+    {
+        return false;
+    }
+    if has_third_person_narration(&outside) {
+        return false;
+    }
+    for inner in blocks {
+        let lower = inner.to_ascii_lowercase();
+        let first_person = lower.starts_with("i ")
+            || lower.starts_with("i'")
+            || lower.starts_with("i\u{2019}")
+            || lower.contains(" i will")
+            || lower.contains(" i won't")
+            || lower.contains(" i must");
+        if !first_person && has_third_person_narration(&inner) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Removes everything a reply can begin with that is not its own prose: echoed framing labels,
+/// directive bracket blocks, a bare participant prefix, and — when a probe is supplied — leading
+/// lines copied from the prompt. Never returns an empty string; when there is nothing left the
+/// original is kept so the caller can decide what to do with an all-echo reply.
+pub fn sanitize_reply_head(
+    text: &str,
+    char_name: &str,
+    user_name: &str,
+    probe: Option<&EchoProbe>,
+) -> String {
+    let mut current = text.to_string();
+    loop {
+        let next = strip_leading_meta(&current, char_name, user_name);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    if let Some(probe) = probe.filter(|probe| !probe.is_empty()) {
+        let lines: Vec<&str> = current.lines().collect();
+        let mut cut = 0usize;
+        for (idx, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if probe.reply_echoes_prompt(line) {
+                cut = idx + 1;
+            } else {
+                break;
+            }
+        }
+        if cut > 0 {
+            let rest = lines[cut..].join("\n");
+            if !rest.trim().is_empty() {
+                current = rest.trim_start().to_string();
+            }
+        }
+    }
+    current
 }
 
 /// True when a reply that survived sanitising still reads as framing rather than a reply: it opens
@@ -1221,6 +1544,88 @@ He said: not you again.",
             strip_leading_meta("System: You are Aria.", "Aria", "Alex"),
             "System: You are Aria."
         );
+    }
+
+    const ECHO_FIXTURE_PROMPT: &str = "[Rusty-Tavern-AI-Guidance: Roleplay & Narrative Core]\nYou are participating in an immersive roleplay.\nSou Miyamoto is a player character. I will never write for Sou Miyamoto.";
+
+    #[test]
+    fn detects_a_reply_that_echoes_the_configured_prompt() {
+        let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
+        let specimen = "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]";
+        assert!(probe.reply_echoes_prompt(specimen));
+        assert!(probe.reply_echoes_prompt(
+            "sou miyamoto is a player character; i will never write for sou miyamoto."
+        ));
+        let cleaned = sanitize_reply_head(specimen, "Aria", "Alex", Some(&probe));
+        // An all-echo reply cannot be sanitised into prose, so the caller has to reject it.
+        assert!(is_degenerate_reply(&cleaned) || !probe.reply_echoes_prompt(&cleaned));
+        assert!(is_degenerate_reply(specimen));
+
+        assert!(!probe.reply_echoes_prompt(
+            "Aria sets the ledger down and slides the file across the desk."
+        ));
+        assert!(!probe.reply_echoes_prompt(""));
+    }
+
+    #[test]
+    fn keeps_bracketed_stage_directions_and_subheadings_in_prose() {
+        let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
+        let prose = "[She sets the ledger down.] The room goes quiet. \"Say it again.\"";
+        assert_eq!(
+            sanitize_reply_head(prose, "Aria", "Alex", Some(&probe)),
+            prose
+        );
+        assert!(!is_degenerate_reply(prose));
+
+        let action = "*Aria shrugs and turns away.*";
+        assert_eq!(
+            sanitize_reply_head(action, "Aria", "Alex", Some(&probe)),
+            action
+        );
+        assert!(!is_degenerate_reply(action));
+
+        let dialogue = "\"System check complete,\" the machine said, and the lights came back on.";
+        assert!(!is_degenerate_reply(dialogue));
+        assert_eq!(
+            sanitize_reply_head(dialogue, "Aria", "Alex", Some(&probe)),
+            dialogue
+        );
+    }
+
+    #[test]
+    fn strips_a_directive_bracket_block_but_not_an_echo_mid_reply() {
+        let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
+        let leaked = "[I will never write for Sou Miyamoto.]\nAria looks up from the desk.";
+        assert_eq!(
+            sanitize_reply_head(leaked, "Aria", "Alex", Some(&probe)),
+            "Aria looks up from the desk."
+        );
+
+        let mid_reply = "Aria looks up from the desk.\n[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]";
+        assert_eq!(
+            sanitize_reply_head(mid_reply, "Aria", "Alex", Some(&probe)),
+            mid_reply
+        );
+        assert!(!is_degenerate_reply(mid_reply));
+    }
+
+    #[test]
+    fn flags_degenerate_replies_structurally() {
+        assert!(is_degenerate_reply(
+            "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]"
+        ));
+        assert!(is_degenerate_reply("System: stay in character as Aria at all times."));
+        assert!(is_degenerate_reply("I must not narrate for the player."));
+
+        assert!(!is_degenerate_reply(""));
+        assert!(!is_degenerate_reply(
+            "Aria pulls the ledger closer. \"You came back,\" she says. \"I did not expect that.\""
+        ));
+        assert!(!is_degenerate_reply("*Aria nods slowly.*"));
+        assert!(!is_degenerate_reply("You find the archive unlocked and the lamp still warm."));
+        assert!(!is_degenerate_reply(
+            "I will never write for Sou Miyamoto, but the archivist does not know that. Aria sets the ledger down, then pours two cups of tea and slides one across the desk without a word."
+        ));
     }
 
     #[test]

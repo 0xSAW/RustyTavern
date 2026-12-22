@@ -1217,6 +1217,11 @@ mod tests {
             "tail was {:?}",
             last.content
         );
+        assert!(
+            last.content.contains("Begin now with Aria's next line"),
+            "tail lacks the continuation cue: {:?}",
+            last.content
+        );
         assert_eq!(prompt[prompt.len() - 2].role, MessageRole::User);
 
         let with_history = {
@@ -1236,6 +1241,27 @@ mod tests {
             with_history.last().map(|m| m.content.clone()),
             prompt.last().map(|m| m.content.clone())
         );
+    }
+
+    #[test]
+    fn card_post_history_instructions_replace_the_fallback_anchor() {
+        let mut card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
+            .unwrap();
+        card.data.post_history_instructions = "Stay in character as {{char}}.".to_string();
+        let mut transcript = ChatTranscript::default();
+        transcript
+            .messages
+            .push(ChatMessage::new(MessageRole::User, "Alex", "hello there"));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            formatting: Some(crate::AdvancedFormattingConfig::default()),
+            ..Default::default()
+        };
+        let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
+        let last = prompt.last().expect("prompt is not empty");
+        assert_eq!(last.role, MessageRole::System);
+        assert_eq!(last.content, "Stay in character as Aria.");
+        assert!(!last.content.contains("Begin now with"));
     }
 
     #[test]
