@@ -33,6 +33,9 @@ pub struct CharacterBook {
     pub extensions: BTreeMap<String, Value>,
     #[serde(default)]
     pub entries: Vec<CharacterBookEntry>,
+    /// Unknown keys carried through verbatim so third-party cards survive a round-trip.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// A single World Info / CharacterBook entry.
@@ -66,6 +69,9 @@ pub struct CharacterBookEntry {
     pub constant: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<String>,
+    /// Unknown keys carried through verbatim (e.g. `use_regex`, `match_whole_words`, `group`).
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for CharacterBookEntry {
@@ -85,6 +91,7 @@ impl Default for CharacterBookEntry {
             secondary_keys: None,
             constant: None,
             position: None,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -125,6 +132,9 @@ pub struct CharacterCardData {
     pub character_version: String,
     #[serde(default)]
     pub extensions: BTreeMap<String, Value>,
+    /// Unknown `data.*` keys (V3 `group_only_greetings`, `nickname`, `assets`, …) kept verbatim.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// Wire/PNG JSON representation supporting V1 (flat), V2 (`chara_card_v2`), and V3 (`chara_card_v3`).
@@ -135,6 +145,9 @@ pub enum TavernCardEnvelope {
         spec: String,
         spec_version: String,
         data: CharacterCardData,
+        /// Unknown envelope keys (outside `data`) kept verbatim.
+        #[serde(default, flatten)]
+        extra: BTreeMap<String, Value>,
     },
     V1(CharacterCardData),
 }
@@ -144,6 +157,9 @@ pub enum TavernCardEnvelope {
 pub struct CharacterCard {
     pub spec: CardSpec,
     pub data: CharacterCardData,
+    /// Unknown envelope keys (outside `data`) kept verbatim across load/save.
+    #[serde(default, flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl CharacterCard {
@@ -167,6 +183,7 @@ impl CharacterCard {
                 first_mes: first_message.into(),
                 ..Default::default()
             },
+            extra: BTreeMap::new(),
         })
     }
 
@@ -175,7 +192,12 @@ impl CharacterCard {
         // Fast path: try strict schema
         if let Ok(envelope) = serde_json::from_str::<TavernCardEnvelope>(json_str) {
             let card = match envelope {
-                TavernCardEnvelope::V2OrV3 { spec, data, .. } => {
+                TavernCardEnvelope::V2OrV3 {
+                    spec,
+                    data,
+                    extra,
+                    ..
+                } => {
                     let parsed_spec = if spec == "chara_card_v3" {
                         CardSpec::V3
                     } else {
@@ -184,11 +206,13 @@ impl CharacterCard {
                     Self {
                         spec: parsed_spec,
                         data,
+                        extra,
                     }
                 }
                 TavernCardEnvelope::V1(data) => Self {
                     spec: CardSpec::V1,
                     data,
+                    extra: BTreeMap::new(),
                 },
             };
 
@@ -263,8 +287,16 @@ impl CharacterCard {
         let book_val = data_val.get("character_book").or_else(|| val.get("character_book"));
         let character_book = book_val.and_then(parse_character_book_permissive);
 
+        let data_extra = val_extra(Some(data_val), CARD_DATA_KEYS);
+        let root_extra = if has_data_obj {
+            val_extra(Some(val), &["spec", "spec_version", "data"])
+        } else {
+            BTreeMap::new()
+        };
+
         Ok(Self {
             spec,
+            extra: root_extra,
             data: CharacterCardData {
                 name,
                 description,
@@ -281,6 +313,7 @@ impl CharacterCard {
                 creator,
                 character_version,
                 extensions,
+                extra: data_extra,
             },
         })
     }
@@ -291,6 +324,7 @@ impl CharacterCard {
             spec: "chara_card_v2".to_string(),
             spec_version: "2.0".to_string(),
             data: self.data.clone(),
+            extra: self.extra.clone(),
         };
         Ok(serde_json::to_string(&envelope)?)
     }
@@ -301,6 +335,7 @@ impl CharacterCard {
             spec: "chara_card_v3".to_string(),
             spec_version: "3.0".to_string(),
             data: self.data.clone(),
+            extra: self.extra.clone(),
         };
         Ok(serde_json::to_string(&envelope)?)
     }
@@ -349,6 +384,69 @@ fn val_extensions(v: Option<&Value>) -> BTreeMap<String, Value> {
         _ => BTreeMap::new(),
     }
 }
+
+/// Collects every key of `obj` that is not in `known`, so the permissive parser keeps
+/// third-party fields verbatim instead of dropping them.
+fn val_extra(obj: Option<&Value>, known: &[&str]) -> BTreeMap<String, Value> {
+    match obj {
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter(|(k, _)| !known.contains(&k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        _ => BTreeMap::new(),
+    }
+}
+
+const CARD_DATA_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "personality",
+    "scenario",
+    "first_mes",
+    "mes_example",
+    "creator_notes",
+    "system_prompt",
+    "post_history_instructions",
+    "alternate_greetings",
+    "character_book",
+    "tags",
+    "creator",
+    "character_version",
+    "extensions",
+    "char_name",
+    "char_persona",
+    "world_scenario",
+    "char_greeting",
+    "example_dialogue",
+];
+
+const CARD_BOOK_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "scan_depth",
+    "token_budget",
+    "recursive_scanning",
+    "extensions",
+    "entries",
+];
+
+const CARD_BOOK_ENTRY_KEYS: &[&str] = &[
+    "keys",
+    "content",
+    "extensions",
+    "enabled",
+    "insertion_order",
+    "case_sensitive",
+    "name",
+    "priority",
+    "id",
+    "comment",
+    "selective",
+    "secondary_keys",
+    "constant",
+    "position",
+];
 
 fn parse_character_book_permissive(v: &Value) -> Option<CharacterBook> {
     let obj = v.as_object()?;
@@ -436,6 +534,7 @@ fn parse_character_book_permissive(v: &Value) -> Option<CharacterBook> {
                         secondary_keys,
                         constant,
                         position,
+                        extra: val_extra(Some(item), CARD_BOOK_ENTRY_KEYS),
                     })
                 })
                 .collect()
@@ -450,12 +549,14 @@ fn parse_character_book_permissive(v: &Value) -> Option<CharacterBook> {
         recursive_scanning,
         extensions,
         entries,
+        extra: val_extra(Some(v), CARD_BOOK_KEYS),
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn creates_valid_character_card() {
@@ -543,4 +644,103 @@ mod tests {
         assert_eq!(entry.insertion_order, 5);
         assert!(entry.enabled);
     }
+
+    const KITCHEN_SINK_V3: &str = r#"{
+        "spec": "chara_card_v3",
+        "spec_version": "3.0",
+        "creation_date": 1600000000,
+        "data": {
+            "name": "Kaja",
+            "description": "Cartographer.",
+            "first_mes": "Hi.",
+            "nickname": "Kae",
+            "group_only_greetings": ["Hello travellers."],
+            "assets": [{"type": "icon", "uri": "ccdefault:"}],
+            "extensions": {"world": "Kaja Lore", "talkativeness": "0.5"},
+            "character_book": {
+                "name": "Kaja Lore",
+                "scan_depth": 4,
+                "unknown_book_key": {"nested": [1, 2]},
+                "extensions": {"x": 1},
+                "entries": [
+                    {
+                        "keys": ["map"],
+                        "content": "Maps everywhere.",
+                        "enabled": true,
+                        "use_regex": true,
+                        "match_whole_words": true,
+                        "group": "geo",
+                        "selectiveLogic": 1,
+                        "probability": 90,
+                        "depth": 3,
+                        "role": 1,
+                        "exclude_recursion": true,
+                        "extensions": {"entry_meta": {"keep": true}}
+                    }
+                ]
+            }
+        }
+    }"#;
+
+    #[test]
+    fn preserves_unknown_card_fields_through_json_roundtrip() {
+        let card = CharacterCard::from_card_json(KITCHEN_SINK_V3).expect("kitchen sink card parses");
+
+        assert_eq!(card.data.extra.get("nickname"), Some(&json!("Kae")));
+        assert_eq!(
+            card.data.extra.get("group_only_greetings"),
+            Some(&json!(["Hello travellers."]))
+        );
+        assert_eq!(
+            card.extra.get("creation_date"),
+            Some(&json!(1600000000)),
+            "envelope-level keys survive"
+        );
+        let book = card.data.character_book.as_ref().expect("book parsed");
+        assert_eq!(book.extra.get("unknown_book_key"), Some(&json!({"nested": [1, 2]})));
+        let entry = &book.entries[0];
+        assert_eq!(entry.extra.get("use_regex"), Some(&json!(true)));
+        assert_eq!(entry.extra.get("group"), Some(&json!("geo")));
+        assert_eq!(entry.extra.get("probability"), Some(&json!(90)));
+        assert_eq!(entry.extra.get("depth"), Some(&json!(3)));
+        assert_eq!(
+            entry.extensions.get("entry_meta"),
+            Some(&json!({"keep": true}))
+        );
+
+        let resaved = card.to_v3_json().expect("serializes");
+        let reloaded = CharacterCard::from_card_json(&resaved).expect("re-parses");
+        assert_eq!(reloaded.extra, card.extra);
+        assert_eq!(reloaded.data.extra, card.data.extra);
+        assert_eq!(reloaded.data.extensions, card.data.extensions);
+        let reloaded_book = reloaded.data.character_book.as_ref().expect("book survives");
+        assert_eq!(reloaded_book.extra, book.extra);
+        assert_eq!(reloaded_book.entries[0].extra, entry.extra);
+        assert_eq!(reloaded_book.entries[0].extensions, entry.extensions);
+    }
+
+    #[test]
+    fn permissive_parse_keeps_unknown_card_fields() {
+        let raw = r#"{
+            "name": "Zip",
+            "description": "Scout.",
+            "extensions": [],
+            "nickname": "Zippy",
+            "character_book": {
+                "name": "Zip Lore",
+                "wacky_book_key": "keep",
+                "entries": [
+                    {"keys": "sentry, watch", "content": "Keeps watch.", "role": 2, "probability": "80"}
+                ]
+            }
+        }"#;
+        let card = CharacterCard::from_card_json(raw).expect("permissive parse");
+        assert_eq!(card.spec, CardSpec::V1);
+        assert_eq!(card.data.extra.get("nickname"), Some(&json!("Zippy")));
+        let book = card.data.character_book.as_ref().expect("book parsed");
+        assert_eq!(book.extra.get("wacky_book_key"), Some(&json!("keep")));
+        assert_eq!(book.entries[0].extra.get("role"), Some(&json!(2)));
+        assert_eq!(book.entries[0].extra.get("probability"), Some(&json!("80")));
+    }
+
 }
