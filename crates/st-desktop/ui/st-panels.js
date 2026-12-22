@@ -25,6 +25,7 @@ import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import {
     normalizeLoreMode,
+    normalizeTrace,
     renderLoreModeSelector,
     renderLoreModeNote,
     renderSimulationComparison,
@@ -1340,6 +1341,49 @@ export async function runLoreDryRun() {
     }
 }
 
+/**
+ * Turn-over-turn comparison: the last two assistant replies of the open chat, side by side.
+ * Reads only the traces already stored on the messages — no assembly, no model call.
+ */
+export function runTurnComparison() {
+    const statusEl = document.getElementById('wi-turn-status');
+    const host = document.getElementById('wi-turn-results');
+    if (!statusEl || !host) return;
+
+    const messages = deps.getActiveTranscript?.()?.messages || [];
+    const traced = [];
+    messages.forEach((msg, index) => {
+        if (!msg || msg.is_user || msg.is_system) return;
+        const trace = normalizeTrace(msg?.extra?.context_trace);
+        if (trace) traced.push({ index, trace });
+    });
+
+    if (traced.length < 2) {
+        host.innerHTML = '';
+        statusEl.textContent = traced.length === 1
+            ? 'Only one reply in this chat carries a trace — generate one more turn to compare.'
+            : 'No reply in this chat carries a trace yet — generate a reply, then compare.';
+        return;
+    }
+
+    const older = traced[traced.length - 2];
+    const newer = traced[traced.length - 1];
+    const missingBetween = messages
+        .slice(older.index + 1, newer.index)
+        .filter((msg) => msg && !msg.is_user && !msg.is_system && !normalizeTrace(msg?.extra?.context_trace))
+        .length;
+
+    host.innerHTML = renderSimulationComparison(compareSimulations(older.trace, newer.trace), {
+        title: `Turn comparison — message ${older.index + 1} → message ${newer.index + 1}`,
+        leftName: `Reply #${older.index + 1}`,
+        rightName: `Reply #${newer.index + 1}`,
+        note: missingBetween
+            ? `${missingBetween} reply between them has no trace, so the earlier side is the closest traced one.`
+            : 'Consecutive traced replies: the later one sees the earlier one as chat history.',
+    });
+    statusEl.textContent = `Compared replies #${older.index + 1} and #${newer.index + 1}.`;
+}
+
 function wirePresetGroup({
     selectId, saveId, renameId, saveAsId, importId, importFileId, exportId, restoreId, deleteId,
     category, onApply, getPayload,
@@ -1576,6 +1620,7 @@ export function initStPanels(depObj) {
 
     // Dry run: same probe through Faithful and Balanced, no model call
     document.getElementById('wi-probe-run')?.addEventListener('click', runLoreDryRun);
+    document.getElementById('wi-turn-run')?.addEventListener('click', runTurnComparison);
     document.getElementById('wi-probe-text')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
