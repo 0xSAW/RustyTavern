@@ -1251,10 +1251,14 @@ function renderChatMessages({ preserveScroll = false } = {}) {
             return;
         }
 
-        const swipeControls = !isUser && swipes.length > 1
-            ? `<button class="mes_btn" data-swipe="-1" title="Previous swipe">◀</button>
-               <span class="ccm-muted" style="font-size:0.75rem">${swipeId + 1}/${swipes.length}</span>
-               <button class="mes_btn" data-swipe="1" title="Next swipe">▶</button>`
+        const swipeCount = Math.max(1, swipes.length);
+        const swipePos = Math.min(Math.max(0, swipeId), swipeCount - 1);
+        const atLastSwipe = swipePos >= swipeCount - 1;
+        const canGrowSwipe = isLastAssistant && atLastSwipe;
+        const swipeControls = !isUser && (swipes.length > 1 || isLastAssistant)
+            ? `<button class="mes_btn" data-swipe="-1" title="Previous swipe" ${state.isGenerating || swipePos <= 0 ? 'disabled' : ''}>◀</button>
+               <span class="ccm-muted" style="font-size:0.75rem">${swipePos + 1}/${swipeCount}</span>
+               <button class="mes_btn ${canGrowSwipe ? 'rt-swipe-next' : ''}" data-swipe="1" title="${canGrowSwipe ? 'Generate new swipe' : 'Next swipe'}" ${state.isGenerating ? 'disabled' : ''}>▶</button>`
             : '';
         const regenBtn = isLastAssistant && !state.isGenerating
             ? `<button class="mes_btn" data-action="regen" title="Redo / New Swipe">${UI_ICONS.regen}</button>`
@@ -1338,7 +1342,12 @@ function renderChatMessages({ preserveScroll = false } = {}) {
 
         row.querySelectorAll('[data-swipe]').forEach(btn => {
             btn.addEventListener('click', async () => {
+                if (state.isGenerating) return;
                 const dir = parseInt(btn.dataset.swipe, 10);
+                if (dir > 0 && canGrowSwipe) {
+                    runGeneration(true);
+                    return;
+                }
                 state.transcript = isGroup
                     ? await invoke('switch_group_swipe', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index, direction: dir })
                     : await invoke('switch_swipe', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index, direction: dir });
@@ -4690,37 +4699,181 @@ function renderGalleryTab(panel) {
     });
 }
 
-function renderLoreTab(panel) {
+const loreTabView = { mode: null, filter: '', expanded: new Set() };
+
+function normalizeLoreEntries(source, book) {
+    if (!book) return [];
+    if (source === 'linked') {
+        return Object.values(book.entries || {}).map(e => ({
+            title: String(e?.comment || '').trim(),
+            keys: Array.isArray(e?.key) ? e.key : [],
+            secondary: Array.isArray(e?.keysecondary) ? e.keysecondary : [],
+            constant: Boolean(e?.constant),
+            disabled: Boolean(e?.disable),
+            content: String(e?.content || ''),
+        }));
+    }
+    return (book.entries || []).map(e => ({
+        title: String(e?.comment || e?.name || '').trim(),
+        keys: Array.isArray(e?.keys) ? e.keys : [],
+        secondary: Array.isArray(e?.secondary_keys) ? e.secondary_keys : [],
+        constant: Boolean(e?.constant),
+        disabled: e?.enabled === false,
+        content: String(e?.content || ''),
+    }));
+}
+
+async function loadLinkedWorld(linkedWorld) {
+    const wanted = String(linkedWorld || '').trim();
+    if (!wanted) return null;
+    const wantedLower = wanted.toLowerCase();
+    let worlds = Array.isArray(state.worlds) ? state.worlds : [];
+    if (!worlds.length) worlds = await invoke('list_worlds').catch(() => []);
+    const match = (worlds || []).find(w =>
+        String(w.name || '').toLowerCase() === wantedLower
+        || String(w.file_name || '').toLowerCase() === wantedLower);
+    const fileName = match?.file_name || (/\.json$/i.test(wanted) ? wanted : `${wanted}.json`);
+    try {
+        const book = await invoke('get_world', { fileName });
+        return { fileName, name: String(book?.name || match?.name || wanted), book };
+    } catch (err) {
+        return { fileName, name: wanted, book: null, error: String(err || 'not found') };
+    }
+}
+
+async function renderLoreTab(panel) {
     const char = state.selectedChar;
-    const book = state.selectedCard?.data?.character_book;
-    const linkedWorld = char.linked_world;
-    const entries = book?.entries || [];
+    if (!char) return;
+    const embeddedBook = state.selectedCard?.data?.character_book;
+    const linkedWorld = String(char.linked_world || '').trim();
+    const embeddedEntries = normalizeLoreEntries('embedded', embeddedBook);
+
+    panel.innerHTML = `<div class="ccm-loading">Loading lorebook…</div>`;
+    const linked = linkedWorld ? await loadLinkedWorld(linkedWorld) : null;
+    if (state.selectedChar !== char || state.currentTab !== TAB.LORE) return;
+
+    const linkedEntries = linked?.book ? normalizeLoreEntries('linked', linked.book) : [];
+    const hasEmbedded = embeddedEntries.length > 0;
+    const hasLinked = linkedEntries.length > 0;
+    let mode = loreTabView.mode === 'embedded' && hasEmbedded ? 'embedded'
+        : loreTabView.mode === 'linked' && hasLinked ? 'linked'
+        : hasLinked ? 'linked' : 'embedded';
+    if (loreTabView.mode !== mode) {
+        loreTabView.mode = mode;
+        loreTabView.filter = '';
+        loreTabView.expanded = new Set();
+    }
+    let entries = mode === 'linked' ? linkedEntries : embeddedEntries;
+    const showBothSwitch = hasEmbedded && hasLinked;
+    const activeCount = entries.filter(e => !e.disabled).length;
+
+    const sourceLabel = mode === 'linked'
+        ? `Linked world · ${esc(linked?.name || linkedWorld)}`
+        : 'Embedded book';
+    const sourcePath = mode === 'linked'
+        ? `worlds/${linked?.fileName || ''}`
+        : 'card data';
+    const loadError = linked && !linked.book
+        ? `<div class="ccm-empty-box rt-lore-warn"><p>Could not load the linked world "${esc(linked.name)}" (${esc(linked.error)}).${hasEmbedded ? ' Showing the embedded book instead.' : ''}</p></div>`
+        : '';
 
     panel.innerHTML = `
         <div class="ccm-lore-header-card">
-            <div>
-                <h3>${esc(book?.name || linkedWorld || `${char.name}'s Lorebook`)}</h3>
-                <p class="ccm-muted">Status: <strong style="color:${linkedWorld ? 'var(--ccm-green)' : 'var(--ccm-muted)'}">${linkedWorld ? `Linked (${esc(linkedWorld)})` : 'Embedded Only'}</strong> · ${entries.length} entries</p>
-            </div>
-            ${book ? `<button id="ccm-lore-toggle-btn" class="${linkedWorld ? 'ccm-btn-secondary' : 'ccm-btn-primary'}">${linkedWorld ? 'Unlink World' : 'Import to Worlds & Enable'}</button>` : ''}
-        </div>
-        <div class="ccm-lore-entries">
-            ${entries.map((e, i) => `
-                <div class="ccm-lore-entry ${e.enabled !== false ? '' : 'ccm-lore-entry-off'}">
-                    <div class="ccm-lore-entry-head">
-                        <strong>${esc(e.comment || e.name || `Entry #${i + 1}`)}</strong>
-                        ${e.keys?.length ? `<span class="ccm-lore-keys">${esc(e.keys.join(', '))}</span>` : ''}
-                    </div>
-                    <p class="ccm-lore-content">${esc(e.content || '')}</p>
+            <div class="rt-lore-head-main">
+                <h3>📖 ${esc(mode === 'linked' ? (linked?.book?.name || linked?.name || linkedWorld) : (embeddedBook?.name || `${char.name}'s Lorebook`))}</h3>
+                <div class="rt-lore-sources">
+                    <span class="rt-lore-badge rt-lore-badge-source ${mode === 'linked' ? 'rt-lore-badge-linked' : ''}">${mode === 'linked' ? '🔗' : '🃏'} ${sourceLabel}</span>
+                    <span class="ccm-muted">${esc(sourcePath)} · ${entries.length} ${entries.length === 1 ? 'entry' : 'entries'} · ${activeCount} active</span>
                 </div>
-            `).join('')}
+            </div>
+            <div class="rt-lore-head-actions">
+                ${showBothSwitch ? `<div class="rt-lore-switch">
+                    <button type="button" class="rt-lore-switch-btn ${mode === 'linked' ? 'rt-lore-switch-on' : ''}" data-src="linked">Linked world (${linkedEntries.length})</button>
+                    <button type="button" class="rt-lore-switch-btn ${mode === 'embedded' ? 'rt-lore-switch-on' : ''}" data-src="embedded">Embedded (${embeddedEntries.length})</button>
+                </div>` : ''}
+                ${embeddedBook ? `<button id="ccm-lore-toggle-btn" class="${linkedWorld ? 'ccm-btn-secondary' : 'ccm-btn-primary'}">${linkedWorld ? 'Unlink World' : 'Import to Worlds & Enable'}</button>` : ''}
+            </div>
         </div>
+        ${loadError}
+        <div class="rt-lore-toolbar">
+            <input type="search" id="rt-lore-filter" class="ccm-field-input rt-lore-filter" placeholder="Filter entries by title, key or content…" value="${esc(loreTabView.filter)}" />
+            <span class="ccm-muted rt-lore-match" id="rt-lore-match"></span>
+        </div>
+        <div class="ccm-lore-entries" id="rt-lore-list"></div>
     `;
+
+    const listEl = document.getElementById('rt-lore-list');
+    const matchEl = document.getElementById('rt-lore-match');
+    const filterEl = document.getElementById('rt-lore-filter');
+
+    const renderList = () => {
+        if (!listEl) return;
+        const q = loreTabView.filter.trim().toLowerCase();
+        const visible = entries
+            .map((entry, idx) => ({ entry, idx }))
+            .filter(({ entry }) => !q
+                || entry.title.toLowerCase().includes(q)
+                || entry.content.toLowerCase().includes(q)
+                || entry.keys.some(k => String(k).toLowerCase().includes(q)));
+        if (matchEl) matchEl.textContent = q ? `${visible.length}/${entries.length} shown` : '';
+        if (!visible.length) {
+            listEl.innerHTML = `<div class="ccm-empty-box"><p>${entries.length ? 'No entries match that filter.' : 'This lorebook has no entries.'}</p></div>`;
+            return;
+        }
+        listEl.innerHTML = visible.map(({ entry, idx }) => {
+            const isLong = entry.content.length > 320 || entry.content.split('\n').length > 6;
+            const isOpen = loreTabView.expanded.has(idx);
+            const title = entry.title || `Entry #${idx + 1}`;
+            return `
+                <div class="ccm-lore-entry ${entry.disabled ? 'ccm-lore-entry-off' : ''}" data-idx="${idx}">
+                    <div class="ccm-lore-entry-head">
+                        <strong>${esc(title)}</strong>
+                        ${entry.constant ? '<span class="rt-lore-badge rt-lore-badge-const" title="Always in prompt">constant</span>' : ''}
+                        ${entry.disabled ? '<span class="rt-lore-badge rt-lore-badge-off" title="Disabled">disabled</span>' : ''}
+                        ${entry.keys.length ? `<span class="ccm-lore-keys">${esc(entry.keys.join(', '))}</span>` : ''}
+                        ${entry.secondary.length ? `<span class="ccm-lore-keys rt-lore-keys-sec" title="Secondary keys">${esc(entry.secondary.join(', '))}</span>` : ''}
+                    </div>
+                    <div class="ccm-lore-content ${isLong && !isOpen ? 'rt-lore-clipped' : ''}">${esc(entry.content || '')}</div>
+                    ${isLong ? `<button type="button" class="rt-lore-toggle ${isOpen ? 'rt-lore-toggle-open' : ''}" data-idx="${idx}">${isOpen ? 'Show less ▲' : 'Show more ▼'}</button>` : ''}
+                </div>
+            `;
+        }).join('');
+
+        listEl.querySelectorAll('.rt-lore-toggle').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const idx = Number(btn.dataset.idx);
+                const card = btn.closest('.ccm-lore-entry');
+                const body = card?.querySelector('.ccm-lore-content');
+                if (!body) return;
+                const open = loreTabView.expanded.has(idx);
+                if (open) loreTabView.expanded.delete(idx);
+                else loreTabView.expanded.add(idx);
+                body.classList.toggle('rt-lore-clipped', open);
+                btn.classList.toggle('rt-lore-toggle-open', !open);
+                btn.textContent = open ? 'Show more ▼' : 'Show less ▲';
+            });
+        });
+    };
+
+    filterEl?.addEventListener('input', () => {
+        loreTabView.filter = filterEl.value || '';
+        renderList();
+    });
+    renderList();
+
+    panel.querySelectorAll('.rt-lore-switch-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            loreTabView.mode = btn.dataset.src === 'embedded' ? 'embedded' : 'linked';
+            renderDetailTabPanel();
+        });
+    });
 
     document.getElementById('ccm-lore-toggle-btn')?.addEventListener('click', async () => {
         const updated = await invoke('import_character_lorebook', { fileName: char.file_name, enable: !linkedWorld });
         Object.assign(char, updated);
         state.selectedCard = await invoke('get_character', { fileName: char.file_name });
+        state.worlds = await invoke('list_worlds').catch(() => state.worlds);
+        loreTabView.mode = null;
         showToast(!linkedWorld ? 'Lorebook enabled in worlds/ ✓' : 'Lorebook unlinked');
         renderDetailTabs();
         renderDetailTabPanel();
@@ -4919,7 +5072,7 @@ function makeDialogBoxDraggable(box) {
     });
 }
 
-function showDialog(html, wide = false) {
+function showDialog(html, wide = false, extraBoxClass = '') {
     buildContainer();
     const dlg = document.getElementById('ccm-dialog');
     const box = document.getElementById('ccm-dialog-box');
@@ -4927,6 +5080,9 @@ function showDialog(html, wide = false) {
     box.style.left = '';
     box.style.top = '';
     box.style.width = '';
+    (box.dataset.rtExtraClass || '').split(' ').filter(Boolean).forEach(c => box.classList.remove(c));
+    box.dataset.rtExtraClass = extraBoxClass || '';
+    (extraBoxClass || '').split(' ').filter(Boolean).forEach(c => box.classList.add(c));
     box.classList.toggle('ccm-dialog-wide', wide);
     box.innerHTML = html;
     dlg.classList.remove('ccm-dialog-hidden');
