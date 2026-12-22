@@ -5,7 +5,8 @@
 //! `settings.json`, `secrets.json`, and `ui_state.json` with atomic writes
 //! and path-traversal guards.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{LazyLock, Mutex};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -2061,7 +2062,56 @@ fn summarize_character(
     }
 }
 
+/// Cached metadata for one `.jsonl` chat, keyed by `(path, mtime, size)` so a file rewritten
+/// from outside the store (sync client, hand edit) is re-parsed instead of served stale.
+#[derive(Clone)]
+struct JsonlSummary {
+    title: String,
+    message_count: usize,
+    token_count: usize,
+    preview: String,
+}
+
+static CHAT_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, (i64, u64, JsonlSummary)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const CHAT_SUMMARY_CACHE_LIMIT: usize = 4096;
+
+/// Lists a chat file's title, message count, token estimate and preview without re-reading an
+/// unchanged transcript: results are memoized per `(mtime, size)`.
 fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), StorageError> {
+    let mtime_ms = file_modified_ms(path);
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+
+    if let Ok(cache) = CHAT_SUMMARY_CACHE.lock()
+        && let Some((cached_mtime, cached_size, summary)) = cache.get(path)
+        && *cached_mtime == mtime_ms
+        && *cached_size == size
+    {
+        return Ok((
+            summary.title.clone(),
+            summary.message_count,
+            summary.token_count,
+            summary.preview.clone(),
+        ));
+    }
+
+    let summary = parse_jsonl_summary(path)?;
+    if let Ok(mut cache) = CHAT_SUMMARY_CACHE.lock() {
+        if cache.len() >= CHAT_SUMMARY_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (mtime_ms, size, summary.clone()));
+    }
+    Ok((
+        summary.title,
+        summary.message_count,
+        summary.token_count,
+        summary.preview,
+    ))
+}
+
+fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
     let file = fs::File::open(path)?;
     let mut reader = BufReader::new(file);
     let mut line = String::new();
@@ -2109,7 +2159,12 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
     }
 
     if count == 0 {
-        return Ok((title, 0, 0, String::new()));
+        return Ok(JsonlSummary {
+            title,
+            message_count: 0,
+            token_count: 0,
+            preview: String::new(),
+        });
     }
     let last_msg: ChatMessage = serde_json::from_str(&last_line).map_err(|e| {
         StorageError::Domain(DomainError::InvalidChatLine {
@@ -2119,7 +2174,12 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
     })?;
     let clean_preview = strip_reasoning_blocks(&last_msg.mes, "", "");
     let preview = clean_preview.trim().chars().take(240).collect();
-    Ok((title, count, token_count, preview))
+    Ok(JsonlSummary {
+        title,
+        message_count: count,
+        token_count,
+        preview,
+    })
 }
 
 fn file_modified_ms(path: &Path) -> i64 {
@@ -2843,6 +2903,51 @@ mod tests {
             );
         }
         assert!(!temp_root.join("default-user").join("escape").exists());
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn chat_listing_reuses_cached_metadata_and_notices_external_edits() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_chat_cache_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+        let card = CharacterCard::new("Cass", "Archivist.", "Hello!", CardSpec::V3).unwrap();
+        let summary = store.create_character_png(&minimal_png(), &card).unwrap();
+        let (chat_file, mut transcript) = store.create_chat(&summary.file_name, "User").unwrap();
+        transcript.messages.push(ChatMessage::new(MessageRole::User, "User", "First question"));
+        transcript.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "First answer"));
+        store.save_chat(&summary.file_name, &chat_file, &transcript).unwrap();
+
+        let first = store.list_chats(&summary.file_name).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].message_count, 3);
+        assert_eq!(first[0].preview, "First answer");
+
+        // Repeated listing returns identical summaries (served from the cache).
+        let second = store.list_chats(&summary.file_name).unwrap();
+        assert_eq!(second[0].message_count, first[0].message_count);
+        assert_eq!(second[0].token_count, first[0].token_count);
+        assert_eq!(second[0].preview, first[0].preview);
+        assert_eq!(second[0].last_mes, first[0].last_mes);
+
+        // An external rewrite (different size + mtime) must invalidate the entry.
+        let path = store.character_chat_dir(&summary.file_name).unwrap().join(&chat_file);
+        let mut grown = transcript.clone();
+        grown.messages.push(ChatMessage::new(MessageRole::User, "User", "A much longer external edit"));
+        grown.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "Edited from outside the store"));
+        fs::write(&path, grown.to_jsonl().unwrap()).unwrap();
+
+        let third = store.list_chats(&summary.file_name).unwrap();
+        assert_eq!(third[0].message_count, 5);
+        assert_eq!(third[0].preview, "Edited from outside the store");
+
+        // Deleting the chat leaves nothing behind in the listing.
+        store.delete_chat(&summary.file_name, &chat_file).unwrap();
+        assert!(store.list_chats(&summary.file_name).unwrap().is_empty());
 
         let _ = fs::remove_dir_all(temp_root);
     }
