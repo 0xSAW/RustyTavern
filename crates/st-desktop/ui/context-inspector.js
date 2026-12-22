@@ -61,6 +61,56 @@ const SECTION_LABELS = {
     characterPrompt: 'Card system prompt',
 };
 
+/**
+ * Backend hint that a finished reply reads like prompt text instead of a scene reply
+ * (`extra.trace.suspect` = "echo" | "degenerate", absent otherwise). Observation only.
+ */
+const SUSPECT_NOTES = {
+    echo: 'This reply looks like prompt text — it echoes your prompt back.',
+    degenerate: 'This reply looks like a stray instruction, not a scene reply.',
+};
+
+export function normalizeSuspect(value) {
+    const id = String(value ?? '').trim().toLowerCase();
+    return SUSPECT_NOTES[id] ? id : null;
+}
+
+/**
+ * Resolves the suspect tag for one swipe. Reads the shapes the backend may use —
+ * per-swipe `traces[i]` / `context_traces[i]`, or a message-level `trace` object that only
+ * describes the active swipe — and never guesses for a swipe that carries none.
+ */
+export function suspectForExtra(extra, swipeIndex = null, activeIndex = null) {
+    const idx = Number.isInteger(swipeIndex) ? swipeIndex : null;
+    const candidates = [];
+    if (idx !== null) {
+        candidates.push(extra?.traces?.[idx]?.suspect);
+        candidates.push(extra?.context_traces?.[idx]?.suspect);
+        candidates.push(Array.isArray(extra?.trace) ? extra.trace[idx]?.suspect : undefined);
+        candidates.push(Array.isArray(extra?.suspects) ? extra.suspects[idx] : undefined);
+    }
+    const viewingActive = idx === null || activeIndex === null || idx === activeIndex;
+    if (viewingActive) {
+        candidates.push(Array.isArray(extra?.trace) ? undefined : extra?.trace?.suspect);
+        candidates.push(extra?.context_trace?.suspect);
+    }
+    for (const candidate of candidates) {
+        const suspect = normalizeSuspect(candidate);
+        if (suspect) return suspect;
+    }
+    return null;
+}
+
+export function renderSuspectNote(suspect) {
+    const id = normalizeSuspect(suspect);
+    if (!id) return '';
+    return `
+        <div class="rt-ci-suspect" data-rt-suspect="${esc(id)}" role="note">
+            <span class="rt-ci-suspect-tag">observation</span>
+            <span>${esc(SUSPECT_NOTES[id])}</span>
+        </div>`;
+}
+
 export function esc(value) {
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -181,6 +231,7 @@ export function normalizeTrace(raw) {
     const loreTokens = lore.reduce((sum, l) => sum + l.tokens, 0);
     return {
         mode: mode ? normalizeLoreMode(mode) : null,
+        suspect: normalizeSuspect(raw.suspect),
         rawMode: mode,
         budgetTokens,
         usedTokens,
@@ -361,9 +412,11 @@ export function renderSwipePanel(swipes, current) {
 
 export function renderTracePanel(rawTrace, opts = {}) {
     const trace = normalizeTrace(rawTrace);
+    const suspectNote = renderSuspectNote(opts.suspect ?? trace?.suspect ?? rawTrace?.suspect);
     if (!trace) {
         return `
             <div class="rt-ci">
+                ${suspectNote}
                 ${renderSwipePanel(opts.swipes, opts.swipeIndex)}
                 <div class="rt-ci-empty">
                     <strong>No context trace for this ${opts.swipeLabel || 'message'}.</strong>
@@ -403,6 +456,7 @@ export function renderTracePanel(rawTrace, opts = {}) {
 
     return `
         <div class="rt-ci" data-rt-ci-mode="${esc(trace.mode || 'unknown')}">
+            ${suspectNote}
             <div class="rt-ci-head">
                 <div>
                     <div class="rt-ci-title">${esc(opts.title || 'Context for this reply')}</div>

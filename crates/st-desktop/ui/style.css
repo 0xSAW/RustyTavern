@@ -4021,6 +4021,32 @@ mark.rt-hl {
 .rt-ci-num { text-align: right; font-variant-numeric: tabular-nums; }
 .rt-ci-sec-id { margin-left: 6px; font-size: 0.64rem; color: rgba(154, 154, 168, 0.55); }
 
+/* Reply-quality observation (backend suspect tag) — neutral, read-only */
+.rt-ci-suspect {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 9px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-left: 3px solid rgba(245, 197, 90, 0.6);
+    background: rgba(255, 255, 255, 0.04);
+    color: #d8dae6;
+    font-size: 0.75rem;
+    line-height: 1.4;
+}
+.rt-ci-suspect-tag {
+    flex-shrink: 0;
+    font-size: 0.6rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(245, 197, 90, 0.14);
+    color: #f5c55a;
+}
+
 /* Swipe rows inside the inspector */
 .rt-sw { display: flex; flex-direction: column; gap: 4px; }
 .rt-sw-list { display: flex; flex-direction: column; gap: 4px; }
