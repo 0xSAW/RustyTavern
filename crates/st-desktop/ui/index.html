@@ -629,6 +629,22 @@
             </label>
           </div>
 
+          <div class="rt-section-title" style="margin-top:4px">Lorebook Mode</div>
+          <div id="af-lore-mode" class="rt-lore-mode-grid" role="radiogroup" aria-label="Lorebook retrieval mode"></div>
+          <details class="rt-adv-disclosure" id="af-lore-adv">
+            <summary>Advanced</summary>
+            <div class="ccm-per-options-grid">
+              <label class="ccm-form-label">Semantic cap
+                <input id="af-semantic-cap" type="number" class="ccm-field-input" min="0" max="12" step="1" value="3" />
+              </label>
+              <label class="ccm-form-label">Minimum score
+                <input id="af-semantic-min-score" type="number" class="ccm-field-input" min="0.01" max="0.95" step="0.01" value="0.35" />
+              </label>
+            </div>
+            <label class="rt-check-row"><input type="checkbox" id="af-shorten-repeats" /><span>Shorten repeated entries to their first sentence</span></label>
+            <div class="rt-ci-muted">Balanced and Wide always shorten repeats; this toggle also applies it in Faithful.</div>
+          </details>
+
           <div class="rt-section-title" style="margin-top:4px">Reasoning (Thinking Tags)</div>
           <div class="rt-af-preset-row">
             <select id="af-rsn-preset" class="ccm-field-input rt-preset-select"></select>
@@ -700,7 +716,32 @@
           <div class="rt-section-title">Enabled Books (Applied to All Characters)</div>
           <div id="wi-world-list" class="ccm-chat-list rt-wi-list"></div>
         </div>
+        <div class="rt-panel-section" id="wi-dry-run-section">
+          <div class="rt-section-title">Dry Run — Faithful vs Balanced <span class="rt-gen-sub">no model call</span></div>
+          <label class="ccm-form-label">Probe message (optional)
+            <textarea id="wi-probe-text" class="ccm-field-edit" rows="2" placeholder="What you would send next — keywords here trigger lore…"></textarea>
+          </label>
+          <div class="rt-dry-run-actions">
+            <button type="button" id="wi-probe-run" class="ccm-btn-primary ccm-btn-sm-pad">Run both modes</button>
+            <span id="wi-probe-status" class="rt-ci-muted"></span>
+          </div>
+          <div id="wi-probe-results" class="rt-sim-wrap"></div>
+        </div>
       </div>
+    </div>
+
+    <!-- Per-message context inspector (advanced mode) -->
+    <div id="rt-ctx-inspector" class="drawer-content rt-floating-modal rt-ctx-inspector closedDrawer" aria-label="Message Context Inspector">
+      <div class="rt-drawer-head rt-drag-handle">
+        <div class="rt-drag-title">
+          <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
+          <h3>🔍 Context Inspector</h3>
+        </div>
+        <span class="ccm-pill" id="rt-ctx-inspector-pill"></span>
+        <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
+        <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
+      </div>
+      <div class="rt-drawer-body" id="rt-ctx-inspector-body"></div>
     </div>
 
     <!-- Backgrounds -->
@@ -769,6 +810,22 @@
               <div class="ccm-ext-row">
                 <label for="rt-opt-auto-turns">Auto-Mode Default Messages (Turns)</label>
                 <input type="number" id="rt-opt-auto-turns" class="ccm-field-input rt-num-inline" min="1" max="100" step="1" value="5" />
+              </div>
+            </div>
+
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Context &amp; Advanced</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-context-advanced">Advanced Context Inspector
+                  <small class="rt-set-hint">Adds a per-message context panel, live trace numbers in the chat popovers and a lorebook dry run.</small>
+                </label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-context-advanced" /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label>Lorebook Mode
+                  <small class="rt-set-hint" id="rt-opt-lore-mode-hint">Faithful — keyword and constant triggers only.</small>
+                </label>
+                <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Change</button>
               </div>
             </div>
           </div>
@@ -1059,6 +1116,12 @@
           </button>
           <div id="rt-persona-popover" class="rt-persona-popover hidden" role="listbox" aria-label="Quick Persona Swap"></div>
         </div>
+
+        <!-- Advanced context pillar (visible only while the inspector is on) -->
+        <button type="button" id="rt-ctx-adv-pill" class="rt-chat-pill rt-ctx-adv-pill hidden" aria-pressed="false" title="Context inspector is ON — click to turn it off">
+          <span class="rt-ctx-adv-ico" aria-hidden="true">🔍</span>
+          <span class="rt-ctx-adv-label">Context</span>
+        </button>
 
         <!-- Active Lorebook Toggleable Badge + Popover -->
         <div id="rt-lore-wrap" class="rt-lore-wrap">
