@@ -5,10 +5,16 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use std::collections::HashSet;
+
+use crate::lorebook::{
+    ActivatedLoreEntry, DetailedLoreScan, LoreSource, lore_entry_title, normalize_lore_title,
+    scan_lorebooks_detailed,
+};
 use crate::{
     AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
     MemoryDocument, MessageRole, StoryStringParts, count_tokens_for, render_story_string,
-    retrieve_relevant_memories_cached, scan_lorebooks, strip_reasoning_blocks, substitute_macros,
+    retrieve_relevant_memories_cached, strip_reasoning_blocks, substitute_macros,
 };
 
 /// Base64 image attachment carried alongside a prompt message for Vision LLMs.
@@ -40,6 +46,15 @@ pub struct PromptAssemblyConfig {
     pub lorebook_scan_depth: usize,
     pub lorebook_recursive: bool,
     pub formatting: Option<AdvancedFormattingConfig>,
+    /// Lorebook retrieval mode; `faithful` reproduces the pre-hybrid behaviour exactly.
+    pub lore_mode: LoreMode,
+    /// Maximum number of semantic-only entries added per prompt (hybrid modes).
+    pub semantic_cap: usize,
+    /// Minimum cosine similarity for a semantic candidate to be injected.
+    pub semantic_min_score: f32,
+    /// Force first-sentence shortening for entries injected again within the repeat window.
+    /// Hybrid modes enable this implicitly; `faithful` leaves it off so output stays unchanged.
+    pub shorten_repeats: bool,
 }
 
 impl Default for PromptAssemblyConfig {
@@ -55,8 +70,123 @@ impl Default for PromptAssemblyConfig {
             lorebook_scan_depth: 6,
             lorebook_recursive: true,
             formatting: None,
+            lore_mode: LoreMode::Faithful,
+            semantic_cap: 3,
+            semantic_min_score: 0.35,
+            shorten_repeats: false,
         }
     }
+}
+
+/// Lorebook retrieval mode. `Faithful` keeps the authored keyword path byte-for-byte;
+/// the hybrid modes add semantic recall on top of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoreMode {
+    /// Keyword/constant/recursive scan only — identical to the pre-hybrid behaviour.
+    #[default]
+    Faithful,
+    /// Keyword pass first, then semantic recall of the remaining entries (cap-limited).
+    Balanced,
+    /// Balanced with a deeper scan window and a larger lorebook budget.
+    Wide,
+}
+
+impl LoreMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Faithful => "faithful",
+            Self::Balanced => "balanced",
+            Self::Wide => "wide",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "faithful" => Some(Self::Faithful),
+            "balanced" => Some(Self::Balanced),
+            "wide" => Some(Self::Wide),
+            _ => None,
+        }
+    }
+
+    pub fn is_hybrid(self) -> bool {
+        !matches!(self, Self::Faithful)
+    }
+}
+
+/// Scan depth used by [`LoreMode::Wide`] (never lowers a larger configured value).
+pub const WIDE_SCAN_DEPTH: usize = 12;
+/// Lorebook token budget used by [`LoreMode::Wide`] (never lowers a larger configured value).
+pub const WIDE_TOKEN_BUDGET: usize = 1200;
+/// How many recent assistant turns are consulted when suppressing repeated lore.
+pub const REPEAT_SUPPRESSION_TURNS: usize = 4;
+/// Maximum entries kept in a persisted trace (bounds the message payload).
+const TRACE_LORE_LIMIT: usize = 64;
+const TRACE_DROPPED_LIMIT: usize = 64;
+const TRACE_RECALLED_LIMIT: usize = 16;
+const TRACE_TITLE_CHARS: usize = 120;
+
+/// One prompt section and its token cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TraceSection {
+    pub id: String,
+    pub tokens: usize,
+}
+
+/// One lorebook entry that was injected, with where it came from and what it cost.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TraceLoreHit {
+    pub book: String,
+    pub entry_uid: i64,
+    pub title: String,
+    /// `keyword` | `constant` | `recursive` | `semantic`
+    pub source: String,
+    /// `before_char` | `after_char`
+    pub position: String,
+    pub tokens: usize,
+    pub shortened: bool,
+}
+
+/// A matching entry that did not fit the budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TraceDropped {
+    pub book: String,
+    pub title: String,
+    pub tokens: usize,
+    pub reason: String,
+}
+
+/// A semantic candidate that was scored during the hybrid pass.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct TraceRecalled {
+    pub title: String,
+    pub score: f32,
+}
+
+/// Machine-readable description of what the last assembly actually did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ContextTrace {
+    pub mode: String,
+    pub budget_tokens: usize,
+    pub used_tokens: usize,
+    #[serde(default)]
+    pub sections: Vec<TraceSection>,
+    #[serde(default)]
+    pub lore: Vec<TraceLoreHit>,
+    #[serde(default)]
+    pub dropped: Vec<TraceDropped>,
+    #[serde(default)]
+    pub recalled: Vec<TraceRecalled>,
+}
+
+fn truncate_title(title: &str) -> String {
+    let trimmed = title.trim();
+    if trimmed.chars().count() <= TRACE_TITLE_CHARS {
+        return trimmed.to_string();
+    }
+    let cut: String = trimmed.chars().take(TRACE_TITLE_CHARS).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// Fast UTF-8 character-based token estimator (~3.5 chars per token, matching common LLM averages).
@@ -138,6 +268,27 @@ pub fn assemble_prompt_with_stats(
     transcript: &ChatTranscript,
     cfg: &PromptAssemblyConfig,
 ) -> (Vec<PromptMessage>, BTreeMap<String, usize>) {
+    let (messages, entry_tokens, _trace) = assemble_prompt_inner(card, extra_books, transcript, cfg);
+    (messages, entry_tokens)
+}
+
+/// Returns the assembled prompt, the per-identifier token counts and a provenance trace of
+/// every lorebook decision (mode, budget, injected/dropped/recalled entries, section costs).
+pub fn assemble_prompt_with_trace(
+    card: &CharacterCard,
+    extra_books: &[&CharacterBook],
+    transcript: &ChatTranscript,
+    cfg: &PromptAssemblyConfig,
+) -> (Vec<PromptMessage>, BTreeMap<String, usize>, ContextTrace) {
+    assemble_prompt_inner(card, extra_books, transcript, cfg)
+}
+
+fn assemble_prompt_inner(
+    card: &CharacterCard,
+    extra_books: &[&CharacterBook],
+    transcript: &ChatTranscript,
+    cfg: &PromptAssemblyConfig,
+) -> (Vec<PromptMessage>, BTreeMap<String, usize>, ContextTrace) {
     let macro_ctx = MacroContext::from_card(card, &cfg.user_name, &cfg.persona_description);
     let expand = |raw: &str| substitute_macros(raw, &macro_ctx);
     let mut entry_tokens: BTreeMap<String, usize> = BTreeMap::new();
@@ -158,33 +309,64 @@ pub fn assemble_prompt_with_stats(
         .iter()
         .filter(|m| !m.is_hidden())
         .collect();
-    let recent_slice_start = active_messages
-        .len()
-        .saturating_sub(cfg.lorebook_scan_depth);
+    let book_names: Vec<String> = books
+        .iter()
+        .enumerate()
+        .map(|(idx, book)| book_display_name(book, idx))
+        .collect();
+
+    let scan_depth = if cfg.lore_mode == LoreMode::Wide {
+        cfg.lorebook_scan_depth.max(WIDE_SCAN_DEPTH)
+    } else {
+        cfg.lorebook_scan_depth
+    };
+    let lore_budget = if cfg.lore_mode == LoreMode::Wide {
+        cfg.lorebook_budget_tokens.max(WIDE_TOKEN_BUDGET)
+    } else {
+        cfg.lorebook_budget_tokens
+    };
+    let recent_slice_start = active_messages.len().saturating_sub(scan_depth);
     let recent_texts: Vec<&str> = active_messages[recent_slice_start..]
         .iter()
         .map(|m| m.mes.as_str())
         .collect();
 
-    let lore = scan_lorebooks(
+    // Entries injected in the last few turns are re-injected as a one-line summary instead of
+    // their full text. Opt-in for faithful mode so its output stays byte-identical.
+    let shorten_repeats = cfg.shorten_repeats || cfg.lore_mode.is_hybrid();
+    let recent_titles: HashSet<String> = if shorten_repeats {
+        recently_injected_titles(transcript, REPEAT_SUPPRESSION_TURNS)
+    } else {
+        HashSet::new()
+    };
+
+    let mut lore = scan_lorebooks_detailed(
         &books,
         &recent_texts,
-        cfg.lorebook_budget_tokens,
+        lore_budget,
         cfg.lorebook_recursive,
+        &recent_titles,
+        shorten_repeats,
     );
+    let mut recalled: Vec<TraceRecalled> = Vec::new();
+    if cfg.lore_mode.is_hybrid() {
+        apply_semantic_recall(&books, &recent_texts, &expand, cfg, &mut lore, &mut recalled);
+    }
 
     let is_text_completion = cfg.formatting.as_ref().is_some_and(|f| f.use_text_completion);
 
     let wi_before = lore
-        .before_char
+        .activated
         .iter()
-        .map(|e| expand(e))
+        .filter(|e| e.position == crate::LorebookPosition::BeforeChar)
+        .map(|e| expand(&e.text))
         .collect::<Vec<_>>()
         .join("\n\n");
     let wi_after = lore
-        .after_char
+        .activated
         .iter()
-        .map(|e| expand(e))
+        .filter(|e| e.position == crate::LorebookPosition::AfterChar)
+        .map(|e| expand(&e.text))
         .collect::<Vec<_>>()
         .join("\n\n");
     let desc = expand(&card.data.description);
@@ -645,7 +827,229 @@ pub fn assemble_prompt_with_stats(
         prompt = squashed;
     }
 
-    (prompt, entry_tokens)
+    let trace = build_context_trace(cfg, &lore, &book_names, recalled, &entry_tokens);
+    (prompt, entry_tokens, trace)
+}
+
+/// Human-readable book name used in traces (`book N` when the book has no name).
+fn book_display_name(book: &CharacterBook, index: usize) -> String {
+    book.name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("book {}", index + 1))
+}
+
+/// Collects the normalized titles of lore entries injected in the last `turns` assistant
+/// messages, reading each message's persisted `context_trace` (or the per-swipe entry in
+/// `context_traces`). Missing or malformed traces are skipped.
+fn recently_injected_titles(transcript: &ChatTranscript, turns: usize) -> HashSet<String> {
+    let mut titles = HashSet::new();
+    for msg in transcript
+        .messages
+        .iter()
+        .rev()
+        .filter(|m| m.role() == MessageRole::Assistant)
+        .take(turns)
+    {
+        let trace = msg.extra.get("context_trace").or_else(|| {
+            let idx = msg.swipe_id.unwrap_or(0);
+            msg.extra
+                .get("context_traces")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.get(idx))
+                .filter(|v| !v.is_null())
+        });
+        let Some(trace) = trace else { continue };
+        let Some(lore) = trace.get("lore").and_then(|v| v.as_array()) else {
+            continue;
+        };
+        for hit in lore {
+            if let Some(title) = hit.get("title").and_then(|v| v.as_str()) {
+                let key = normalize_lore_title(title);
+                if !key.is_empty() {
+                    titles.insert(key);
+                }
+            }
+        }
+    }
+    titles
+}
+
+/// Hybrid pass: score the enabled entries the keyword/constant pass did not use against the
+/// recent conversation and inject the best ones above `semantic_min_score`, up to
+/// `semantic_cap` and only while budget remains. Keyword hits always keep their place.
+fn apply_semantic_recall(
+    books: &[&CharacterBook],
+    recent_texts: &[&str],
+    expand: &impl Fn(&str) -> String,
+    cfg: &PromptAssemblyConfig,
+    lore: &mut DetailedLoreScan,
+    recalled: &mut Vec<TraceRecalled>,
+) {
+    if cfg.semantic_cap == 0 || recent_texts.is_empty() {
+        return;
+    }
+    let already: HashSet<(usize, usize)> = lore
+        .activated
+        .iter()
+        .map(|e| (e.book_index, e.entry_index))
+        .collect();
+
+    let mut docs: Vec<MemoryDocument> = Vec::new();
+    let mut meta: Vec<(usize, usize, String)> = Vec::new();
+    for (book_idx, book) in books.iter().enumerate() {
+        for (entry_idx, entry) in book.entries.iter().enumerate() {
+            if !entry.enabled || entry.content.trim().is_empty() {
+                continue;
+            }
+            if already.contains(&(book_idx, entry_idx)) {
+                continue;
+            }
+            let title = lore_entry_title(entry);
+            docs.push(MemoryDocument {
+                id: format!("{book_idx}:{entry_idx}"),
+                label: title.clone(),
+                text: expand(&entry.content),
+            });
+            meta.push((book_idx, entry_idx, title));
+        }
+    }
+    if docs.is_empty() {
+        return;
+    }
+
+    let query: String = recent_texts
+        .iter()
+        .rev()
+        .take(2)
+        .rev()
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if query.trim().is_empty() {
+        return;
+    }
+    let candidate_limit = cfg
+        .semantic_cap
+        .saturating_mul(3)
+        .clamp(cfg.semantic_cap, 24);
+    let hits =
+        retrieve_relevant_memories_cached(&docs, &query, candidate_limit, cfg.semantic_min_score);
+
+    let mut injected = 0usize;
+    for hit in hits {
+        let Some(pos) = docs.iter().position(|d| d.id == hit.id) else {
+            continue;
+        };
+        let (book_idx, entry_idx, title) = meta[pos].clone();
+        recalled.push(TraceRecalled {
+            title: title.clone(),
+            score: hit.score,
+        });
+        if injected >= cfg.semantic_cap {
+            continue;
+        }
+        let Some(book) = books.get(book_idx) else { continue };
+        let Some(entry) = book.entries.get(entry_idx) else {
+            continue;
+        };
+        let cost = estimate_tokens(&entry.content);
+        if lore.budget_tokens > 0 && lore.used_tokens + cost > lore.budget_tokens {
+            lore.dropped.push(crate::lorebook::DroppedLoreEntry {
+                book_index: book_idx,
+                title,
+                tokens: cost,
+                reason: "budget".to_string(),
+            });
+            continue;
+        }
+        lore.used_tokens += cost;
+        lore.activated.push(ActivatedLoreEntry {
+            book_index: book_idx,
+            entry_index: entry_idx,
+            entry_uid: entry.id.unwrap_or(entry_idx as i64),
+            title: title.clone(),
+            text: entry.content.clone(),
+            source: LoreSource::Semantic,
+            position: if entry.position.as_deref() == Some("after_char") {
+                crate::LorebookPosition::AfterChar
+            } else {
+                crate::LorebookPosition::BeforeChar
+            },
+            tokens: cost,
+            shortened: false,
+            insertion_order: entry.insertion_order,
+        });
+        injected += 1;
+    }
+
+    lore.activated.sort_by(|a, b| {
+        a.insertion_order
+            .cmp(&b.insertion_order)
+            .then_with(|| a.book_index.cmp(&b.book_index))
+            .then_with(|| a.entry_index.cmp(&b.entry_index))
+    });
+}
+
+fn build_context_trace(
+    cfg: &PromptAssemblyConfig,
+    lore: &DetailedLoreScan,
+    book_names: &[String],
+    recalled: Vec<TraceRecalled>,
+    entry_tokens: &BTreeMap<String, usize>,
+) -> ContextTrace {
+    let book_for = |idx: usize| -> String {
+        book_names
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| format!("book {}", idx + 1))
+    };
+    let sections = entry_tokens
+        .iter()
+        .map(|(id, tokens)| TraceSection {
+            id: id.clone(),
+            tokens: *tokens,
+        })
+        .collect();
+    let lore_hits = lore
+        .activated
+        .iter()
+        .take(TRACE_LORE_LIMIT)
+        .map(|e| TraceLoreHit {
+            book: book_for(e.book_index),
+            entry_uid: e.entry_uid,
+            title: truncate_title(&e.title),
+            source: e.source.as_str().to_string(),
+            position: match e.position {
+                crate::LorebookPosition::AfterChar => "after_char".to_string(),
+                crate::LorebookPosition::BeforeChar => "before_char".to_string(),
+            },
+            tokens: e.tokens,
+            shortened: e.shortened,
+        })
+        .collect();
+    let dropped = lore
+        .dropped
+        .iter()
+        .take(TRACE_DROPPED_LIMIT)
+        .map(|d| TraceDropped {
+            book: book_for(d.book_index),
+            title: truncate_title(&d.title),
+            tokens: d.tokens,
+            reason: d.reason.clone(),
+        })
+        .collect();
+    ContextTrace {
+        mode: cfg.lore_mode.as_str().to_string(),
+        budget_tokens: lore.budget_tokens,
+        used_tokens: lore.used_tokens,
+        sections,
+        lore: lore_hits,
+        dropped,
+        recalled: recalled.into_iter().take(TRACE_RECALLED_LIMIT).collect(),
+    }
 }
 
 fn extract_message_images(msg: &crate::ChatMessage) -> Vec<PromptImage> {
@@ -986,6 +1390,224 @@ mod tests {
             .join("
 ");
         assert_eq!(count_occurrences(&joined, "The vault holds the brass key."), 0);
+    }
+
+
+    fn hybrid_fixture() -> (CharacterCard, ChatTranscript, PromptAssemblyConfig) {
+        let mut card = CharacterCard::new("Aria", "Archivist.", "Welcome.", CardSpec::V3).unwrap();
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Archive Lore".to_string()),
+            entries: vec![
+                CharacterBookEntry {
+                    keys: vec!["vault".to_string()],
+                    content: "The vault contains ancient scrolls.\nA second paragraph about its locks."
+                        .to_string(),
+                    comment: Some("Vault".to_string()),
+                    insertion_order: 10,
+                    ..Default::default()
+                },
+                CharacterBookEntry {
+                    keys: vec!["orrery".to_string()],
+                    content: "The brass astrolabe charts forgotten constellations above the coast."
+                        .to_string(),
+                    comment: Some("Astrolabe".to_string()),
+                    insertion_order: 20,
+                    ..Default::default()
+                },
+                CharacterBookEntry {
+                    keys: vec!["harbor-key".to_string()],
+                    content: "Fog rolls over the harbor every morning before the boats leave."
+                        .to_string(),
+                    comment: Some("Harbor".to_string()),
+                    insertion_order: 30,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Alex",
+            "Open the vault and tell me about the brass astrolabe constellations.",
+        ));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            ..Default::default()
+        };
+        (card, transcript, cfg)
+    }
+
+    #[test]
+    fn faithful_mode_is_unchanged_and_carries_a_trace() {
+        let (card, transcript, cfg) = hybrid_fixture();
+        let (prompt, stats) = assemble_prompt_with_stats(&card, &[], &transcript, &cfg);
+        let (traced_prompt, traced_stats, trace) =
+            assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+
+        assert_eq!(prompt, traced_prompt, "faithful prompt must be byte-identical");
+        assert_eq!(stats, traced_stats);
+        assert_eq!(assemble_prompt(&card, &[], &transcript, &cfg), prompt);
+
+        assert_eq!(trace.mode, "faithful");
+        assert!(trace.recalled.is_empty(), "faithful never runs semantic recall");
+        assert_eq!(trace.lore.len(), 1, "only the keyword entry fires");
+        let hit = &trace.lore[0];
+        assert_eq!(hit.title, "Vault");
+        assert_eq!(hit.source, "keyword");
+        assert_eq!(hit.position, "before_char");
+        assert!(!hit.shortened);
+        assert!(hit.tokens > 0);
+        assert_eq!(trace.used_tokens, hit.tokens);
+        assert!(trace.dropped.is_empty());
+        assert!(
+            trace.sections.iter().any(|s| s.id == "worldInfoBefore" && s.tokens > 0),
+            "worldInfoBefore section is reported"
+        );
+
+        // Semantic knobs must not leak into faithful mode.
+        let mut tampered = cfg.clone();
+        tampered.semantic_cap = 9;
+        tampered.lore_mode = LoreMode::Faithful;
+        let (same_prompt, _, same_trace) =
+            assemble_prompt_with_trace(&card, &[], &transcript, &tampered);
+        assert_eq!(same_prompt, prompt);
+        assert!(same_trace.recalled.is_empty());
+    }
+
+    #[test]
+    fn semantic_pass_respects_threshold_and_cap_without_displacing_keywords() {
+        let (card, transcript, mut cfg) = hybrid_fixture();
+        cfg.lore_mode = LoreMode::Balanced;
+        cfg.semantic_cap = 1;
+        cfg.semantic_min_score = 0.35;
+
+        let (prompt, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let joined = prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+
+        assert!(trace.recalled.iter().all(|r| r.score >= 0.35));
+        assert_eq!(trace.mode, "balanced");
+        assert!(
+            !trace.recalled.is_empty(),
+            "the astrolabe entry should be semantically recalled"
+        );
+        let semantic: Vec<_> = trace.lore.iter().filter(|h| h.source == "semantic").collect();
+        assert!(semantic.len() <= 1, "cap respected, got {}", semantic.len());
+        if let Some(hit) = semantic.first() {
+            assert!(joined.contains("brass astrolabe"), "semantic text injected");
+            assert!(!hit.shortened);
+        }
+        let keyword: Vec<_> = trace.lore.iter().filter(|h| h.source == "keyword").collect();
+        assert_eq!(keyword.len(), 1);
+        assert_eq!(keyword[0].title, "Vault");
+        assert!(joined.contains("The vault contains ancient scrolls."));
+
+        // Deterministic: same input, same trace.
+        let (_, _, again) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert_eq!(again.lore, trace.lore);
+        assert_eq!(again.recalled, trace.recalled);
+        assert_eq!(again.used_tokens, trace.used_tokens);
+    }
+
+    #[test]
+    fn budget_is_never_exceeded_and_drops_are_reported() {
+        let (card, transcript, mut cfg) = hybrid_fixture();
+        // Room for the keyword entry (~20 tokens) but not for a second one.
+        cfg.lorebook_budget_tokens = 24;
+        cfg.lore_mode = LoreMode::Balanced;
+
+        let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert!(trace.used_tokens <= trace.budget_tokens, "used {} > budget {}", trace.used_tokens, trace.budget_tokens);
+        assert!(
+            trace.dropped.iter().all(|d| d.reason == "budget"),
+            "every dropped entry explains itself"
+        );
+        assert!(
+            trace.lore.iter().map(|h| h.tokens).sum::<usize>() <= trace.budget_tokens,
+            "injected lore stays inside the budget"
+        );
+        assert!(
+            trace.lore.iter().any(|h| h.source == "keyword"),
+            "the keyword hit keeps its place when the budget is tight"
+        );
+    }
+
+    #[test]
+    fn repeated_entries_are_shortened_on_the_next_turn() {
+        let (card, mut transcript, mut cfg) = hybrid_fixture();
+        cfg.shorten_repeats = true; // explicit opt-in, still faithful mode
+        let full = card.data.character_book.as_ref().unwrap().entries[0]
+            .content
+            .clone();
+
+        let first_user = transcript.messages[0].clone();
+        let (_, _, _) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+
+        // Simulate the previous reply having injected the Vault entry.
+        let mut prev_reply = ChatMessage::new(MessageRole::Assistant, "Aria", "The vault opens.");
+        prev_reply.extra.insert(
+            "context_trace".to_string(),
+            serde_json::json!({"lore": [{"title": "Vault"}]}),
+        );
+        transcript.messages = vec![first_user, prev_reply];
+
+        let (prompt, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let joined = prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+
+        let hit = trace.lore.iter().find(|h| h.title == "Vault").expect("vault still fires");
+        assert!(hit.shortened, "second turn marks the entry as shortened");
+        assert!(
+            joined.contains("The vault contains ancient scrolls.")
+                && !joined.contains("A second paragraph about its locks."),
+            "only the first sentence is re-injected"
+        );
+        assert!(hit.tokens < crate::estimate_tokens(&full));
+
+        // Without opt-in (faithful default) the full text comes back.
+        cfg.shorten_repeats = false;
+        let (full_prompt, _, full_trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let full_joined = full_prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(full_joined.contains("A second paragraph about its locks."));
+        assert!(full_trace.lore.iter().all(|h| !h.shortened));
+    }
+
+    #[test]
+    fn wide_mode_deepens_the_scan_and_raises_the_budget() {
+        let (card, transcript, mut cfg) = hybrid_fixture();
+        cfg.lorebook_scan_depth = 2;
+        cfg.lorebook_budget_tokens = 100;
+        cfg.lore_mode = LoreMode::Wide;
+        let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert!(trace.budget_tokens >= crate::WIDE_TOKEN_BUDGET);
+        assert_eq!(trace.mode, "wide");
+
+        // Larger configured values are never lowered.
+        cfg.lorebook_budget_tokens = 5000;
+        cfg.lorebook_scan_depth = 40;
+        let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert_eq!(trace.budget_tokens, 5000);
+    }
+
+    #[test]
+    fn trace_survives_a_json_roundtrip_with_the_documented_shape() {
+        let (card, transcript, mut cfg) = hybrid_fixture();
+        cfg.lore_mode = LoreMode::Balanced;
+        let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let value = serde_json::to_value(&trace).unwrap();
+
+        for key in ["mode", "budget_tokens", "used_tokens", "sections", "lore", "dropped", "recalled"] {
+            assert!(value.get(key).is_some(), "trace must expose {key}");
+        }
+        let lore = value["lore"].as_array().unwrap();
+        assert!(!lore.is_empty());
+        for key in ["book", "entry_uid", "title", "source", "position", "tokens", "shortened"] {
+            assert!(lore[0].get(key).is_some(), "lore hit must expose {key}");
+        }
+        assert_eq!(lore[0]["book"], "Archive Lore");
+        assert_eq!(
+            serde_json::from_value::<ContextTrace>(value.clone()).unwrap(),
+            trace
+        );
     }
 
 }

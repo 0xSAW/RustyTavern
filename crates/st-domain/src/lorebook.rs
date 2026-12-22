@@ -108,6 +108,150 @@ pub fn scan_lorebooks(
     default_token_budget: usize,
     recursive: bool,
 ) -> LorebookScanResult {
+    let detailed = scan_lorebooks_detailed(
+        books,
+        recent_texts,
+        default_token_budget,
+        recursive,
+        &HashSet::new(),
+        false,
+    );
+    let mut result = LorebookScanResult {
+        used_tokens: detailed.used_tokens,
+        ..Default::default()
+    };
+    for entry in detailed.activated {
+        match entry.position {
+            LorebookPosition::AfterChar => result.after_char.push(entry.text),
+            LorebookPosition::BeforeChar => result.before_char.push(entry.text),
+        }
+    }
+    result
+}
+
+/// Why an entry ended up in the prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoreSource {
+    /// A primary/secondary key matched the recent conversation.
+    Keyword,
+    /// The entry is flagged `constant` and fires on every turn.
+    Constant,
+    /// Activated by text injected earlier in the same scan (recursive scan).
+    Recursive,
+    /// Added by the hybrid semantic pass.
+    Semantic,
+}
+
+impl LoreSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keyword => "keyword",
+            Self::Constant => "constant",
+            Self::Recursive => "recursive",
+            Self::Semantic => "semantic",
+        }
+    }
+}
+
+/// One entry that was activated for this prompt, with the data the context trace needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivatedLoreEntry {
+    pub book_index: usize,
+    pub entry_index: usize,
+    pub entry_uid: i64,
+    pub title: String,
+    /// Text as it will be injected (shortened when a repeat was suppressed).
+    pub text: String,
+    pub source: LoreSource,
+    pub position: LorebookPosition,
+    pub tokens: usize,
+    pub shortened: bool,
+    /// Insertion order of the source entry, used to keep prompt order predictable.
+    pub insertion_order: i32,
+}
+
+/// An entry that matched but did not fit the token budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedLoreEntry {
+    pub book_index: usize,
+    pub title: String,
+    pub tokens: usize,
+    pub reason: String,
+}
+
+/// Full scan result with per-entry provenance.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DetailedLoreScan {
+    pub activated: Vec<ActivatedLoreEntry>,
+    pub dropped: Vec<DroppedLoreEntry>,
+    pub used_tokens: usize,
+    pub budget_tokens: usize,
+}
+
+/// Display identity for an entry: its comment, falling back to its name.
+pub fn lore_entry_title(entry: &CharacterBookEntry) -> String {
+    entry
+        .comment
+        .clone()
+        .or_else(|| entry.name.clone())
+        .map(|t| t.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Normalized title used to recognize an entry across turns in context traces.
+pub fn normalize_lore_title(title: &str) -> String {
+    title
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// First-sentence variant of an entry, capped at roughly 40 tokens (160 chars).
+/// Never returns an empty string for non-empty input; returns the text unchanged when it is
+/// already a single sentence.
+pub fn shorten_lore_text(text: &str) -> String {
+    const MAX_CHARS: usize = 160;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut cut = None;
+    for (idx, ch) in trimmed.char_indices() {
+        if matches!(ch, '.' | '!' | '?' | '\n') {
+            let end = idx + ch.len_utf8();
+            if trimmed[..end].chars().count() <= MAX_CHARS {
+                cut = Some(end);
+                break;
+            }
+        }
+    }
+    if let Some(end) = cut {
+        return trimmed[..end].trim_end().to_string();
+    }
+    let mut out: String = trimmed.chars().take(MAX_CHARS).collect();
+    if let Some(pos) = out.rfind(' ')
+        && pos > MAX_CHARS / 2
+    {
+        out.truncate(pos);
+    }
+    format!("{}…", out.trim_end())
+}
+
+/// Scans character + global lorebook entries and reports each activation with its source,
+/// position and cost. `recent_titles` holds normalized titles injected in the last few turns:
+/// when `shorten_repeats` is set they are injected as a first-sentence summary instead of the
+/// full text.
+#[allow(clippy::too_many_arguments)]
+pub fn scan_lorebooks_detailed(
+    books: &[&CharacterBook],
+    recent_texts: &[&str],
+    default_token_budget: usize,
+    recursive: bool,
+    recent_titles: &HashSet<String>,
+    shorten_repeats: bool,
+) -> DetailedLoreScan {
     let mut all_entries: Vec<(&CharacterBookEntry, bool, usize)> = Vec::new();
     let mut budget = default_token_budget;
 
@@ -123,8 +267,6 @@ pub fn scan_lorebooks(
         }
     }
 
-    // Higher insertion_order / priority gets placed later or prioritized deterministically;
-    // Sort higher insertion order first when budgeting.
     all_entries.sort_by(|a, b| {
         b.0.insertion_order
             .cmp(&a.0.insertion_order)
@@ -133,7 +275,8 @@ pub fn scan_lorebooks(
 
     let mut scan_haystack = recent_texts.join("\n");
     let mut activated_ids: HashSet<usize> = HashSet::new();
-    let mut activated_entries: Vec<&CharacterBookEntry> = Vec::new();
+    let mut activated: Vec<ActivatedLoreEntry> = Vec::new();
+    let mut dropped: Vec<DroppedLoreEntry> = Vec::new();
     let mut used_tokens = 0usize;
 
     let max_passes = if all_entries.iter().any(|(_, r, _)| *r) {
@@ -150,7 +293,8 @@ pub fn scan_lorebooks(
                 continue;
             }
 
-            let is_match = if entry.constant.unwrap_or(false) {
+            let is_constant = entry.constant.unwrap_or(false);
+            let is_match = if is_constant {
                 pass == 0
             } else {
                 entry_matches(entry, &scan_haystack)
@@ -160,16 +304,60 @@ pub fn scan_lorebooks(
                 continue;
             }
 
-            let cost = estimate_tokens(&entry.content);
+            let title = lore_entry_title(entry);
+            let repeat = shorten_repeats && !title.is_empty()
+                && recent_titles.contains(&normalize_lore_title(&title));
+            let (text, shortened) = if repeat {
+                let short = shorten_lore_text(&entry.content);
+                if short.chars().count() < entry.content.trim().chars().count() {
+                    (short, true)
+                } else {
+                    (entry.content.clone(), false)
+                }
+            } else {
+                (entry.content.clone(), false)
+            };
+            let cost = estimate_tokens(&text);
             if budget > 0 && used_tokens + cost > budget {
+                if !dropped.iter().any(|d| {
+                    d.book_index == (unique_id >> 20) && d.title == title
+                }) {
+                    dropped.push(DroppedLoreEntry {
+                        book_index: unique_id >> 20,
+                        title,
+                        tokens: cost,
+                        reason: "budget".to_string(),
+                    });
+                }
                 continue;
             }
 
             used_tokens += cost;
             activated_ids.insert(unique_id);
-            activated_entries.push(entry);
+            activated.push(ActivatedLoreEntry {
+                book_index: unique_id >> 20,
+                entry_index: unique_id & 0xfffff,
+                entry_uid: entry.id.unwrap_or((unique_id & 0xfffff) as i64),
+                title,
+                text: text.clone(),
+                source: if is_constant {
+                    LoreSource::Constant
+                } else if pass == 0 {
+                    LoreSource::Keyword
+                } else {
+                    LoreSource::Recursive
+                },
+                position: if entry.position.as_deref() == Some("after_char") {
+                    LorebookPosition::AfterChar
+                } else {
+                    LorebookPosition::BeforeChar
+                },
+                tokens: cost,
+                shortened,
+                insertion_order: entry.insertion_order,
+            });
             newly_activated_text.push('\n');
-            newly_activated_text.push_str(&entry.content);
+            newly_activated_text.push_str(&text);
         }
 
         if newly_activated_text.is_empty() {
@@ -178,22 +366,20 @@ pub fn scan_lorebooks(
         scan_haystack.push_str(&newly_activated_text);
     }
 
-    // Re-sort activated entries by ascending insertion_order so prompt order is predictable.
-    activated_entries.sort_by_key(|e| e.insertion_order);
+    // Stable, predictable prompt order: ascending insertion order, ties by book/entry position.
+    activated.sort_by(|a, b| {
+        a.insertion_order
+            .cmp(&b.insertion_order)
+            .then_with(|| a.book_index.cmp(&b.book_index))
+            .then_with(|| a.entry_index.cmp(&b.entry_index))
+    });
 
-    let mut result = LorebookScanResult {
+    DetailedLoreScan {
+        activated,
+        dropped,
         used_tokens,
-        ..Default::default()
-    };
-
-    for entry in activated_entries {
-        match entry.position.as_deref() {
-            Some("after_char") => result.after_char.push(entry.content.clone()),
-            _ => result.before_char.push(entry.content.clone()),
-        }
+        budget_tokens: budget,
     }
-
-    result
 }
 
 fn entry_matches(entry: &CharacterBookEntry, haystack: &str) -> bool {
