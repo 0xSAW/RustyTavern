@@ -3821,21 +3821,6 @@ mark.rt-hl {
 .mes_btn.rt-ctx-btn { display: inline-flex; align-items: center; gap: 2px; color: #b9c2f7; }
 .mes_btn.rt-ctx-btn:hover { color: #dfe4ff; background: rgba(124, 142, 245, 0.16); border-radius: 6px; }
 
-.rt-ctx-adv-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    height: 28px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: #c7d2fe;
-    background: rgba(124, 142, 245, 0.16);
-    border: 1px solid rgba(124, 142, 245, 0.4);
-}
-.rt-ctx-adv-pill:hover { background: rgba(124, 142, 245, 0.26); }
-.rt-ctx-adv-ico { font-size: 0.8rem; line-height: 1; }
-
 /* Lore-mode footnote shared by both chat popovers */
 .rt-cmode-line {
     display: flex;
@@ -4035,6 +4020,40 @@ mark.rt-hl {
 .rt-ci-table tfoot th, .rt-ci-table tfoot td { border-bottom: none; color: var(--ccm-text); font-weight: 700; }
 .rt-ci-num { text-align: right; font-variant-numeric: tabular-nums; }
 .rt-ci-sec-id { margin-left: 6px; font-size: 0.64rem; color: rgba(154, 154, 168, 0.55); }
+
+/* Swipe rows inside the inspector */
+.rt-sw { display: flex; flex-direction: column; gap: 4px; }
+.rt-sw-list { display: flex; flex-direction: column; gap: 4px; }
+.rt-sw-row {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    color: var(--ccm-text);
+    font: inherit;
+    cursor: pointer;
+}
+.rt-sw-row:hover { background: rgba(255, 255, 255, 0.07); }
+.rt-sw-row-current { border-color: rgba(124, 142, 245, 0.5); background: rgba(124, 142, 245, 0.12); }
+.rt-sw-name { font-size: 0.75rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px; }
+.rt-sw-tag {
+    font-size: 0.6rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(124, 142, 245, 0.2);
+    color: #c7d2fe;
+}
+.rt-sw-meta { font-size: 0.7rem; color: var(--ccm-muted); }
+.rt-sw-missing { color: #fda4af; }
+.rt-sw-delta { font-size: 0.68rem; color: #f5c55a; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Dry-run comparison */
 body:not(.rt-ctx-advanced) #wi-dry-run-section { display: none; }

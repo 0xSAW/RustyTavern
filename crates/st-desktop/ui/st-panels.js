@@ -25,6 +25,7 @@ import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import {
     normalizeLoreMode,
+    normalizeTrace,
     renderLoreModeSelector,
     renderLoreModeNote,
     renderSimulationComparison,
@@ -166,6 +167,11 @@ export async function refreshWorldInfoDrawer() {
         setChk('wi-rag-enabled', Boolean(fmt.rag_enabled));
         setVal('wi-rag-topk', String(fmt.rag_top_k ?? 3));
         setVal('wi-rag-minscore', String(fmt.rag_min_score ?? 0.15));
+        const loreModeHost = document.getElementById('wi-lore-mode');
+        if (loreModeHost) loreModeHost.innerHTML = renderLoreModeSelector(fmt.lore_mode);
+        setVal('wi-semantic-cap', String(fmt.semantic_cap ?? 3));
+        setVal('wi-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
+        setChk('wi-shorten-repeats', Boolean(fmt.shorten_repeats));
     }
     if (!listEl) return;
 
@@ -343,7 +349,7 @@ function wireContextModeLinks(root) {
     root?.querySelectorAll('[data-rt-lore-mode-link]').forEach(btn => {
         btn.addEventListener('click', (event) => {
             event.stopPropagation();
-            toggleDrawer('AdvancedFormatting');
+            toggleDrawer('WorldInfo');
         });
     });
 }
@@ -986,11 +992,11 @@ export function syncPanelsFromState() {
         setVal('af-tokenizer', String(fmt.tokenizer ?? 99));
         setVal('af-token-pad', String(fmt.token_padding ?? 0));
 
-        const modeHost = document.getElementById('af-lore-mode');
+        const modeHost = document.getElementById('wi-lore-mode');
         if (modeHost) modeHost.innerHTML = renderLoreModeSelector(fmt.lore_mode);
-        setVal('af-semantic-cap', String(fmt.semantic_cap ?? 3));
-        setVal('af-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
-        setChk('af-shorten-repeats', Boolean(fmt.shorten_repeats));
+        setVal('wi-semantic-cap', String(fmt.semantic_cap ?? 3));
+        setVal('wi-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
+        setChk('wi-shorten-repeats', Boolean(fmt.shorten_repeats));
         const modeHint = document.getElementById('rt-opt-lore-mode-hint');
         if (modeHint) {
             const mode = normalizeLoreMode(fmt.lore_mode);
@@ -1223,11 +1229,11 @@ function readFormattingFromDom() {
     fmt.tokenizer = intOr(document.getElementById('af-tokenizer').value, 99);
     fmt.token_padding = intOr(document.getElementById('af-token-pad').value, 0);
     fmt.lore_mode = normalizeLoreMode(
-        document.querySelector('input[name="af-lore-mode"]:checked')?.value || fmt.lore_mode,
+        document.querySelector('input[name="wi-lore-mode"]:checked')?.value || fmt.lore_mode,
     );
-    const capEl = document.getElementById('af-semantic-cap');
-    const minScoreEl = document.getElementById('af-semantic-min-score');
-    const shortenEl = document.getElementById('af-shorten-repeats');
+    const capEl = document.getElementById('wi-semantic-cap');
+    const minScoreEl = document.getElementById('wi-semantic-min-score');
+    const shortenEl = document.getElementById('wi-shorten-repeats');
     fmt.semantic_cap = Math.max(0, Math.min(12, intOr(capEl?.value, fmt.semantic_cap ?? 3)));
     fmt.semantic_min_score = Math.max(0.01, Math.min(0.95, numOr(minScoreEl?.value, fmt.semantic_min_score ?? 0.35)));
     fmt.shorten_repeats = shortenEl ? Boolean(shortenEl.checked) : Boolean(fmt.shorten_repeats);
@@ -1333,6 +1339,49 @@ export async function runLoreDryRun() {
     } finally {
         btn.disabled = false;
     }
+}
+
+/**
+ * Turn-over-turn comparison: the last two assistant replies of the open chat, side by side.
+ * Reads only the traces already stored on the messages — no assembly, no model call.
+ */
+export function runTurnComparison() {
+    const statusEl = document.getElementById('wi-turn-status');
+    const host = document.getElementById('wi-turn-results');
+    if (!statusEl || !host) return;
+
+    const messages = deps.getActiveTranscript?.()?.messages || [];
+    const traced = [];
+    messages.forEach((msg, index) => {
+        if (!msg || msg.is_user || msg.is_system) return;
+        const trace = normalizeTrace(msg?.extra?.context_trace);
+        if (trace) traced.push({ index, trace });
+    });
+
+    if (traced.length < 2) {
+        host.innerHTML = '';
+        statusEl.textContent = traced.length === 1
+            ? 'Only one reply in this chat carries a trace — generate one more turn to compare.'
+            : 'No reply in this chat carries a trace yet — generate a reply, then compare.';
+        return;
+    }
+
+    const older = traced[traced.length - 2];
+    const newer = traced[traced.length - 1];
+    const missingBetween = messages
+        .slice(older.index + 1, newer.index)
+        .filter((msg) => msg && !msg.is_user && !msg.is_system && !normalizeTrace(msg?.extra?.context_trace))
+        .length;
+
+    host.innerHTML = renderSimulationComparison(compareSimulations(older.trace, newer.trace), {
+        title: `Turn comparison — message ${older.index + 1} → message ${newer.index + 1}`,
+        leftName: `Reply #${older.index + 1}`,
+        rightName: `Reply #${newer.index + 1}`,
+        note: missingBetween
+            ? `${missingBetween} reply between them has no trace, so the earlier side is the closest traced one.`
+            : 'Consecutive traced replies: the later one sees the earlier one as chat history.',
+    });
+    statusEl.textContent = `Compared replies #${older.index + 1} and #${newer.index + 1}.`;
 }
 
 function wirePresetGroup({
@@ -1558,11 +1607,11 @@ export function initStPanels(depObj) {
     });
 
     // Lore mode selector + advanced knobs (Advanced Formatting)
-    document.getElementById('af-lore-mode')?.addEventListener('change', async () => {
+    document.getElementById('wi-lore-mode')?.addEventListener('change', async () => {
         await persistFormatting('Lorebook mode saved ✓');
         await refreshTokenCounter();
     });
-    ['af-semantic-cap', 'af-semantic-min-score', 'af-shorten-repeats'].forEach(id => {
+    ['wi-semantic-cap', 'wi-semantic-min-score', 'wi-shorten-repeats'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', async () => {
             await persistFormatting();
             await refreshTokenCounter();
@@ -1571,6 +1620,7 @@ export function initStPanels(depObj) {
 
     // Dry run: same probe through Faithful and Balanced, no model call
     document.getElementById('wi-probe-run')?.addEventListener('click', runLoreDryRun);
+    document.getElementById('wi-turn-run')?.addEventListener('click', runTurnComparison);
     document.getElementById('wi-probe-text')?.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
