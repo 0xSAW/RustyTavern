@@ -2456,4 +2456,95 @@ mod tests {
 
         let _ = fs::remove_dir_all(temp_root);
     }
+
+    #[test]
+    fn saves_embedded_lorebook_edits_through_png_roundtrip() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_lore_test_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+
+        let mut card = CharacterCard::new("Nova", "Keeper of the archive.", "Hello!", CardSpec::V3).unwrap();
+        card.data
+            .extensions
+            .insert("world".to_string(), serde_json::json!("Nova Lore"));
+        card.data
+            .extensions
+            .insert("custom_flag".to_string(), serde_json::json!(true));
+        let mut first_entry = st_domain::CharacterBookEntry {
+            keys: vec!["vault".to_string()],
+            content: "The vault holds the brass key.".to_string(),
+            insertion_order: 100,
+            comment: Some("Vault".to_string()),
+            ..Default::default()
+        };
+        first_entry
+            .extensions
+            .insert("entry_meta".to_string(), serde_json::json!({"keep": 1}));
+        card.data.character_book = Some(CharacterBook {
+            name: Some("Nova Lore".to_string()),
+            description: Some("House lore".to_string()),
+            scan_depth: Some(4),
+            entries: vec![first_entry],
+            ..Default::default()
+        });
+
+        let summary = store.create_character_png(&minimal_png(), &card).unwrap();
+        assert!(summary.has_lorebook);
+        assert_eq!(summary.linked_world, "Nova Lore");
+
+        let mut loaded = store.get_character(&summary.file_name).unwrap();
+        let book = loaded.data.character_book.as_mut().unwrap();
+        book.name = Some("Nova Lore v2".to_string());
+        book.entries[0].content = "The vault now holds two keys.".to_string();
+        book.entries[0].keys = vec!["vault".to_string(), "keys".to_string()];
+        book.entries[0].enabled = false;
+        book.entries[0].insertion_order = 42;
+        book.entries.push(st_domain::CharacterBookEntry {
+            keys: vec!["garden".to_string()],
+            content: "Roses bloom along the wall.".to_string(),
+            comment: Some("Garden".to_string()),
+            enabled: true,
+            position: Some("after_char".to_string()),
+            ..Default::default()
+        });
+
+        let updated = store.save_character(&summary.file_name, &loaded).unwrap();
+        assert!(updated.has_lorebook);
+        assert_eq!(updated.linked_world, "Nova Lore");
+
+        let reread = store.get_character(&summary.file_name).unwrap();
+        let book = reread.data.character_book.expect("embedded lorebook survives save");
+        assert_eq!(book.name.as_deref(), Some("Nova Lore v2"));
+        assert_eq!(book.description.as_deref(), Some("House lore"));
+        assert_eq!(book.scan_depth, Some(4));
+        assert_eq!(book.entries.len(), 2);
+        assert_eq!(book.entries[0].content, "The vault now holds two keys.");
+        assert_eq!(book.entries[0].keys, vec!["vault".to_string(), "keys".to_string()]);
+        assert!(!book.entries[0].enabled);
+        assert_eq!(book.entries[0].insertion_order, 42);
+        assert_eq!(book.entries[0].comment.as_deref(), Some("Vault"));
+        assert_eq!(
+            book.entries[0].extensions.get("entry_meta"),
+            Some(&serde_json::json!({"keep": 1}))
+        );
+        assert_eq!(book.entries[1].content, "Roses bloom along the wall.");
+        assert_eq!(book.entries[1].position.as_deref(), Some("after_char"));
+
+        assert_eq!(
+            reread.data.extensions.get("world").and_then(|v| v.as_str()),
+            Some("Nova Lore")
+        );
+        assert_eq!(
+            reread.data.extensions.get("custom_flag").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        assert_eq!(reread.data.name, "Nova");
+        assert_eq!(reread.data.description, "Keeper of the archive.");
+        assert_eq!(reread.spec, CardSpec::V3);
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
 }

@@ -4,7 +4,7 @@
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
-![Tests](https://img.shields.io/badge/tests-33%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-39%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
 ---
@@ -32,6 +32,7 @@
 - **Full Prompt Pipeline:** Bundled 96+ presets, editable OpenAI Chat Completion prompt marker tables (`main`, `charDescription`, `worldInfoBefore/After`, `chatHistory`, `jailbreak`, depth injections), and 3-column Advanced Text Formatting (Context, Instruct, System Prompt, Stop Strings, Reasoning).
 - **Model-Family Tokenizers:** `BestMatch`, `DeepSeek V3`, `Qwen`, `Gemma / Gemini`, `Llama 3`, `Mistral Nemo`, and `OpenAI` calibrated token counters wired to prompt budgeting and live top-bar stats.
 - **Opt-In Global Lorebooks & Vector RAG:** Keyword/regex recursive World Info scanner (strictly opt-in so unused lorebooks never bloat prompts) plus pure-Rust TF-IDF + char-trigram cosine RAG recall (`[Recalled Memory]`).
+- **Lorebook Editing Everywhere:** Two-pane entry editor (add, edit, reorder, delete) for both `worlds/*.json` books and a character card's embedded `character_book`, saved back into the PNG card; the same book is scanned once even when it arrives from both the card and an enabled world.
 - **Reasoning Controls:** Model reasoning toggle + `auto`, `low`, `medium`, `high`, and `xhigh` (Maximum) effort mapping across supported APIs.
 
 ### LLM Connectors (Chat & Text Completion)
