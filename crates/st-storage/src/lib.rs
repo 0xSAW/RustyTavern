@@ -349,6 +349,10 @@ pub struct UiPrefs {
     pub highlight_color: String,
     #[serde(default)]
     pub last_opened_chats: BTreeMap<String, String>,
+    /// Opt-in deep context inspection (per-message traces, lore mode knobs).
+    /// Off by default; `#[serde(default)]` keeps older `ui_state.json` files loading unchanged.
+    #[serde(default)]
+    pub context_advanced: bool,
 }
 
 fn default_mem_panel_opacity() -> u8 {
@@ -443,6 +447,7 @@ impl Default for UiPrefs {
             memory_ghost_opacity: default_mem_ghost_opacity(),
             highlight_color: default_highlight_color(),
             last_opened_chats: BTreeMap::new(),
+            context_advanced: false,
         }
     }
 }
