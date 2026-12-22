@@ -313,6 +313,18 @@ pub struct AdvancedFormattingConfig {
     pub rag_top_k: usize,
     #[serde(default = "default_rag_min_score")]
     pub rag_min_score: f32,
+    /// Lorebook retrieval mode: `faithful` (default), `balanced` or `wide`.
+    #[serde(default)]
+    pub lore_mode: crate::LoreMode,
+    /// Maximum semantic-only entries added per prompt in hybrid modes.
+    #[serde(default = "default_semantic_cap")]
+    pub semantic_cap: usize,
+    /// Minimum similarity for a semantic candidate to be injected.
+    #[serde(default = "default_semantic_min_score")]
+    pub semantic_min_score: f32,
+    /// Re-inject entries seen in the last turns as a first-sentence summary.
+    #[serde(default)]
+    pub shorten_repeats: bool,
     #[serde(default = "default_chat_preset")]
     pub chat_preset: String,
     #[serde(default)]
@@ -343,6 +355,14 @@ fn default_lore_depth() -> usize {
 
 fn default_lore_budget() -> usize {
     800
+}
+
+fn default_semantic_cap() -> usize {
+    3
+}
+
+fn default_semantic_min_score() -> f32 {
+    0.35
 }
 
 fn default_rag_top_k() -> usize {
@@ -388,6 +408,10 @@ impl Default for AdvancedFormattingConfig {
             rag_enabled: false,
             rag_top_k: 3,
             rag_min_score: 0.15,
+            lore_mode: crate::LoreMode::Faithful,
+            semantic_cap: default_semantic_cap(),
+            semantic_min_score: default_semantic_min_score(),
+            shorten_repeats: false,
             chat_preset: "Default".to_string(),
             chat_prompts: Vec::new(),
             chat_settings: ChatCompletionSettings::default(),
@@ -869,6 +893,20 @@ fn trim_incomplete_sentence(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::{CardSpec, CharacterCard};
+
+    #[test]
+    fn legacy_formatting_json_keeps_lorebook_defaults() {
+        let mut value = serde_json::to_value(AdvancedFormattingConfig::default()).unwrap();
+        let obj = value.as_object_mut().unwrap();
+        for key in ["lore_mode", "semantic_cap", "semantic_min_score", "shorten_repeats"] {
+            obj.remove(key);
+        }
+        let cfg: AdvancedFormattingConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(cfg.lore_mode, crate::LoreMode::Faithful);
+        assert_eq!(cfg.semantic_cap, 3);
+        assert!((cfg.semantic_min_score - 0.35).abs() < f32::EPSILON);
+        assert!(!cfg.shorten_repeats);
+    }
 
     #[test]
     fn renders_story_string_with_conditionals_and_trim() {
