@@ -27,9 +27,8 @@ pub use formatting::{
     RUSTY_GUIDANCE_GROUP_NUDGE, RUSTY_GUIDANCE_IMPERSONATION, RUSTY_GUIDANCE_MAIN_PROMPT,
     RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY, RUSTY_GUIDANCE_SYSTEM_PROMPT,
     ReasoningPreset, SamplerProfile, StoryStringParts, SysPromptPreset, collect_stop_strings,
-    EchoProbe, format_completion_prompt, is_degenerate_reply, is_predominantly_meta,
-    looks_like_meta_head, post_process_reply, render_story_string, sanitize_reply_head,
-    strip_leading_meta, strip_reasoning_blocks,
+    EchoProbe, format_completion_prompt, is_degenerate_reply, post_process_reply,
+    render_story_string, strip_reasoning_blocks,
 };
 pub use lorebook::{
     ActivatedLoreEntry, DetailedLoreScan, DroppedLoreEntry, LorebookPosition, LorebookScanResult,

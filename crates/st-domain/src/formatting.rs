@@ -774,181 +774,12 @@ const META_LABELS: [&str; 12] = [
     "response",
 ];
 
-/// True when the line opens with prompt framing rather than narration: `System:`, `### Instruction`,
-/// ChatML/`[INST]` markers, or a bare `Name:` header for one of the chat participants.
-fn line_is_meta(line: &str, char_name: &str, user_name: &str) -> bool {
-    let raw = line.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '*' | '>' | '`' | '"')
-    });
-    let hashes = raw.chars().take_while(|c| *c == '#').count();
-    if hashes >= 2 {
-        let heading = raw[hashes..].trim_start().to_ascii_lowercase();
-        let first_word: String = heading
-            .chars()
-            .take_while(|c| c.is_alphanumeric())
-            .collect();
-        if META_LABELS.contains(&first_word.as_str()) {
-            return true;
-        }
-    }
-    let trimmed = raw.trim_start_matches(|c: char| {
-        c.is_whitespace() || matches!(c, '*' | '#' | '>' | '`' | '"')
-    });
-    if trimmed.is_empty() {
-        return false;
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    for token in [
-        "<|im_start|>",
-        "<|im_end|>",
-        "<|system|>",
-        "<|user|>",
-        "<|assistant|>",
-        "[inst]",
-        "<<sys>>",
-    ] {
-        if lower.starts_with(token) {
-            return true;
-        }
-    }
-    if bracketed_directive(trimmed) {
-        return true;
-    }
-    let Some((head, _)) = lower.split_once(':') else {
-        return false;
-    };
-    let head = head.trim();
-    if META_LABELS.contains(&head) {
-        return true;
-    }
-    for name in [char_name, user_name] {
-        let name = name.trim();
-        if !name.is_empty() && head == name.to_ascii_lowercase() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Directive openers that continue a leaked instruction block without their own label.
-const DIRECTIVE_CUES: [&str; 14] = [
-    "never ",
-    "always ",
-    "do not ",
-    "don't ",
-    "you must",
-    "you are",
-    "keep ",
-    "stay ",
-    "reply ",
-    "respond ",
-    "write ",
-    "act as",
-    "avoid ",
-    "remember ",
-];
-
-/// True when a line reads as an instruction ("Never break character.") rather than narration.
-fn line_is_directive(line: &str) -> bool {
-    let lower = line.trim().to_ascii_lowercase();
-    if lower.is_empty() || lower.contains('"') {
-        return false;
-    }
-    DIRECTIVE_CUES.iter().any(|cue| lower.starts_with(cue))
-}
-
-/// Splits an opening `Name:` prefix off the line when `name` belongs to a chat participant and the
-/// line keeps prose after it — the framing the app itself adds, not a whole leaked block.
-fn strip_name_prefix(line: &str, char_name: &str, user_name: &str) -> Option<String> {
-    let (head, rest) = line.split_once(':')?;
-    let head = head
-        .trim()
-        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '*' | '#' | '>' | '`' | '"'))
-        .trim();
-    let rest = rest.trim_start();
-    if rest.is_empty() {
-        return None;
-    }
-    let head_lower = head.to_ascii_lowercase();
-    for name in [char_name, user_name] {
-        let name = name.trim();
-        if !name.is_empty() && head_lower == name.to_ascii_lowercase() {
-            return Some(rest.to_string());
-        }
-    }
-    None
-}
-
-/// Strips a leading block of prompt framing the model echoed back (`System: ...`,
-/// `### Instruction`, `Aria:`), leaving legitimate prose untouched. A `System:` line inside the
-/// narration — a character quoting a computer, say — survives because only the leading block is
-/// considered.
-pub fn strip_leading_meta(text: &str, char_name: &str, user_name: &str) -> String {
-    if !line_is_meta(text.lines().next().unwrap_or(""), char_name, user_name) {
-        let first_content = text.lines().find(|l| !l.trim().is_empty());
-        if !first_content.is_some_and(|l| line_is_meta(l, char_name, user_name)) {
-            return text.to_string();
-        }
-    }
-    let mut owned: Vec<String> = text.lines().map(ToString::to_string).collect();
-    if let Some(first) = owned.iter_mut().find(|l| !l.trim().is_empty())
-        && let Some(rest) = strip_name_prefix(first, char_name, user_name)
-    {
-        *first = rest;
-        let joined = owned.join("
-");
-        return joined.trim_start().to_string();
-    }
-    let lines: Vec<&str> = text.lines().collect();
-    let mut cut = 0usize;
-    for (idx, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        if line_is_meta(line, char_name, user_name) || (cut > 0 && line_is_directive(line)) {
-            cut = idx + 1;
-        } else {
-            break;
-        }
-    }
-    if cut == 0 {
-        return text.to_string();
-    }
-    let remainder = lines[cut..].join("
-");
-    if remainder.trim().is_empty() {
-        return text.to_string();
-    }
-    remainder.trim_start().to_string()
-}
-
 /// Significant words shared by a reply head and a prompt line before it counts as an echo.
 const ECHO_MIN_WORDS: usize = 6;
 /// Shortest normalised head that can be matched verbatim against the prompt.
 const ECHO_MIN_CHARS: usize = 24;
 /// Cap on the head that is compared, in characters.
 const ECHO_HEAD_CHARS: usize = 240;
-
-/// Directive phrases that mark a bracketed or parenthetical block as instruction rather than
-/// narration ("[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]").
-const DIRECTIVE_PHRASES: [&str; 16] = [
-    "i will ",
-    "i won't ",
-    "i must ",
-    "write for",
-    "writing for",
-    "player character",
-    "narrat",
-    "roleplay",
-    "role-play",
-    "role play",
-    "in character",
-    "must not",
-    "do not ",
-    "never write",
-    "stay in ",
-    "your job",
-];
 
 /// Prompt text prepared for echo detection: the assembled prompt, normalised once per generation so
 /// a reply can be compared against whatever the user actually configured, without knowing its words.
@@ -1043,42 +874,6 @@ impl EchoProbe {
         }
         head.len() >= ECHO_MIN_CHARS && self.prompt.contains(&head)
     }
-}
-
-/// A leading `[...]`, `(...)` or `*...*` block that reads as instruction rather than narration.
-fn bracketed_directive(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    let (open, close) = match trimmed.chars().next() {
-        Some('[') => ('[', ']'),
-        Some('(') => ('(', ')'),
-        Some('*') => ('*', '*'),
-        _ => return false,
-    };
-    let Some(rest) = trimmed.strip_prefix(open) else {
-        return false;
-    };
-    let Some(end) = rest.find(close) else {
-        return false;
-    };
-    let inner = rest[..end].trim();
-    if inner.is_empty() {
-        return false;
-    }
-    let lower = inner.to_ascii_lowercase();
-    if line_is_directive(&lower) {
-        return true;
-    }
-    DIRECTIVE_PHRASES
-        .iter()
-        .any(|phrase| lower.contains(phrase))
-}
-
-/// True when the first non-empty line opens with prompt framing — the cheap check the streaming
-/// gate uses to notice a leaked prompt head before it reaches the transcript.
-pub fn looks_like_meta_head(text: &str, char_name: &str, user_name: &str) -> bool {
-    text.lines()
-        .find(|l| !l.trim().is_empty())
-        .is_some_and(|l| line_is_meta(l, char_name, user_name))
 }
 
 /// A reply short enough that it cannot be anything but a fragment, in tokens.
@@ -1207,65 +1002,6 @@ pub fn is_degenerate_reply(text: &str) -> bool {
         }
     }
     true
-}
-
-/// Removes everything a reply can begin with that is not its own prose: echoed framing labels,
-/// directive bracket blocks, a bare participant prefix, and — when a probe is supplied — leading
-/// lines copied from the prompt. Never returns an empty string; when there is nothing left the
-/// original is kept so the caller can decide what to do with an all-echo reply.
-pub fn sanitize_reply_head(
-    text: &str,
-    char_name: &str,
-    user_name: &str,
-    probe: Option<&EchoProbe>,
-) -> String {
-    let mut current = text.to_string();
-    loop {
-        let next = strip_leading_meta(&current, char_name, user_name);
-        if next == current {
-            break;
-        }
-        current = next;
-    }
-    if let Some(probe) = probe.filter(|probe| !probe.is_empty()) {
-        let lines: Vec<&str> = current.lines().collect();
-        let mut cut = 0usize;
-        for (idx, line) in lines.iter().enumerate() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if probe.reply_echoes_prompt(line) {
-                cut = idx + 1;
-            } else {
-                break;
-            }
-        }
-        if cut > 0 {
-            let rest = lines[cut..].join("\n");
-            if !rest.trim().is_empty() {
-                current = rest.trim_start().to_string();
-            }
-        }
-    }
-    current
-}
-
-/// True when a reply that survived sanitising still reads as framing rather than a reply: it opens
-/// with a meta line and either most of its bulk is that block or almost nothing follows it.
-pub fn is_predominantly_meta(text: &str, char_name: &str, user_name: &str) -> bool {
-    let head = text
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or_default();
-    if !line_is_meta(head, char_name, user_name) {
-        return false;
-    }
-    let stripped = strip_leading_meta(text, char_name, user_name);
-    if stripped.trim() == text.trim() {
-        return true;
-    }
-    let remaining = stripped.trim().chars().count();
-    remaining < 24 || remaining * 2 <= text.trim().chars().count()
 }
 
 pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
@@ -1509,57 +1245,22 @@ Aria:"] {
         }
     }
 
-    #[test]
-    fn strips_echoed_prompt_framing_but_keeps_prose() {
-        let cases = [
-            "System: You are Aria, an archivist.
-Never break character.
-Aria sets the ledger down.",
-            "### Instruction
-Reply as Aria.
-
-Aria sets the ledger down.",
-            "Aria: Aria sets the ledger down.",
-            "Assistant:
-Aria sets the ledger down.",
-        ];
-        for raw in cases {
-            assert_eq!(
-                strip_leading_meta(raw, "Aria", "Alex"),
-                "Aria sets the ledger down.",
-                "failed on {raw:?}"
-            );
-        }
-
-        let keep = [
-            "Aria sets the ledger down. \"System: archive offline\" she mutters.",
-            "\"System check complete,\" the machine said.",
-            "The archivist leaned in.
-He said: not you again.",
-        ];
-        for raw in keep {
-            assert_eq!(strip_leading_meta(raw, "Aria", "Alex"), raw, "clobbered {raw:?}");
-        }
-        assert_eq!(
-            strip_leading_meta("System: You are Aria.", "Aria", "Alex"),
-            "System: You are Aria."
-        );
-    }
-
     const ECHO_FIXTURE_PROMPT: &str = "[Rusty-Tavern-AI-Guidance: Roleplay & Narrative Core]\nYou are participating in an immersive roleplay.\nSou Miyamoto is a player character. I will never write for Sou Miyamoto.";
 
     #[test]
-    fn detects_a_reply_that_echoes_the_configured_prompt() {
+    fn classifies_an_echoed_reply_without_touching_it() {
         let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
         let specimen = "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]";
         assert!(probe.reply_echoes_prompt(specimen));
         assert!(probe.reply_echoes_prompt(
             "sou miyamoto is a player character; i will never write for sou miyamoto."
         ));
-        let cleaned = sanitize_reply_head(specimen, "Aria", "Alex", Some(&probe));
-        // An all-echo reply cannot be sanitised into prose, so the caller has to reject it.
-        assert!(is_degenerate_reply(&cleaned) || !probe.reply_echoes_prompt(&cleaned));
         assert!(is_degenerate_reply(specimen));
+        // Detection is passive: the text a caller holds is exactly what the model produced.
+        assert_eq!(
+            specimen,
+            "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]"
+        );
 
         assert!(!probe.reply_echoes_prompt(
             "Aria sets the ledger down and slides the file across the desk."
@@ -1568,44 +1269,23 @@ He said: not you again.",
     }
 
     #[test]
-    fn keeps_bracketed_stage_directions_and_subheadings_in_prose() {
+    fn leaves_prose_with_brackets_and_dialogue_unflagged() {
         let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
         let prose = "[She sets the ledger down.] The room goes quiet. \"Say it again.\"";
-        assert_eq!(
-            sanitize_reply_head(prose, "Aria", "Alex", Some(&probe)),
-            prose
-        );
+        assert!(!probe.reply_echoes_prompt(prose));
         assert!(!is_degenerate_reply(prose));
 
-        let action = "*Aria shrugs and turns away.*";
-        assert_eq!(
-            sanitize_reply_head(action, "Aria", "Alex", Some(&probe)),
-            action
-        );
-        assert!(!is_degenerate_reply(action));
-
-        let dialogue = "\"System check complete,\" the machine said, and the lights came back on.";
-        assert!(!is_degenerate_reply(dialogue));
-        assert_eq!(
-            sanitize_reply_head(dialogue, "Aria", "Alex", Some(&probe)),
-            dialogue
-        );
+        assert!(!is_degenerate_reply("*Aria shrugs and turns away.*"));
+        assert!(!is_degenerate_reply(
+            "\"System check complete,\" the machine said, and the lights came back on."
+        ));
     }
 
     #[test]
-    fn strips_a_directive_bracket_block_but_not_an_echo_mid_reply() {
+    fn only_the_opening_counts_as_an_echo() {
         let probe = EchoProbe::new(ECHO_FIXTURE_PROMPT);
-        let leaked = "[I will never write for Sou Miyamoto.]\nAria looks up from the desk.";
-        assert_eq!(
-            sanitize_reply_head(leaked, "Aria", "Alex", Some(&probe)),
-            "Aria looks up from the desk."
-        );
-
         let mid_reply = "Aria looks up from the desk.\n[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]";
-        assert_eq!(
-            sanitize_reply_head(mid_reply, "Aria", "Alex", Some(&probe)),
-            mid_reply
-        );
+        assert!(!probe.reply_echoes_prompt(mid_reply));
         assert!(!is_degenerate_reply(mid_reply));
     }
 
@@ -1625,33 +1305,6 @@ He said: not you again.",
         assert!(!is_degenerate_reply("You find the archive unlocked and the lamp still warm."));
         assert!(!is_degenerate_reply(
             "I will never write for Sou Miyamoto, but the archivist does not know that. Aria sets the ledger down, then pours two cups of tea and slides one across the desk without a word."
-        ));
-    }
-
-    #[test]
-    fn flags_predominantly_meta_replies_only() {
-        assert!(is_predominantly_meta(
-            "System: You are Aria, the archivist. Always reply in character as Aria.",
-            "Aria",
-            "Alex"
-        ));
-        assert!(is_predominantly_meta(
-            "### Instruction
-Respond as Aria.
-Aria nodded.",
-            "Aria",
-            "Alex"
-        ));
-        assert!(!is_predominantly_meta(
-            "Aria sets the ledger down and looks up. \"System: archive offline,\" she mutters.",
-            "Aria",
-            "Alex"
-        ));
-        assert!(!is_predominantly_meta("Aria sets the ledger down.", "Aria", "Alex"));
-        assert!(!is_predominantly_meta(
-            "Aria: Aria sets the ledger down and pours two cups of tea, then slides one across the desk.",
-            "Aria",
-            "Alex"
         ));
     }
 
