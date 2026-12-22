@@ -886,10 +886,16 @@ impl UserStore {
             if path.extension().and_then(|s| s.to_str()) != Some("png") {
                 continue;
             }
+            let file_name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(cached) = cached_character_summary(&path) {
+                results.push(cached);
+                continue;
+            }
             let bytes = fs::read(&path)?;
             if let Ok(card) = read_card_from_png(&bytes) {
-                let file_name = entry.file_name().to_string_lossy().into_owned();
-                results.push(summarize_character(file_name, &card, &bytes));
+                let summary = summarize_character(file_name, &card, &bytes);
+                store_character_summary(&path, &summary);
+                results.push(summary);
             }
         }
         results.sort_by_key(|a| a.name.to_lowercase());
@@ -914,6 +920,7 @@ impl UserStore {
         let existing_png = fs::read(&path)?;
         let updated_png = write_card_to_png(&existing_png, card)?;
         atomic_write(&path, &updated_png)?;
+        invalidate_character_summary(&path);
 
         Ok(summarize_character(safe_name, card, &updated_png))
     }
@@ -929,6 +936,7 @@ impl UserStore {
         let updated_png = write_card_to_png(new_png_bytes, &card)?;
         let path = self.characters_dir().join(&safe_name);
         atomic_write(&path, &updated_png)?;
+        invalidate_character_summary(&path);
         Ok(summarize_character(safe_name, &card, &updated_png))
     }
 
@@ -955,7 +963,9 @@ impl UserStore {
         let stem = safe_name.strip_suffix(".png").unwrap_or(&safe_name);
         let target_name = self.unique_png_filename(&format!("{stem}_copy"))?;
         let new_bytes = write_card_to_png(&src_bytes, &card)?;
-        atomic_write(&self.characters_dir().join(&target_name), &new_bytes)?;
+        let target_path = self.characters_dir().join(&target_name);
+        atomic_write(&target_path, &new_bytes)?;
+        invalidate_character_summary(&target_path);
         Ok(summarize_character(target_name, &card, &new_bytes))
     }
 
@@ -968,8 +978,9 @@ impl UserStore {
         let safe_name = sanitize_segment(file_name)?;
         let card_path = self.characters_dir().join(&safe_name);
         if card_path.exists() {
-            fs::remove_file(card_path)?;
+            fs::remove_file(&card_path)?;
         }
+        invalidate_character_summary(&card_path);
 
         if delete_chats {
             let chat_dir = self.character_chat_dir(&safe_name)?;
@@ -1006,6 +1017,7 @@ impl UserStore {
         let safe_name = self.unique_png_filename(&base_stem)?;
         let target = self.characters_dir().join(&safe_name);
         atomic_write(&target, png_bytes)?;
+        invalidate_character_summary(&target);
 
         Ok(summarize_character(safe_name, &card, png_bytes))
     }
@@ -1031,6 +1043,7 @@ impl UserStore {
         let safe_name = self.unique_png_filename(&stem)?;
         let target = self.characters_dir().join(&safe_name);
         atomic_write(&target, &encoded)?;
+        invalidate_character_summary(&target);
         Ok(summarize_character(safe_name, card, &encoded))
     }
 
@@ -2022,6 +2035,50 @@ impl UserStore {
     }
 }
 
+/// Avatar data URLs are heavy (a full PNG in base64 per card), so summaries are memoized per
+/// `(path, mtime, size)`; a card that is rewritten (favourite, avatar, import) is invalidated
+/// explicitly and also misses on mtime/size.
+static CHARACTER_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, (i64, u64, CharacterSummary)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const CHARACTER_SUMMARY_CACHE_LIMIT: usize = 4096;
+
+fn cached_character_summary(path: &Path) -> Option<CharacterSummary> {
+    let mtime_ms = file_modified_ms(path);
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let cache = CHARACTER_SUMMARY_CACHE.lock().ok()?;
+    let (cached_mtime, cached_size, summary) = cache.get(path)?;
+    if *cached_mtime == mtime_ms && *cached_size == size {
+        return Some(summary.clone());
+    }
+    None
+}
+
+fn store_character_summary(path: &Path, summary: &CharacterSummary) {
+    let mtime_ms = file_modified_ms(path);
+    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if let Ok(mut cache) = CHARACTER_SUMMARY_CACHE.lock() {
+        if cache.len() >= CHARACTER_SUMMARY_CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (mtime_ms, size, summary.clone()));
+    }
+}
+
+#[cfg(test)]
+fn character_summary_cache_len() -> usize {
+    CHARACTER_SUMMARY_CACHE
+        .lock()
+        .map(|c| c.len())
+        .unwrap_or(0)
+}
+
+fn invalidate_character_summary(path: &Path) {
+    if let Ok(mut cache) = CHARACTER_SUMMARY_CACHE.lock() {
+        cache.remove(path);
+    }
+}
+
 fn summarize_character(
     file_name: String,
     card: &CharacterCard,
@@ -2948,6 +3005,47 @@ mod tests {
         // Deleting the chat leaves nothing behind in the listing.
         store.delete_chat(&summary.file_name, &chat_file).unwrap();
         assert!(store.list_chats(&summary.file_name).unwrap().is_empty());
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn caches_character_summaries_and_invalidates_on_change() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_char_cache_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+        let card = CharacterCard::new("Wren", "Scout.", "Hello!", CardSpec::V3).unwrap();
+        let created = store.create_character_png(&minimal_png(), &card).unwrap();
+        let before = character_summary_cache_len();
+
+        let listed = store.list_characters().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].avatar_data_url.starts_with("data:image/png;base64,"));
+        assert_eq!(character_summary_cache_len(), before + 1, "summary memoized");
+
+        // Second listing is served from the cache and identical.
+        let again = store.list_characters().unwrap();
+        assert_eq!(again[0].avatar_data_url, listed[0].avatar_data_url);
+        assert_eq!(again[0].description, "Scout.");
+
+        // Saving the card invalidates it, so the new description shows up.
+        let mut edited = store.get_character(&created.file_name).unwrap();
+        edited.data.description = "Lookout.".to_string();
+        store.save_character(&created.file_name, &edited).unwrap();
+        let after_save = store.list_characters().unwrap();
+        assert_eq!(after_save[0].description, "Lookout.");
+
+        // A rewrite from outside the store (different bytes/size) also refreshes it.
+        let renamed = CharacterCard::new("Wren II", "Changed outside.", "Hi!", CardSpec::V3).unwrap();
+        let png_path = store.characters_dir().join(&created.file_name);
+        let external_png = write_card_to_png(&minimal_png(), &renamed).unwrap();
+        fs::write(&png_path, external_png).unwrap();
+        let after_external = store.list_characters().unwrap();
+        assert_eq!(after_external[0].name, "Wren II");
+        assert_eq!(after_external[0].description, "Changed outside.");
 
         let _ = fs::remove_dir_all(temp_root);
     }
