@@ -3821,21 +3821,6 @@ mark.rt-hl {
 .mes_btn.rt-ctx-btn { display: inline-flex; align-items: center; gap: 2px; color: #b9c2f7; }
 .mes_btn.rt-ctx-btn:hover { color: #dfe4ff; background: rgba(124, 142, 245, 0.16); border-radius: 6px; }
 
-.rt-ctx-adv-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 0 10px;
-    height: 28px;
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: #c7d2fe;
-    background: rgba(124, 142, 245, 0.16);
-    border: 1px solid rgba(124, 142, 245, 0.4);
-}
-.rt-ctx-adv-pill:hover { background: rgba(124, 142, 245, 0.26); }
-.rt-ctx-adv-ico { font-size: 0.8rem; line-height: 1; }
-
 /* Lore-mode footnote shared by both chat popovers */
 .rt-cmode-line {
     display: flex;

@@ -166,6 +166,11 @@ export async function refreshWorldInfoDrawer() {
         setChk('wi-rag-enabled', Boolean(fmt.rag_enabled));
         setVal('wi-rag-topk', String(fmt.rag_top_k ?? 3));
         setVal('wi-rag-minscore', String(fmt.rag_min_score ?? 0.15));
+        const loreModeHost = document.getElementById('wi-lore-mode');
+        if (loreModeHost) loreModeHost.innerHTML = renderLoreModeSelector(fmt.lore_mode);
+        setVal('wi-semantic-cap', String(fmt.semantic_cap ?? 3));
+        setVal('wi-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
+        setChk('wi-shorten-repeats', Boolean(fmt.shorten_repeats));
     }
     if (!listEl) return;
 
@@ -343,7 +348,7 @@ function wireContextModeLinks(root) {
     root?.querySelectorAll('[data-rt-lore-mode-link]').forEach(btn => {
         btn.addEventListener('click', (event) => {
             event.stopPropagation();
-            toggleDrawer('AdvancedFormatting');
+            toggleDrawer('WorldInfo');
         });
     });
 }
@@ -986,11 +991,11 @@ export function syncPanelsFromState() {
         setVal('af-tokenizer', String(fmt.tokenizer ?? 99));
         setVal('af-token-pad', String(fmt.token_padding ?? 0));
 
-        const modeHost = document.getElementById('af-lore-mode');
+        const modeHost = document.getElementById('wi-lore-mode');
         if (modeHost) modeHost.innerHTML = renderLoreModeSelector(fmt.lore_mode);
-        setVal('af-semantic-cap', String(fmt.semantic_cap ?? 3));
-        setVal('af-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
-        setChk('af-shorten-repeats', Boolean(fmt.shorten_repeats));
+        setVal('wi-semantic-cap', String(fmt.semantic_cap ?? 3));
+        setVal('wi-semantic-min-score', String(fmt.semantic_min_score ?? 0.35));
+        setChk('wi-shorten-repeats', Boolean(fmt.shorten_repeats));
         const modeHint = document.getElementById('rt-opt-lore-mode-hint');
         if (modeHint) {
             const mode = normalizeLoreMode(fmt.lore_mode);
@@ -1223,11 +1228,11 @@ function readFormattingFromDom() {
     fmt.tokenizer = intOr(document.getElementById('af-tokenizer').value, 99);
     fmt.token_padding = intOr(document.getElementById('af-token-pad').value, 0);
     fmt.lore_mode = normalizeLoreMode(
-        document.querySelector('input[name="af-lore-mode"]:checked')?.value || fmt.lore_mode,
+        document.querySelector('input[name="wi-lore-mode"]:checked')?.value || fmt.lore_mode,
     );
-    const capEl = document.getElementById('af-semantic-cap');
-    const minScoreEl = document.getElementById('af-semantic-min-score');
-    const shortenEl = document.getElementById('af-shorten-repeats');
+    const capEl = document.getElementById('wi-semantic-cap');
+    const minScoreEl = document.getElementById('wi-semantic-min-score');
+    const shortenEl = document.getElementById('wi-shorten-repeats');
     fmt.semantic_cap = Math.max(0, Math.min(12, intOr(capEl?.value, fmt.semantic_cap ?? 3)));
     fmt.semantic_min_score = Math.max(0.01, Math.min(0.95, numOr(minScoreEl?.value, fmt.semantic_min_score ?? 0.35)));
     fmt.shorten_repeats = shortenEl ? Boolean(shortenEl.checked) : Boolean(fmt.shorten_repeats);
@@ -1558,11 +1563,11 @@ export function initStPanels(depObj) {
     });
 
     // Lore mode selector + advanced knobs (Advanced Formatting)
-    document.getElementById('af-lore-mode')?.addEventListener('change', async () => {
+    document.getElementById('wi-lore-mode')?.addEventListener('change', async () => {
         await persistFormatting('Lorebook mode saved ✓');
         await refreshTokenCounter();
     });
-    ['af-semantic-cap', 'af-semantic-min-score', 'af-shorten-repeats'].forEach(id => {
+    ['wi-semantic-cap', 'wi-semantic-min-score', 'wi-shorten-repeats'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', async () => {
             await persistFormatting();
             await refreshTokenCounter();
