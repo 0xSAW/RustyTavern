@@ -4,7 +4,7 @@
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)
 ![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
-![Tests](https://img.shields.io/badge/tests-31%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-33%20passing-brightgreen)
 ![License](https://img.shields.io/badge/license-AGPL--3.0--or--later-green)
 
 ---
@@ -23,7 +23,7 @@
 ### Chat, Multimodal & Group Conversations
 - **Solo & Group Chats:** Create multi-character Group Chats (`Natural` mention detection, `Sequential` round-robin, `Random`, or manual speaker turn triggers) with shared group scenarios and strict per-speaker turn framing.
 - **Quick Live Persona Swap:** Switch Personas mid-chat in one click from the top bar in both Solo and Group chats — no menu detour required.
-- **Rich Message Rendering & Swipes:** Multi-swipe generation (`◀/▶`), inline message editing, deletion, `<think>` / `<details>` collapsible blocks, inline HTML color overrides, dialogue quote colorizing from character avatars, and clickable full-res lightbox previews.
+- **Rich Message Rendering & Swipes:** Multi-swipe generation (`◀/▶`, where `▶` on the final swipe generates a fresh one), inline message editing, deletion, `<think>` / `<details>` collapsible blocks, inline HTML color overrides, dialogue quote colorizing from character avatars, and clickable full-res lightbox previews.
 - **Per-Bubble AI Provenance & Timer:** Every assistant bubble stores and displays its exact AI brand icon (`DeepSeek`, `KoboldCpp`, `Claude`, `Gemini`, `OpenAI`, `Llama/Ollama`, `Mistral`, `Qwen`, `xAI`), model ID, elapsed generation time (`0.0s`), and token usage.
 - **Multimodal Vision & Image Gen:** Attach images via button, `Ctrl+V` paste, or drag-and-drop (automatically optimized before storage), manage Character Galleries (upload/delete), send Vision payloads to OpenAI/Claude/Gemini, or generate images inline via `/imagine` (`OpenAI DALL·E`, `SD WebUI / A1111`, or Pollinations fallback).
 - **Text-to-Speech (TTS) & Alerts:** Read replies aloud via System Web Speech voices or OpenAI-compatible `/v1/audio/speech` endpoints (with Auto-Read & voice/rate settings), plus customizable unfocused desktop alerts and completion sounds.
