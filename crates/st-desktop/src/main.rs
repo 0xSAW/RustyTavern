@@ -13,13 +13,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use st_domain::{
     AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterCard, ChatMessage, ChatTranscript,
-    LEGACY_CONTINUE_NUDGE, LEGACY_GROUP_NUDGE, LEGACY_IMPERSONATION, LEGACY_MAIN_PROMPT,
-    LEGACY_NEW_CHAT, LEGACY_POST_HISTORY, LEGACY_SYSPROMPT_CONTENT, LEGACY_SYSTEM_PROMPT,
-    MacroContext, MessageRole, PROMPT_GUIDANCE_LEGACY, PROMPT_GUIDANCE_RUSTY, PromptAssemblyConfig,
-    PromptMessage, QuickMemoryItem, RUSTY_GUIDANCE_CONTINUE_NUDGE, RUSTY_GUIDANCE_GROUP_NUDGE,
-    RUSTY_GUIDANCE_IMPERSONATION, RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT,
-    RUSTY_GUIDANCE_POST_HISTORY, RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook,
-    assemble_prompt, assemble_prompt_with_stats, collect_stop_strings, count_tokens_for,
+    ContextTrace, LEGACY_CONTINUE_NUDGE, LEGACY_GROUP_NUDGE, LEGACY_IMPERSONATION,
+    LEGACY_MAIN_PROMPT, LEGACY_NEW_CHAT, LEGACY_POST_HISTORY, LEGACY_SYSPROMPT_CONTENT,
+    LEGACY_SYSTEM_PROMPT, LoreMode, MacroContext, MessageRole, PROMPT_GUIDANCE_LEGACY,
+    PROMPT_GUIDANCE_RUSTY, PromptAssemblyConfig, PromptMessage, QuickMemoryItem,
+    RUSTY_GUIDANCE_CONTINUE_NUDGE, RUSTY_GUIDANCE_GROUP_NUDGE, RUSTY_GUIDANCE_IMPERSONATION,
+    RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY,
+    RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook, assemble_prompt,
+    assemble_prompt_with_stats, assemble_prompt_with_trace, collect_stop_strings, count_tokens_for,
     format_completion_prompt, post_process_reply, strip_reasoning_blocks, substitute_macros,
 };
 use st_llm::{
@@ -694,6 +695,19 @@ fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
     }
 }
 
+/// Writes (or clears) `extra.context_trace` from the per-swipe `context_traces` array so each
+/// swipe keeps the provenance of the reply it produced.
+fn apply_context_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &ContextTrace) {
+    match serde_json::to_value(trace) {
+        Ok(value) => {
+            extra.insert("context_trace".to_string(), value);
+        }
+        Err(_) => {
+            extra.remove("context_trace");
+        }
+    }
+}
+
 fn sync_active_swipe_trace(msg: &mut ChatMessage, swipe_idx: usize) {
     let trace_opt = msg
         .extra
@@ -716,6 +730,22 @@ fn sync_active_swipe_trace(msg: &mut ChatMessage, swipe_idx: usize) {
             "estimated",
         ] {
             msg.extra.remove(key);
+        }
+    }
+
+    let context_trace = msg
+        .extra
+        .get("context_traces")
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(swipe_idx))
+        .filter(|v| v.is_object())
+        .cloned();
+    match context_trace {
+        Some(trace) => {
+            msg.extra.insert("context_trace".to_string(), trace);
+        }
+        None => {
+            msg.extra.remove("context_trace");
         }
     }
 }
@@ -1455,6 +1485,10 @@ fn count_prompt_tokens(
         lorebook_budget_tokens: formatting.lorebook_budget_tokens,
         lorebook_scan_depth: formatting.lorebook_scan_depth,
         lorebook_recursive: formatting.lorebook_recursive,
+        lore_mode: formatting.lore_mode,
+        semantic_cap: formatting.semantic_cap,
+        semantic_min_score: formatting.semantic_min_score,
+        shorten_repeats: formatting.shorten_repeats,
         formatting: Some(formatting),
     };
     let (messages, entry_tokens) =
@@ -1568,6 +1602,10 @@ fn preview_prompt(
         lorebook_scan_depth: formatting.lorebook_scan_depth,
         lorebook_recursive: formatting.lorebook_recursive,
         formatting: Some(formatting.clone()),
+        lore_mode: formatting.lore_mode,
+        semantic_cap: formatting.semantic_cap,
+        semantic_min_score: formatting.semantic_min_score,
+        shorten_repeats: formatting.shorten_repeats,
     };
     let messages = assemble_prompt(&card, &extra_refs, &transcript, &prompt_cfg);
     let macro_ctx =
@@ -1578,6 +1616,80 @@ fn preview_prompt(
     } else {
         serde_json::to_string_pretty(&messages).map_err(map_err)
     }
+}
+
+/// Result of a dry-run lorebook activation: the provenance trace plus the prompt size it implies.
+#[derive(Debug, Clone, Serialize)]
+struct LorebookContextSimulation {
+    trace: ContextTrace,
+    prompt_tokens: usize,
+    message_count: usize,
+}
+
+/// Assembles the prompt as if `probe_text` were the next user message and returns only the
+/// lorebook provenance trace. Pure: no model call, no transcript write.
+#[tauri::command]
+fn simulate_lorebook_context(
+    state: State<AppState>,
+    character_file: String,
+    chat_file: Option<String>,
+    probe_text: Option<String>,
+    mode: Option<String>,
+) -> Result<LorebookContextSimulation, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let card = store.get_character(&character_file).map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    let mut formatting = store.load_formatting().map_err(map_err)?;
+    let mut worlds = store.load_active_worlds().map_err(map_err)?;
+    let mut transcript = if let Some(cf) = chat_file {
+        store.load_chat(&character_file, &cf).unwrap_or_default()
+    } else {
+        ChatTranscript::default()
+    };
+    let _ = append_per_chat_worlds(&store, &transcript, &mut worlds);
+
+    if let Some(text) = probe_text.filter(|t| !t.trim().is_empty()) {
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            &settings.user_name,
+            text,
+        ));
+    }
+    if let Some(mode) = mode.as_deref().and_then(LoreMode::parse) {
+        formatting.lore_mode = mode;
+    }
+
+    let tokenizer_code = formatting.tokenizer;
+    let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
+    let prompt_cfg = PromptAssemblyConfig {
+        system_prompt: settings.system_prompt.clone(),
+        user_name: settings.user_name.clone(),
+        persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
+        max_context_tokens: settings.max_context_tokens,
+        max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
+        lore_mode: formatting.lore_mode,
+        semantic_cap: formatting.semantic_cap,
+        semantic_min_score: formatting.semantic_min_score,
+        shorten_repeats: formatting.shorten_repeats,
+        formatting: Some(formatting.clone()),
+    };
+
+    let (messages, _entry_tokens, trace) =
+        assemble_prompt_with_trace(&card, &extra_refs, &transcript, &prompt_cfg);
+    let prompt_tokens = messages
+        .iter()
+        .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
+        .sum();
+
+    Ok(LorebookContextSimulation {
+        trace,
+        prompt_tokens,
+        message_count: messages.len(),
+    })
 }
 
 #[tauri::command]
@@ -1720,7 +1832,7 @@ async fn execute_llm_generation(
     extra_stops: Vec<String>,
     chat_label: &str,
     as_swipe: bool,
-) -> Result<(String, Value), String> {
+) -> Result<(String, Value, ContextTrace), String> {
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let prompt_cfg = PromptAssemblyConfig {
         system_prompt: settings.system_prompt.clone(),
@@ -1733,10 +1845,14 @@ async fn execute_llm_generation(
         lorebook_scan_depth: formatting.lorebook_scan_depth,
         lorebook_recursive: formatting.lorebook_recursive,
         formatting: Some(formatting.clone()),
+        lore_mode: formatting.lore_mode,
+        semantic_cap: formatting.semantic_cap,
+        semantic_min_score: formatting.semantic_min_score,
+        shorten_repeats: formatting.shorten_repeats,
     };
 
-    let (messages, entry_tokens) =
-        assemble_prompt_with_stats(card, &extra_refs, transcript, &prompt_cfg);
+    let (messages, entry_tokens, context_trace) =
+        assemble_prompt_with_trace(card, &extra_refs, transcript, &prompt_cfg);
     let macro_ctx =
         MacroContext::from_card(card, &settings.user_name, &settings.persona_description);
     let provider = ProviderKind::from_setting(&settings.api_provider);
@@ -1918,7 +2034,7 @@ async fn execute_llm_generation(
             elapsed_ms,
         },
     );
-    Ok((reply_text, trace_val))
+    Ok((reply_text, trace_val, context_trace))
 }
 
 fn record_assistant_reply(
@@ -1927,6 +2043,7 @@ fn record_assistant_reply(
     speaker_char_file: Option<&str>,
     reply_text: String,
     trace_val: Value,
+    context_trace: &ContextTrace,
     as_swipe: bool,
 ) {
     if as_swipe
@@ -1990,17 +2107,37 @@ fn record_assistant_reply(
         }
         swipe_info.push(trace_val.clone());
 
+        // Context provenance follows the same per-swipe layout as the model trace.
+        let mut context_traces = last
+            .extra
+            .get("context_traces")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        while context_traces.len() < last.swipes.len() {
+            context_traces.push(Value::Null);
+        }
+        if context_traces.get(prev_active).is_some_and(|v| v.is_null())
+            && let Some(prev) = last.extra.get("context_trace").filter(|v| v.is_object())
+        {
+            context_traces[prev_active] = prev.clone();
+        }
+
         last.swipes.push(reply_text.clone());
         last.swipe_id = Some(last.swipes.len() - 1);
         last.mes = reply_text;
         last.name = speaker_name.to_string();
         last.extra
             .insert("swipe_info".to_string(), Value::Array(swipe_info));
+        context_traces.push(serde_json::to_value(context_trace).unwrap_or(Value::Null));
+        last.extra
+            .insert("context_traces".to_string(), Value::Array(context_traces));
         if let Some(cf) = speaker_char_file {
             last.extra
                 .insert("character_file".to_string(), Value::String(cf.to_string()));
         }
         apply_trace_to_extra(&mut last.extra, &trace_val);
+        apply_context_trace_to_extra(&mut last.extra, context_trace);
     } else {
         let mut msg = ChatMessage::new(MessageRole::Assistant, speaker_name, reply_text);
         msg.extra.insert(
@@ -2012,6 +2149,7 @@ fn record_assistant_reply(
                 .insert("character_file".to_string(), Value::String(cf.to_string()));
         }
         apply_trace_to_extra(&mut msg.extra, &trace_val);
+        apply_context_trace_to_extra(&mut msg.extra, context_trace);
         full_transcript.messages.push(msg);
     }
 }
@@ -2048,7 +2186,7 @@ async fn generate_reply(
         (card, settings, formatting, api_key, worlds, transcript)
     };
 
-    let (reply_text, trace_val) = execute_llm_generation(
+    let (reply_text, trace_val, context_trace) = execute_llm_generation(
         &app,
         &state,
         &card,
@@ -2074,6 +2212,7 @@ async fn generate_reply(
         None,
         reply_text,
         trace_val,
+        &context_trace,
         as_swipe,
     );
 
@@ -3020,6 +3159,10 @@ async fn impersonate_user(
         lorebook_budget_tokens: imp_formatting.lorebook_budget_tokens,
         lorebook_scan_depth: imp_formatting.lorebook_scan_depth,
         lorebook_recursive: imp_formatting.lorebook_recursive,
+        lore_mode: imp_formatting.lore_mode,
+        semantic_cap: imp_formatting.semantic_cap,
+        semantic_min_score: imp_formatting.semantic_min_score,
+        shorten_repeats: imp_formatting.shorten_repeats,
         formatting: Some(imp_formatting.clone()),
     };
 
@@ -3580,7 +3723,7 @@ async fn generate_group_reply(
         }
     }
 
-    let (mut reply_text, trace_val) = execute_llm_generation(
+    let (mut reply_text, trace_val, context_trace) = execute_llm_generation(
         &app,
         &state,
         &speaker_card,
@@ -3610,6 +3753,7 @@ async fn generate_group_reply(
         Some(&speaker_file_chosen),
         reply_text,
         trace_val,
+        &context_trace,
         as_swipe,
     );
     store
@@ -4248,6 +4392,7 @@ fn main() {
             inspect_profile_bundle_json,
             import_profile_bundle_json,
             preview_prompt,
+            simulate_lorebook_context,
             count_prompt_tokens,
             list_backgrounds,
             upload_background,
@@ -4287,4 +4432,48 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running RustyTavern desktop");
+}
+
+#[cfg(test)]
+mod context_trace_tests {
+    use super::*;
+
+    fn trace(mode: &str, used: usize) -> ContextTrace {
+        ContextTrace {
+            mode: mode.to_string(),
+            budget_tokens: 800,
+            used_tokens: used,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn applies_and_clears_context_trace_on_message_extra() {
+        let mut extra: BTreeMap<String, Value> = BTreeMap::new();
+        apply_context_trace_to_extra(&mut extra, &trace("balanced", 42));
+        assert_eq!(extra["context_trace"]["mode"], "balanced");
+        assert_eq!(extra["context_trace"]["used_tokens"], 42);
+    }
+
+    #[test]
+    fn swipe_sync_restores_the_provenance_of_the_active_swipe() {
+        let mut msg = ChatMessage::new(MessageRole::Assistant, "Mira", "hi");
+        msg.extra.insert(
+            "context_traces".to_string(),
+            serde_json::json!([
+                serde_json::to_value(trace("faithful", 100)).unwrap(),
+                serde_json::to_value(trace("wide", 250)).unwrap(),
+            ]),
+        );
+        sync_active_swipe_trace(&mut msg, 1);
+        assert_eq!(msg.extra["context_trace"]["mode"], "wide");
+        assert_eq!(msg.extra["context_trace"]["used_tokens"], 250);
+
+        sync_active_swipe_trace(&mut msg, 0);
+        assert_eq!(msg.extra["context_trace"]["mode"], "faithful");
+
+        msg.extra.remove("context_traces");
+        sync_active_swipe_trace(&mut msg, 0);
+        assert!(!msg.extra.contains_key("context_trace"));
+    }
 }
