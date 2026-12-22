@@ -76,6 +76,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/st-desktop.exe" dist/RustyTavern.exe
           Copy-Item "target/${{ matrix.target }}/release/st-server.exe" dist/st-server.exe
+          # st-server resolves its web UI from ./ui next to the working directory.
+          Copy-Item -Recurse crates/st-desktop/ui dist/ui
           Copy-Item .github/release/README.txt dist/README.txt
           Compress-Archive -Path dist/* -DestinationPath "$env:ASSET" -CompressionLevel Optimal
           Get-ChildItem dist | Format-Table Name, Length
@@ -85,6 +87,7 @@ jobs:
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/st-desktop" dist/RustyTavern
           cp "target/${{ matrix.target }}/release/st-server" dist/st-server
+          cp -R crates/st-desktop/ui dist/ui
           cp .github/release/README.txt dist/README.txt
           chmod +x dist/RustyTavern dist/st-server
           (cd dist && zip -qr "../${ASSET}" .)
