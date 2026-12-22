@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 use base64::Engine;
@@ -21,7 +21,8 @@ use st_domain::{
     RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY,
     RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook, assemble_prompt,
     assemble_prompt_with_stats, assemble_prompt_with_trace, collect_stop_strings, count_tokens_for,
-    format_completion_prompt, post_process_reply, strip_reasoning_blocks, substitute_macros,
+    format_completion_prompt, is_predominantly_meta, looks_like_meta_head, post_process_reply,
+    strip_leading_meta, strip_reasoning_blocks, substitute_macros,
 };
 use st_llm::{
     CompletionOutput, ConnectionTestResult, GenerationRequest, LlmError, ProviderKind,
@@ -88,6 +89,26 @@ where
 struct StreamDeltaEvent {
     delta: String,
 }
+
+/// Streaming head buffer: the first characters of a reply are held back until they can be checked
+/// for echoed prompt framing, so a leaked head never reaches the transcript.
+#[derive(Debug)]
+enum HeadGate {
+    Buffering(String),
+    Released,
+    Restarted,
+}
+
+impl Default for HeadGate {
+    fn default() -> Self {
+        Self::Buffering(String::new())
+    }
+}
+
+/// Hold the head until either a line break shows up after a few characters, or enough text arrives
+/// to judge it without waiting for punctuation the model may never emit.
+const META_GATE_MIN_CHARS: usize = 12;
+const META_GATE_MAX_CHARS: usize = 240;
 
 #[derive(Debug, Clone, Deserialize)]
 struct ChatDeleteRef {
@@ -1659,7 +1680,6 @@ fn simulate_lorebook_context(
         formatting.lore_mode = mode;
     }
 
-    let tokenizer_code = formatting.tokenizer;
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let prompt_cfg = PromptAssemblyConfig {
         system_prompt: settings.system_prompt.clone(),
@@ -1680,14 +1700,9 @@ fn simulate_lorebook_context(
 
     let (messages, _entry_tokens, trace) =
         assemble_prompt_with_trace(&card, &extra_refs, &transcript, &prompt_cfg);
-    let prompt_tokens = messages
-        .iter()
-        .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
-        .sum();
-
     Ok(LorebookContextSimulation {
+        prompt_tokens: trace.prompt_tokens,
         trace,
-        prompt_tokens,
         message_count: messages.len(),
     })
 }
@@ -1909,12 +1924,6 @@ async fn execute_llm_generation(
         reasoning_effort: formatting.chat_settings.reasoning_effort.clone(),
     };
 
-    let (tx, rx) = watch::channel(false);
-    {
-        let mut guard = state.abort_tx.lock().map_err(map_err)?;
-        *guard = Some(tx);
-    }
-
     let tokenizer_code = formatting.tokenizer;
     let est_prompt_tokens: usize = llm_req
         .messages
@@ -1924,37 +1933,112 @@ async fn execute_llm_generation(
 
     let started = std::time::Instant::now();
     let streaming_enabled = formatting.sampler.streaming;
-    let app_handle = app.clone();
-    let result = stream_completion(&state.http, &llm_req, rx, |delta| {
-        if streaming_enabled {
-            let _ = app_handle.emit(
-                "llm-delta",
-                StreamDeltaEvent {
-                    delta: delta.to_string(),
-                },
-            );
+    let mut meta_retry = false;
+    let output = loop {
+        let (tx, rx) = watch::channel(false);
+        {
+            let mut guard = state.abort_tx.lock().map_err(map_err)?;
+            *guard = Some(tx.clone());
         }
-    })
-    .await;
+        let gate = Arc::new(Mutex::new(HeadGate::default()));
+        let restart = Arc::new(AtomicBool::new(false));
+        let app_handle = app.clone();
+        let char_name = card.data.name.clone();
+        let user_name = settings.user_name.clone();
+        let result = {
+            let gate = Arc::clone(&gate);
+            let restart = Arc::clone(&restart);
+            let abort = tx.clone();
+            stream_completion(&state.http, &llm_req, rx, move |delta| {
+                let mut state = match gate.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                match std::mem::take(&mut *state) {
+                    HeadGate::Buffering(mut head) => {
+                        head.push_str(delta);
+                        let decided = (head.len() >= META_GATE_MIN_CHARS && head.contains('\n'))
+                            || head.len() >= META_GATE_MAX_CHARS;
+                        if !decided {
+                            *state = HeadGate::Buffering(head);
+                            return;
+                        }
+                        if looks_like_meta_head(&head, &char_name, &user_name) {
+                            restart.store(true, Ordering::SeqCst);
+                            *state = HeadGate::Restarted;
+                            drop(state);
+                            let _ = abort.send(true);
+                            return;
+                        }
+                        *state = HeadGate::Released;
+                        drop(state);
+                        if streaming_enabled {
+                            let _ = app_handle.emit("llm-delta", StreamDeltaEvent { delta: head });
+                        }
+                    }
+                    HeadGate::Released => {
+                        *state = HeadGate::Released;
+                        drop(state);
+                        if streaming_enabled {
+                            let _ = app_handle.emit(
+                                "llm-delta",
+                                StreamDeltaEvent {
+                                    delta: delta.to_string(),
+                                },
+                            );
+                        }
+                    }
+                    HeadGate::Restarted => {}
+                }
+            })
+            .await
+        };
 
-    {
-        let mut guard = state.abort_tx.lock().map_err(map_err)?;
-        *guard = None;
-    }
-
-    let elapsed_ms = started.elapsed().as_millis() as u64;
-    let output = match result {
-        Ok(out) => out,
-        Err(LlmError::Aborted) => {
-            eprintln!("[LLM] generation aborted by user");
-            return Err("Generation stopped".to_string());
+        {
+            let mut guard = state.abort_tx.lock().map_err(map_err)?;
+            *guard = None;
         }
-        Err(err) => {
-            eprintln!("[LLM ERROR] {}", err);
-            return Err(err.to_string());
+
+        if let Ok(mut gate) = gate.lock()
+            && let HeadGate::Buffering(head) = std::mem::take(&mut *gate)
+            && !head.is_empty()
+            && streaming_enabled
+        {
+            let _ = app.emit("llm-delta", StreamDeltaEvent { delta: head });
+        }
+
+        let restarted = restart.load(Ordering::SeqCst);
+        match result {
+            Err(LlmError::Aborted) if restarted && !meta_retry => {
+                meta_retry = true;
+                eprintln!("[LLM RETRY] reply opened with prompt framing; retrying once");
+                continue;
+            }
+            Err(LlmError::Aborted) if !restarted => {
+                eprintln!("[LLM] generation aborted by user");
+                return Err("Generation stopped".to_string());
+            }
+            Err(LlmError::Aborted) => {
+                eprintln!("[LLM ERROR] reply opened with prompt framing on the retry");
+                return Err("Generation stopped".to_string());
+            }
+            Err(err) => {
+                eprintln!("[LLM ERROR] {}", err);
+                return Err(err.to_string());
+            }
+            Ok(out) => break out,
         }
     };
-    let reply_text = post_process_reply(&output.text, formatting);
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let reply_text = strip_leading_meta(
+        &post_process_reply(&output.text, formatting),
+        &card.data.name,
+        &settings.user_name,
+    );
+    if is_predominantly_meta(&reply_text, &card.data.name, &settings.user_name) {
+        eprintln!("[LLM WARN] reply still reads as prompt framing after sanitising");
+    }
     if let Some(reason) = output.interrupted.as_deref() {
         if reply_text.trim().is_empty() {
             eprintln!(
@@ -2008,6 +2092,9 @@ async fn execute_llm_generation(
         is_estimated,
         elapsed_ms,
     );
+    if meta_retry && let Some(obj) = trace_val.as_object_mut() {
+        obj.insert("meta_retry".to_string(), Value::Bool(true));
+    }
     if output.aborted
         && let Some(obj) = trace_val.as_object_mut()
     {
@@ -3142,6 +3229,9 @@ async fn impersonate_user(
     let mut imp_card = card.clone();
     imp_card.data.post_history_instructions.clear();
     let mut imp_formatting = formatting.clone();
+    // Impersonation supplies its own user-POV instruction, so the character-voiced Response
+    // Anchor must not come back through the assembly fallback.
+    imp_formatting.sysprompt.post_history.clear();
     imp_formatting.chat_settings.assistant_prefill.clear();
     imp_formatting.chat_settings.continue_prefill = false;
     imp_formatting
@@ -4445,6 +4535,84 @@ mod context_trace_tests {
             used_tokens: used,
             ..Default::default()
         }
+    }
+
+    fn parity_fixture() -> (
+        st_domain::CharacterCard,
+        ChatTranscript,
+        PromptAssemblyConfig,
+    ) {
+        let mut card = st_domain::CharacterCard::new(
+            "Aria",
+            "Aria guards the archive.",
+            "The archive is quiet.",
+            CardSpec::V3,
+        )
+        .unwrap();
+        card.data.post_history_instructions.clear();
+        card.data.character_book = Some(CharacterBook {
+            name: Some("World".to_string()),
+            entries: vec![st_domain::CharacterBookEntry {
+                keys: vec!["vault".to_string()],
+                content: "The vault holds the archive's ledgers.".to_string(),
+                comment: Some("Vault".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Alex",
+            "Open the vault.",
+        ));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            formatting: Some(AdvancedFormattingConfig::default()),
+            ..Default::default()
+        };
+        (card, transcript, cfg)
+    }
+
+    /// A swipe pops the reply it replaces, so swipe N+1 must assemble the exact same prompt as
+    /// swipe 1 — including when the popped message carries a context trace that repeat shortening
+    /// and RAG could otherwise read.
+    #[test]
+    fn second_swipe_assembles_the_same_prompt_as_the_first() {
+        let (card, transcript, mut cfg) = parity_fixture();
+        cfg.shorten_repeats = true;
+        let first = assemble_prompt(&card, &[], &transcript, &cfg);
+        let (_, _, first_trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+
+        let mut recorded = transcript.clone();
+        record_assistant_reply(
+            &mut recorded,
+            "Aria",
+            None,
+            "The ledger is on the desk.".to_string(),
+            json!({}),
+            &first_trace,
+            false,
+        );
+        assert_eq!(
+            recorded.messages.last().map(|m| m.role()),
+            Some(MessageRole::Assistant)
+        );
+
+        let mut swipe_input = recorded.clone();
+        if swipe_input
+            .messages
+            .last()
+            .is_some_and(|m| m.role() == MessageRole::Assistant)
+        {
+            swipe_input.messages.pop();
+        }
+        let second = assemble_prompt(&card, &[], &swipe_input, &cfg);
+        assert_eq!(first, second, "swipe 2 saw a different prompt");
+        let (_, _, second_trace) = assemble_prompt_with_trace(&card, &[], &swipe_input, &cfg);
+        assert_eq!(first_trace.prompt_tokens, second_trace.prompt_tokens);
+        assert_eq!(first_trace.used_tokens, second_trace.used_tokens);
+        assert_eq!(first_trace.lore, second_trace.lore);
     }
 
     #[test]

@@ -170,6 +170,12 @@ pub struct ContextTrace {
     pub mode: String,
     pub budget_tokens: usize,
     pub used_tokens: usize,
+    /// Total tokens of the assembled prompt for this generation.
+    #[serde(default)]
+    pub prompt_tokens: usize,
+    /// Tokens spent on the chat-history section alone.
+    #[serde(default)]
+    pub history_tokens: usize,
     #[serde(default)]
     pub sections: Vec<TraceSection>,
     #[serde(default)]
@@ -627,7 +633,6 @@ fn assemble_prompt_inner(
         } else if !is_text_completion && !chat_post_prompts.trim().is_empty() {
             chat_post_prompts.as_str()
         } else if let Some(fmt) = &cfg.formatting
-            && is_text_completion
             && fmt.sysprompt_enabled
         {
             fmt.sysprompt.post_history.as_str()
@@ -642,6 +647,33 @@ fn assemble_prompt_inner(
             post_history_msgs.push(PromptMessage {
                 role: MessageRole::System,
                 content: post_history,
+                images: Vec::new(),
+            });
+        }
+    }
+
+    // A prompt that ends on the user's own line invites the model to continue the transcript
+    // (echoing `System:` / `### Instruction` framing) instead of writing a reply. Cards with no
+    // post-history instruction and layouts without a `jailbreak` prompt fall back to the
+    // formatting profile's Response Anchor so an instruction block is always the last thing seen.
+    let anchor_configured = !card.data.post_history_instructions.trim().is_empty()
+        || cfg
+            .formatting
+            .as_ref()
+            .is_some_and(|f| f.chat_prompts.iter().any(|p| p.identifier == "jailbreak"));
+    if post_history_msgs.is_empty()
+        && !anchor_configured
+        && let Some(fmt) = &cfg.formatting
+        && fmt.sysprompt_enabled
+    {
+        let fallback = expand(fmt.sysprompt.post_history.trim());
+        if !fallback.trim().is_empty() {
+            entry_tokens
+                .entry("jailbreak".to_string())
+                .or_insert_with(|| count_tok(&fallback));
+            post_history_msgs.push(PromptMessage {
+                role: MessageRole::System,
+                content: fallback,
                 images: Vec::new(),
             });
         }
@@ -827,7 +859,9 @@ fn assemble_prompt_inner(
         prompt = squashed;
     }
 
-    let trace = build_context_trace(cfg, &lore, &book_names, recalled, &entry_tokens);
+    let mut trace = build_context_trace(cfg, &lore, &book_names, recalled, &entry_tokens);
+    trace.prompt_tokens = prompt.iter().map(|m| count_tok(&m.content)).sum();
+    trace.history_tokens = used_history_tokens;
     (prompt, entry_tokens, trace)
 }
 
@@ -1045,6 +1079,8 @@ fn build_context_trace(
         mode: cfg.lore_mode.as_str().to_string(),
         budget_tokens: lore.budget_tokens,
         used_tokens: lore.used_tokens,
+        prompt_tokens: 0,
+        history_tokens: 0,
         sections,
         lore: lore_hits,
         dropped,
@@ -1119,6 +1155,87 @@ mod tests {
         assert_eq!(prompt[1].role, MessageRole::User);
         assert_eq!(prompt[1].content, "Open the vault.");
         assert_eq!(prompt[2].content, "Stay in character as Aria.");
+    }
+
+    #[test]
+    fn trace_reports_total_prompt_tokens_above_lore_spend() {
+        let card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
+            .unwrap();
+        let mut transcript = ChatTranscript::default();
+        transcript
+            .messages
+            .push(ChatMessage::new(MessageRole::User, "Alex", "Open the vault."));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            formatting: Some(crate::AdvancedFormattingConfig::default()),
+            ..Default::default()
+        };
+        let mut card = card;
+        card.data.character_book = Some(CharacterBook {
+            entries: vec![CharacterBookEntry {
+                keys: vec!["vault".to_string()],
+                content: "The vault contains ancient scrolls.".to_string(),
+                comment: Some("Vault".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let (prompt, _entry_tokens, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let lore_spend: usize = trace.lore.iter().map(|h| h.tokens).sum();
+        assert!(lore_spend > 0, "fixture should inject a lore entry");
+        assert!(
+            trace.prompt_tokens > lore_spend,
+            "prompt_tokens={} lore_spend={lore_spend}",
+            trace.prompt_tokens
+        );
+        let direct: usize = prompt
+            .iter()
+            .map(|m| count_tokens_for(&m.content, 99, ""))
+            .sum();
+        assert_eq!(trace.prompt_tokens, direct);
+        assert!(trace.history_tokens > 0);
+    }
+
+    #[test]
+    fn fresh_chat_prompt_ends_with_the_response_anchor() {
+        let card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
+            .unwrap();
+        let mut transcript = ChatTranscript::default();
+        transcript
+            .messages
+            .push(ChatMessage::new(MessageRole::User, "Alex", "hello there"));
+        let cfg = PromptAssemblyConfig {
+            user_name: "Alex".to_string(),
+            formatting: Some(crate::AdvancedFormattingConfig::default()),
+            ..Default::default()
+        };
+        let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
+        let last = prompt.last().expect("prompt is not empty");
+        assert_eq!(last.role, MessageRole::System);
+        assert!(
+            last.content.contains("Response Anchor"),
+            "tail was {:?}",
+            last.content
+        );
+        assert_eq!(prompt[prompt.len() - 2].role, MessageRole::User);
+
+        let with_history = {
+            let mut t = transcript.clone();
+            t.messages.push(ChatMessage::new(
+                MessageRole::Assistant,
+                "Aria",
+                "The archive is open.",
+            ));
+            t.messages
+                .push(ChatMessage::new(MessageRole::User, "Alex", "thanks"));
+            let p = assemble_prompt(&card, &[], &t, &cfg);
+            assert_eq!(p.last().map(|m| m.role), Some(MessageRole::System));
+            p
+        };
+        assert_eq!(
+            with_history.last().map(|m| m.content.clone()),
+            prompt.last().map(|m| m.content.clone())
+        );
     }
 
     #[test]
