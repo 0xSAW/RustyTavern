@@ -109,8 +109,8 @@ impl AccessPolicy {
         let Some(origin) = origin else {
             return Ok(());
         };
-        let host = origin_host(origin)
-            .ok_or_else(|| format!("malformed Origin header '{origin}'"))?;
+        let host =
+            origin_host(origin).ok_or_else(|| format!("malformed Origin header '{origin}'"))?;
         if is_loopback_host(&host) || self.allows_name(&host) {
             return Ok(());
         }
@@ -309,8 +309,8 @@ async fn switch_user(
     State(state): State<ServerState>,
     Json(body): Json<SwitchUserBody>,
 ) -> Result<Json<UsersResponse>, ApiError> {
-    let clean = sanitize_user_handle(&body.user_handle)
-        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
+    let clean =
+        sanitize_user_handle(&body.user_handle).map_err(|e| api_err(StatusCode::BAD_REQUEST, e))?;
     let next = UserStore::open(&state.data_root, &clean)
         .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     {
@@ -428,8 +428,8 @@ async fn main() {
         }
     };
 
-    let active_user = sanitize_user_handle(&cfg.active_user)
-        .unwrap_or_else(|_| "default-user".to_string());
+    let active_user =
+        sanitize_user_handle(&cfg.active_user).unwrap_or_else(|_| "default-user".to_string());
     let store = UserStore::open(&data_root, &active_user).expect("failed to initialize UserStore");
     let state = ServerState {
         store: Arc::new(Mutex::new(store)),
@@ -548,20 +548,43 @@ mod tests {
         let policy = AccessPolicy::loopback();
         let loopback: IpAddr = "127.0.0.1".parse().unwrap();
         let lan: IpAddr = "192.168.1.7".parse().unwrap();
-        assert!(policy.check(Some(loopback), Some("127.0.0.1:8000"), None).is_ok());
-        assert!(policy.check(Some(loopback), Some("[::1]:8000"), None).is_ok());
-        assert!(policy.check(Some(lan), Some("127.0.0.1:8000"), None).is_err());
         assert!(
-            policy.check(Some(loopback), Some("evil.example.com"), None).is_err(),
-            "a rebound hostname on a loopback bind must be rejected"
+            policy
+                .check(Some(loopback), Some("127.0.0.1:8000"), None)
+                .is_ok()
         );
         assert!(
-            policy.check(Some(loopback), Some("127.0.0.1:8000"), Some("https://evil.example.com"))
+            policy
+                .check(Some(loopback), Some("[::1]:8000"), None)
+                .is_ok()
+        );
+        assert!(
+            policy
+                .check(Some(lan), Some("127.0.0.1:8000"), None)
                 .is_err()
         );
         assert!(
             policy
-                .check(Some(loopback), Some("127.0.0.1:8000"), Some("http://127.0.0.1:8000"))
+                .check(Some(loopback), Some("evil.example.com"), None)
+                .is_err(),
+            "a rebound hostname on a loopback bind must be rejected"
+        );
+        assert!(
+            policy
+                .check(
+                    Some(loopback),
+                    Some("127.0.0.1:8000"),
+                    Some("https://evil.example.com")
+                )
+                .is_err()
+        );
+        assert!(
+            policy
+                .check(
+                    Some(loopback),
+                    Some("127.0.0.1:8000"),
+                    Some("http://127.0.0.1:8000")
+                )
                 .is_ok()
         );
     }
@@ -572,20 +595,34 @@ mod tests {
             AccessPolicy::from_config(&config(true, true, &["192.168.1.7", "tavern.lan"])).unwrap();
         let lan: IpAddr = "192.168.1.7".parse().unwrap();
         let other: IpAddr = "192.168.1.8".parse().unwrap();
-        assert!(policy.check(Some(lan), Some("192.168.1.5:8000"), None).is_ok());
         assert!(
             policy
-                .check(Some(lan), Some("192.168.1.5:8000"), Some("http://tavern.lan:8000"))
+                .check(Some(lan), Some("192.168.1.5:8000"), None)
+                .is_ok()
+        );
+        assert!(
+            policy
+                .check(
+                    Some(lan),
+                    Some("192.168.1.5:8000"),
+                    Some("http://tavern.lan:8000")
+                )
                 .is_ok(),
             "an allowlisted Origin from an allowlisted client is served"
         );
         assert!(
             policy
-                .check(Some(lan), Some("192.168.1.5:8000"), Some("https://evil.example.com"))
+                .check(
+                    Some(lan),
+                    Some("192.168.1.5:8000"),
+                    Some("https://evil.example.com")
+                )
                 .is_err()
         );
         assert!(
-            policy.check(Some(other), Some("192.168.1.5:8000"), None).is_err(),
+            policy
+                .check(Some(other), Some("192.168.1.5:8000"), None)
+                .is_err(),
             "a client that is not whitelisted is refused even though the port is public"
         );
         assert!(
@@ -635,7 +672,12 @@ mod tests {
 
         let response = app
             .clone()
-            .oneshot(Request::builder().uri("/api/ping").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/ping")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
@@ -643,10 +685,18 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["status"], "ok");
         assert_eq!(json["active_user"], "default-user");
-        assert_eq!(json["supported_card_specs"], serde_json::json!(["v1", "v2", "v3"]));
+        assert_eq!(
+            json["supported_card_specs"],
+            serde_json::json!(["v1", "v2", "v3"])
+        );
 
         let users_res = app
-            .oneshot(Request::builder().uri("/api/users").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/users")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(users_res.status(), StatusCode::OK);

@@ -53,16 +53,19 @@ impl ProviderKind {
             "gemini" | "google" | "makersuite" | "vertexai" => Self::Gemini,
             "azure_openai" | "azure-openai" | "azure" => Self::AzureOpenAi,
             "fireworks" | "togetherai" | "chutes" | "electronhub" | "siliconflow"
-            | "siliconflow_cn" | "moonshot" | "minimax" | "minimax_cn" | "zai"
-            | "zai_coding" | "ai21" | "aimlapi" | "nanogpt" | "perplexity"
-            | "pollinations" | "cometapi" | "workers_ai" | "featherless"
-            | "infermaticai" | "mancer" | "dreamgen" | "huggingface" => Self::CloudOpenAi,
+            | "siliconflow_cn" | "moonshot" | "minimax" | "minimax_cn" | "zai" | "zai_coding"
+            | "ai21" | "aimlapi" | "nanogpt" | "perplexity" | "pollinations" | "cometapi"
+            | "workers_ai" | "featherless" | "infermaticai" | "mancer" | "dreamgen"
+            | "huggingface" => Self::CloudOpenAi,
             _ => Self::OpenaiCompatible,
         }
     }
 
     pub fn supports_text_completion(self) -> bool {
-        matches!(self, Self::OpenaiCompatible | Self::OpenRouter | Self::CloudOpenAi)
+        matches!(
+            self,
+            Self::OpenaiCompatible | Self::OpenRouter | Self::CloudOpenAi
+        )
     }
 
     fn is_openai_dialect(self) -> bool {
@@ -137,13 +140,17 @@ fn detect_text_dialect(raw_provider_id: &str, endpoint: &str) -> TextDialect {
     if lower_ep.contains("/api/extra/generate") || lower_ep.contains("/api/v1") {
         return TextDialect::KoboldNative;
     }
-    if lower_prov == "koboldcpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+    if lower_prov == "koboldcpp"
+        && !lower_ep.ends_with("/v1")
+        && !lower_ep.ends_with("/completions")
+    {
         return TextDialect::KoboldNative;
     }
     if lower_ep.ends_with("/completion") && !lower_ep.ends_with("/chat/completions") {
         return TextDialect::LlamaCppNative;
     }
-    if lower_prov == "llamacpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions") {
+    if lower_prov == "llamacpp" && !lower_ep.ends_with("/v1") && !lower_ep.ends_with("/completions")
+    {
         return TextDialect::LlamaCppNative;
     }
     TextDialect::OpenAiCompletions
@@ -265,9 +272,7 @@ fn build_models_url(provider: ProviderKind, endpoint: &str, api_key: &str) -> St
             format!("{root}/models")
         }
         ProviderKind::Cohere => {
-            let root = base
-                .trim_end_matches("/chat")
-                .trim_end_matches("/v2");
+            let root = base.trim_end_matches("/chat").trim_end_matches("/v2");
             if root == base && base.ends_with("/v1") {
                 format!("{base}/models")
             } else if root.ends_with("/v1") {
@@ -290,9 +295,12 @@ fn build_models_url(provider: ProviderKind, endpoint: &str, api_key: &str) -> St
             append_azure_api_version(&url)
         }
         _ => {
-            if lower.contains("api.cloudflare.com/client/v4/accounts") && lower.ends_with("/ai/v1") {
+            if lower.contains("api.cloudflare.com/client/v4/accounts") && lower.ends_with("/ai/v1")
+            {
                 let account_root = base.trim_end_matches("/ai/v1").trim_end_matches("/ai/V1");
-                return format!("{account_root}/ai/models/search?task=Text+Generation&per_page=1000");
+                return format!(
+                    "{account_root}/ai/models/search?task=Text+Generation&per_page=1000"
+                );
             }
             if lower.contains("pollinations.ai") && lower.ends_with("/v1") {
                 return format!("{}/models", base.trim_end_matches("/v1"));
@@ -395,10 +403,15 @@ pub async fn test_connection(
 
             // Endpoints that do not expose GET /models (e.g. Perplexity, KoboldCpp, TabbyAPI).
             if matches!(status, 404 | 405 | 501)
-                && matches!(provider, ProviderKind::OpenaiCompatible | ProviderKind::CloudOpenAi)
+                && matches!(
+                    provider,
+                    ProviderKind::OpenaiCompatible | ProviderKind::CloudOpenAi
+                )
             {
-                return probe_minimal_completion(client, provider, base, &clean_key, model, started)
-                    .await;
+                return probe_minimal_completion(
+                    client, provider, base, &clean_key, model, started,
+                )
+                .await;
             }
 
             let detail = extract_api_error(&body);
@@ -458,7 +471,10 @@ async fn probe_minimal_completion(
         "stream": false,
     });
     let builder = apply_provider_auth_headers(
-        client.post(&url).timeout(Duration::from_secs(12)).json(&payload),
+        client
+            .post(&url)
+            .timeout(Duration::from_secs(12))
+            .json(&payload),
         provider,
         base,
         clean_key,
@@ -476,7 +492,9 @@ async fn probe_minimal_completion(
                     latency_ms,
                     endpoint_tested: url,
                     key_hint,
-                    message: format!("Connected via chat/completions probe in {latency_ms} ms ({provider:?})."),
+                    message: format!(
+                        "Connected via chat/completions probe in {latency_ms} ms ({provider:?})."
+                    ),
                     models: Vec::new(),
                 }
             } else {
@@ -654,7 +672,11 @@ where
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        eprintln!("[LLM ERROR] status={} body={}", status.as_u16(), body.chars().take(300).collect::<String>());
+        eprintln!(
+            "[LLM ERROR] status={} body={}",
+            status.as_u16(),
+            body.chars().take(300).collect::<String>()
+        );
         return Err(LlmError::ApiStatus {
             status: status.as_u16(),
             body,
@@ -713,7 +735,9 @@ impl StreamAggregator {
         self.buffer.push_str(&String::from_utf8_lossy(bytes));
 
         while let Some(newline_pos) = self.buffer.find('\n') {
-            let line = self.buffer[..newline_pos].trim_end_matches('\r').to_string();
+            let line = self.buffer[..newline_pos]
+                .trim_end_matches('\r')
+                .to_string();
             self.buffer.drain(..=newline_pos);
 
             let delta = parse_sse_delta(provider, &line);
@@ -836,7 +860,10 @@ async fn send_openai_request(
     body.insert("max_tokens".to_string(), json!(max_tokens));
     body.insert("stream".to_string(), json!(true));
     if !text_completion && req.provider != ProviderKind::OpenaiCompatible {
-        body.insert("stream_options".to_string(), json!({ "include_usage": true }));
+        body.insert(
+            "stream_options".to_string(),
+            json!({ "include_usage": true }),
+        );
     }
 
     if text_completion {
@@ -879,10 +906,7 @@ async fn send_openai_request(
         body.insert("messages".to_string(), Value::Array(messages));
     }
 
-    if !is_deepseek_reasoner
-        && !text_completion
-        && req.request_reasoning
-    {
+    if !is_deepseek_reasoner && !text_completion && req.request_reasoning {
         let effort = req.reasoning_effort.trim().to_ascii_lowercase();
         if !effort.is_empty() && effort != "auto" {
             body.insert("reasoning_effort".to_string(), json!(effort));
@@ -926,7 +950,11 @@ async fn send_openai_request(
         "[LLM HTTP] POST {} model={} mode={} temp={} max_tokens={}",
         url,
         req.model.trim(),
-        if text_completion { "text/completions" } else { "chat/completions" },
+        if text_completion {
+            "text/completions"
+        } else {
+            "chat/completions"
+        },
         req.temperature,
         max_tokens
     );
@@ -961,7 +989,11 @@ async fn send_kobold_request(
     req: &GenerationRequest,
 ) -> Result<reqwest::Response, LlmError> {
     let base = req.endpoint.trim().trim_end_matches('/');
-    let root = base.split("/api/").next().unwrap_or(base).trim_end_matches('/');
+    let root = base
+        .split("/api/")
+        .next()
+        .unwrap_or(base)
+        .trim_end_matches('/');
     let url = format!("{root}/api/extra/generate/stream");
     let samp = req.sampler.clone().unwrap_or_default();
     let mut body = json!({
@@ -983,7 +1015,10 @@ async fn send_kobold_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!("[LLM HTTP KoboldCpp] POST {} max_len={}", url, req.max_tokens);
+    eprintln!(
+        "[LLM HTTP KoboldCpp] POST {} max_len={}",
+        url, req.max_tokens
+    );
     Ok(client.post(url).json(&body).send().await?)
 }
 
@@ -1016,7 +1051,10 @@ async fn send_llamacpp_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!("[LLM HTTP llama.cpp] POST {} n_predict={}", url, req.max_tokens);
+    eprintln!(
+        "[LLM HTTP llama.cpp] POST {} n_predict={}",
+        url, req.max_tokens
+    );
     Ok(client.post(url).json(&body).send().await?)
 }
 
@@ -1172,7 +1210,10 @@ async fn send_gemini_request(
     let base = req.endpoint.trim().trim_end_matches('/');
     let clean_key = clean_api_key(&req.api_key);
     let url = if clean_key.starts_with("ya29.") || clean_key.is_empty() {
-        format!("{base}/models/{}:streamGenerateContent?alt=sse", req.model.trim())
+        format!(
+            "{base}/models/{}:streamGenerateContent?alt=sse",
+            req.model.trim()
+        )
     } else {
         format!(
             "{base}/models/{}:streamGenerateContent?alt=sse&key={clean_key}",
@@ -1267,17 +1308,32 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .get("usage")
                 .or_else(|| json.get("message").and_then(|m| m.get("usage")));
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("input_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("output_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
                 total_tokens: None,
             }
         }
         ProviderKind::Gemini => {
             let u = json.get("usageMetadata");
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("promptTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("candidatesTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                total_tokens: u.and_then(|x| x.get("totalTokenCount")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("promptTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("candidatesTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                total_tokens: u
+                    .and_then(|x| x.get("totalTokenCount"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
             }
         }
         ProviderKind::Cohere => {
@@ -1286,17 +1342,32 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .and_then(|d| d.get("usage"))
                 .and_then(|u| u.get("tokens").or_else(|| u.get("billed_units")));
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("input_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("output_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("input_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("output_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
                 total_tokens: None,
             }
         }
         _ => {
             let u = json.get("usage");
             TokenUsage {
-                prompt_tokens: u.and_then(|x| x.get("prompt_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                completion_tokens: u.and_then(|x| x.get("completion_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
-                total_tokens: u.and_then(|x| x.get("total_tokens")).and_then(|n| n.as_u64()).map(|n| n as u32),
+                prompt_tokens: u
+                    .and_then(|x| x.get("prompt_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                completion_tokens: u
+                    .and_then(|x| x.get("completion_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
+                total_tokens: u
+                    .and_then(|x| x.get("total_tokens"))
+                    .and_then(|n| n.as_u64())
+                    .map(|n| n as u32),
             }
         }
     }
@@ -1434,7 +1505,9 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
                 });
             // Mistral interleaved content/thinking array support
             if content.is_none()
-                && let Some(arr) = delta.and_then(|d| d.get("content")).and_then(|c| c.as_array())
+                && let Some(arr) = delta
+                    .and_then(|d| d.get("content"))
+                    .and_then(|c| c.as_array())
             {
                 let mut txt = String::new();
                 let mut rsn = String::new();
@@ -1505,12 +1578,16 @@ pub async fn generate_image(
         let encoded: String = prompt
             .bytes()
             .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => (b as char).to_string(),
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
+                    (b as char).to_string()
+                }
                 b' ' => "%20".to_string(),
                 _ => format!("%{b:02X}"),
             })
             .collect();
-        let url = format!("https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true");
+        let url = format!(
+            "https://image.pollinations.ai/prompt/{encoded}?width=768&height=768&nologo=true"
+        );
         let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
         if !resp.status().is_success() {
             return Err(format!("Image HTTP {}", resp.status()));
@@ -1538,7 +1615,11 @@ pub async fn generate_image(
     let status = resp.status();
     let val: Value = resp.json().await.map_err(|e| e.to_string())?;
     if !status.is_success() {
-        return Err(format!("Image API {}: {}", status.as_u16(), extract_api_error(&val.to_string())));
+        return Err(format!(
+            "Image API {}: {}",
+            status.as_u16(),
+            extract_api_error(&val.to_string())
+        ));
     }
     let item = val
         .get("data")
@@ -1613,10 +1694,13 @@ mod tests {
         );
         let openrouter_reason = r#"data: {"choices":[{"delta":{"reasoning":"Step 1"}}]}"#;
         assert_eq!(
-            parse_sse_delta(ProviderKind::OpenRouter, openrouter_reason).reasoning.as_deref(),
+            parse_sse_delta(ProviderKind::OpenRouter, openrouter_reason)
+                .reasoning
+                .as_deref(),
             Some("Step 1")
         );
-        let cohere_line = r#"data: {"type":"content-delta","delta":{"message":{"content":{"text":"Cohere!"}}}}"#;
+        let cohere_line =
+            r#"data: {"type":"content-delta","delta":{"message":{"content":{"text":"Cohere!"}}}}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::Cohere, cohere_line).as_deref(),
             Some("Cohere!")
@@ -1627,11 +1711,19 @@ mod tests {
             Some(" raw")
         );
         assert_eq!(
-            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"token":" kobold"}"#).as_deref(),
+            parse_sse_line(
+                ProviderKind::OpenaiCompatible,
+                r#"data: {"token":" kobold"}"#
+            )
+            .as_deref(),
             Some(" kobold")
         );
         assert_eq!(
-            parse_sse_line(ProviderKind::OpenaiCompatible, r#"data: {"content":" llamacpp"}"#).as_deref(),
+            parse_sse_line(
+                ProviderKind::OpenaiCompatible,
+                r#"data: {"content":" llamacpp"}"#
+            )
+            .as_deref(),
             Some(" llamacpp")
         );
         assert_eq!(
@@ -1646,12 +1738,10 @@ mod tests {
             detect_text_dialect("koboldcpp", "http://127.0.0.1:5001/v1"),
             TextDialect::OpenAiCompletions
         );
-        assert_eq!(
-            parse_sse_line(ProviderKind::Openai, "data: [DONE]"),
-            None
-        );
+        assert_eq!(parse_sse_line(ProviderKind::Openai, "data: [DONE]"), None);
 
-        let ds_reason_line = r#"data: {"choices":[{"delta":{"reasoning_content":"Let me think"}}]}"#;
+        let ds_reason_line =
+            r#"data: {"choices":[{"delta":{"reasoning_content":"Let me think"}}]}"#;
         let ds_delta = parse_sse_delta(ProviderKind::DeepSeek, ds_reason_line);
         assert_eq!(ds_delta.reasoning.as_deref(), Some("Let me think"));
         assert_eq!(ds_delta.content, None);
@@ -1660,7 +1750,8 @@ mod tests {
         let ds_c_delta = parse_sse_delta(ProviderKind::DeepSeek, ds_content_line);
         assert_eq!(ds_c_delta.content.as_deref(), Some("Final answer"));
 
-        let claude_line = r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}"#;
+        let claude_line =
+            r#"data: {"type":"content_block_delta","delta":{"type":"text_delta","text":" world"}}"#;
         assert_eq!(
             parse_sse_line(ProviderKind::Anthropic, claude_line).as_deref(),
             Some(" world")
@@ -1751,7 +1842,11 @@ mod tests {
         assert_eq!(mask_key_hint("sk-ds-abcd"), "****abcd (len 10)");
         assert_eq!(mask_key_hint(""), "none");
         assert_eq!(
-            build_models_url(ProviderKind::DeepSeek, "https://api.deepseek.com/v1/", "sk-1"),
+            build_models_url(
+                ProviderKind::DeepSeek,
+                "https://api.deepseek.com/v1/",
+                "sk-1"
+            ),
             "https://api.deepseek.com/v1/models"
         );
         assert_eq!(

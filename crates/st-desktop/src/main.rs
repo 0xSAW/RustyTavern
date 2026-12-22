@@ -12,20 +12,19 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use st_domain::{
-    AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterCard,
-    ChatMessage, ChatTranscript, LEGACY_CONTINUE_NUDGE, LEGACY_GROUP_NUDGE, LEGACY_IMPERSONATION,
-    LEGACY_MAIN_PROMPT, LEGACY_NEW_CHAT, LEGACY_POST_HISTORY, LEGACY_SYSPROMPT_CONTENT,
-    LEGACY_SYSTEM_PROMPT, MacroContext, MessageRole, PROMPT_GUIDANCE_LEGACY,
-    PROMPT_GUIDANCE_RUSTY, PromptAssemblyConfig, PromptMessage, QuickMemoryItem,
-    RUSTY_GUIDANCE_CONTINUE_NUDGE, RUSTY_GUIDANCE_GROUP_NUDGE, RUSTY_GUIDANCE_IMPERSONATION,
-    RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT, RUSTY_GUIDANCE_POST_HISTORY,
-    RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook, assemble_prompt,
-    assemble_prompt_with_stats, collect_stop_strings, count_tokens_for, format_completion_prompt,
-    post_process_reply, strip_reasoning_blocks, substitute_macros,
+    AdvancedFormattingConfig, CardSpec, CharacterBook, CharacterCard, ChatMessage, ChatTranscript,
+    LEGACY_CONTINUE_NUDGE, LEGACY_GROUP_NUDGE, LEGACY_IMPERSONATION, LEGACY_MAIN_PROMPT,
+    LEGACY_NEW_CHAT, LEGACY_POST_HISTORY, LEGACY_SYSPROMPT_CONTENT, LEGACY_SYSTEM_PROMPT,
+    MacroContext, MessageRole, PROMPT_GUIDANCE_LEGACY, PROMPT_GUIDANCE_RUSTY, PromptAssemblyConfig,
+    PromptMessage, QuickMemoryItem, RUSTY_GUIDANCE_CONTINUE_NUDGE, RUSTY_GUIDANCE_GROUP_NUDGE,
+    RUSTY_GUIDANCE_IMPERSONATION, RUSTY_GUIDANCE_MAIN_PROMPT, RUSTY_GUIDANCE_NEW_CHAT,
+    RUSTY_GUIDANCE_POST_HISTORY, RUSTY_GUIDANCE_SYSTEM_PROMPT, SysPromptPreset, WorldInfoBook,
+    assemble_prompt, assemble_prompt_with_stats, collect_stop_strings, count_tokens_for,
+    format_completion_prompt, post_process_reply, strip_reasoning_blocks, substitute_macros,
 };
 use st_llm::{
-    CompletionOutput, ConnectionTestResult, GenerationRequest, LlmError, ProviderKind, fetch_models,
-    generate_image, stream_completion, synthesize_speech, test_connection,
+    CompletionOutput, ConnectionTestResult, GenerationRequest, LlmError, ProviderKind,
+    fetch_models, generate_image, stream_completion, synthesize_speech, test_connection,
 };
 use st_storage::{
     AppSettings, BackgroundSummary, CharacterSummary, ChatSummary, GalleryItem, GroupProfile,
@@ -59,7 +58,9 @@ fn append_per_chat_worlds(
     let mut names = Vec::new();
     if let Ok(loaded) = store.load_worlds_named(&per_chat) {
         for (name, book) in loaded {
-            if !worlds.iter().any(|w| w.name.as_deref() == book.name.as_deref() && w.entries.len() == book.entries.len()) {
+            if !worlds.iter().any(|w| {
+                w.name.as_deref() == book.name.as_deref() && w.entries.len() == book.entries.len()
+            }) {
                 worlds.push(book);
             }
             names.push(name);
@@ -145,11 +146,7 @@ fn get_api_key(state: State<AppState>, provider: String) -> Result<String, Strin
 }
 
 #[tauri::command]
-fn save_api_key(
-    state: State<AppState>,
-    provider: String,
-    api_key: String,
-) -> Result<(), String> {
+fn save_api_key(state: State<AppState>, provider: String, api_key: String) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
     store.set_api_key(&provider, &api_key).map_err(map_err)
 }
@@ -227,7 +224,10 @@ async fn fetch_api_models(
 
 #[tauri::command]
 async fn list_characters(state: State<'_, AppState>) -> Result<Vec<CharacterSummary>, String> {
-    run_store(&state.store, |store| store.list_characters().map_err(map_err)).await
+    run_store(&state.store, |store| {
+        store.list_characters().map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -257,7 +257,8 @@ fn create_character(
     avatar_bytes: Option<Vec<u8>>,
 ) -> Result<CharacterSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut card = CharacterCard::new(name, description, first_mes, CardSpec::V3).map_err(map_err)?;
+    let mut card =
+        CharacterCard::new(name, description, first_mes, CardSpec::V3).map_err(map_err)?;
     if let Some(p) = personality {
         card.data.personality = p;
     }
@@ -275,7 +276,9 @@ fn import_character_png(
     bytes: Vec<u8>,
 ) -> Result<CharacterSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    store.import_character_png(&file_name, &bytes).map_err(map_err)
+    store
+        .import_character_png(&file_name, &bytes)
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -401,7 +404,9 @@ fn import_world_json(
     json_str: String,
 ) -> Result<WorldSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let summary = store.import_world_json(&file_name, &json_str).map_err(map_err)?;
+    let summary = store
+        .import_world_json(&file_name, &json_str)
+        .map_err(map_err)?;
     eprintln!(
         "[Lore] imported global world={} entries={} active={}",
         summary.file_name, summary.entry_count, summary.active_entry_count
@@ -424,7 +429,9 @@ fn toggle_world_global(
 ) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
     eprintln!("[Lore] global world={} enabled={}", file_name, enabled);
-    store.toggle_world_global(&file_name, enabled).map_err(map_err)
+    store
+        .toggle_world_global(&file_name, enabled)
+        .map_err(map_err)
 }
 
 #[tauri::command]
@@ -508,7 +515,9 @@ async fn load_chat(
     chat_file: String,
 ) -> Result<ChatTranscript, String> {
     run_store(&state.store, move |store| {
-        store.load_chat(&character_file, &chat_file).map_err(map_err)
+        store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)
     })
     .await
 }
@@ -768,10 +777,16 @@ async fn summarize_card_to_persona(
     let char_name = card.data.name.trim().to_string();
     let mut card_source = format!("Name: {}\n", char_name);
     if !card.data.description.trim().is_empty() {
-        card_source.push_str(&format!("\nDescription:\n{}\n", card.data.description.trim()));
+        card_source.push_str(&format!(
+            "\nDescription:\n{}\n",
+            card.data.description.trim()
+        ));
     }
     if !card.data.personality.trim().is_empty() {
-        card_source.push_str(&format!("\nPersonality:\n{}\n", card.data.personality.trim()));
+        card_source.push_str(&format!(
+            "\nPersonality:\n{}\n",
+            card.data.personality.trim()
+        ));
     }
     if card.data.description.trim().is_empty()
         && card.data.personality.trim().is_empty()
@@ -847,7 +862,10 @@ REQUIRED STRUCTURE & FOCUS:\n\
         if pct > last_emitted_pct || received_chars == delta.chars().count() {
             last_emitted_pct = pct;
             let est_tok = (received_chars / 4).max(1);
-            emit_prog(pct, &format!("Generating persona summary (~{est_tok} tok)…"));
+            emit_prog(
+                pct,
+                &format!("Generating persona summary (~{est_tok} tok)…"),
+            );
         }
     })
     .await;
@@ -870,9 +888,7 @@ REQUIRED STRUCTURE & FOCUS:\n\
         formatting.reasoning.prefix.as_str(),
         formatting.reasoning.suffix.as_str(),
     );
-    let description = post_process_reply(&cleaned, &formatting)
-        .trim()
-        .to_string();
+    let description = post_process_reply(&cleaned, &formatting).trim().to_string();
     if description.is_empty() {
         return Err("Model returned an empty persona summary.".to_string());
     }
@@ -1001,13 +1017,17 @@ fn set_prompt_guidance_mode(
             settings.system_prompt = RUSTY_GUIDANCE_SYSTEM_PROMPT.to_string();
             changed = true;
         }
-        if force || (formatting.sysprompt_preset == "Roleplay - Immersive" && formatting.sysprompt.content.trim() == LEGACY_SYSPROMPT_CONTENT) {
+        if force
+            || (formatting.sysprompt_preset == "Roleplay - Immersive"
+                && formatting.sysprompt.content.trim() == LEGACY_SYSPROMPT_CONTENT)
+        {
             formatting.sysprompt_preset = "Rusty-Tavern-AI-Guidance".to_string();
             formatting.sysprompt = SysPromptPreset::default();
             changed = true;
         }
         if force || formatting.chat_settings.impersonation_prompt.trim() == LEGACY_IMPERSONATION {
-            formatting.chat_settings.impersonation_prompt = RUSTY_GUIDANCE_IMPERSONATION.to_string();
+            formatting.chat_settings.impersonation_prompt =
+                RUSTY_GUIDANCE_IMPERSONATION.to_string();
             changed = true;
         }
         if force || formatting.chat_settings.new_chat_prompt.trim() == LEGACY_NEW_CHAT {
@@ -1015,7 +1035,8 @@ fn set_prompt_guidance_mode(
             changed = true;
         }
         if force || formatting.chat_settings.continue_nudge_prompt.trim() == LEGACY_CONTINUE_NUDGE {
-            formatting.chat_settings.continue_nudge_prompt = RUSTY_GUIDANCE_CONTINUE_NUDGE.to_string();
+            formatting.chat_settings.continue_nudge_prompt =
+                RUSTY_GUIDANCE_CONTINUE_NUDGE.to_string();
             changed = true;
         }
         if force || formatting.chat_settings.group_nudge_prompt.trim() == LEGACY_GROUP_NUDGE {
@@ -1023,7 +1044,9 @@ fn set_prompt_guidance_mode(
             changed = true;
         }
         for p in &mut formatting.chat_prompts {
-            if p.identifier == "main" && (force || p.content.trim() == LEGACY_MAIN_PROMPT || p.content.trim().is_empty()) {
+            if p.identifier == "main"
+                && (force || p.content.trim() == LEGACY_MAIN_PROMPT || p.content.trim().is_empty())
+            {
                 p.name = "Main Prompt (Rusty-Tavern-AI-Guidance)".to_string();
                 p.content = RUSTY_GUIDANCE_MAIN_PROMPT.to_string();
                 changed = true;
@@ -1052,11 +1075,7 @@ fn list_presets(state: State<AppState>, category: String) -> Result<Vec<String>,
 }
 
 #[tauri::command]
-fn get_preset(
-    state: State<AppState>,
-    category: String,
-    name: String,
-) -> Result<Value, String> {
+fn get_preset(state: State<AppState>, category: String, name: String) -> Result<Value, String> {
     let store = state.store.lock().map_err(map_err)?;
     store.get_preset(&category, &name).map_err(map_err)
 }
@@ -1069,15 +1088,13 @@ fn save_preset(
     payload: Value,
 ) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
-    store.save_preset(&category, &name, &payload).map_err(map_err)
+    store
+        .save_preset(&category, &name, &payload)
+        .map_err(map_err)
 }
 
 #[tauri::command]
-fn delete_preset(
-    state: State<AppState>,
-    category: String,
-    name: String,
-) -> Result<(), String> {
+fn delete_preset(state: State<AppState>, category: String, name: String) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
     store.delete_preset(&category, &name).map_err(map_err)
 }
@@ -1314,76 +1331,87 @@ fn count_prompt_tokens(
 
     let mut worlds = store.load_active_worlds().map_err(map_err)?;
 
-    let (card_opt, transcript) = if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty()) {
-        let group = store.get_group(gid).map_err(map_err)?;
-        let mut first_card: Option<CharacterCard> = None;
-        for mf in &group.members {
-            if let Ok(c) = store.get_character(mf) {
-                if let Some(book) = &c.data.character_book
-                    && book.entries.iter().any(|e| e.enabled && !e.content.trim().is_empty())
-                {
-                    let bname = book
-                        .name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&c.data.name);
-                    let label = format!("Card: {bname}");
-                    if !active_lorebooks.contains(&label) {
-                        active_lorebooks.push(label);
+    let (card_opt, transcript) =
+        if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            let group = store.get_group(gid).map_err(map_err)?;
+            let mut first_card: Option<CharacterCard> = None;
+            for mf in &group.members {
+                if let Ok(c) = store.get_character(mf) {
+                    if let Some(book) = &c.data.character_book
+                        && book
+                            .entries
+                            .iter()
+                            .any(|e| e.enabled && !e.content.trim().is_empty())
+                    {
+                        let bname = book
+                            .name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(&c.data.name);
+                        let label = format!("Card: {bname}");
+                        if !active_lorebooks.contains(&label) {
+                            active_lorebooks.push(label);
+                        }
+                        if first_card.is_some() {
+                            worlds.push(book.clone());
+                        }
                     }
-                    if first_card.is_some() {
-                        worlds.push(book.clone());
+                    if first_card.is_none() {
+                        first_card = Some(c);
                     }
                 }
-                if first_card.is_none() {
-                    first_card = Some(c);
+            }
+            let tr = if let Some(chat_fn) = chat_file.as_deref().filter(|s| !s.trim().is_empty()) {
+                store.load_group_chat(gid, chat_fn).unwrap_or_default()
+            } else {
+                ChatTranscript::default()
+            };
+            (first_card, tr)
+        } else if let Some(cf_name) = character_file.filter(|s| !s.trim().is_empty()) {
+            let card = store.get_character(&cf_name).map_err(map_err)?;
+            let tr = if let Some(chat_fn) = chat_file.filter(|s| !s.trim().is_empty()) {
+                store.load_chat(&cf_name, &chat_fn).unwrap_or_default()
+            } else {
+                ChatTranscript::default()
+            };
+            let mut embedded_book_name: Option<String> = None;
+            if !tr.is_char_lorebook_disabled()
+                && let Some(book) = &card.data.character_book
+                && book
+                    .entries
+                    .iter()
+                    .any(|e| e.enabled && !e.content.trim().is_empty())
+            {
+                let bname = book
+                    .name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&card.data.name);
+                embedded_book_name = Some(bname.to_ascii_lowercase());
+                active_lorebooks.insert(0, format!("Card: {bname}"));
+            }
+            for name in append_per_chat_worlds(&store, &tr, &mut worlds) {
+                if embedded_book_name.as_deref() == Some(&name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let label = format!("Chat: {name}");
+                if !active_lorebooks.contains(&label) {
+                    active_lorebooks.push(label);
                 }
             }
-        }
-        let tr = if let Some(chat_fn) = chat_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            store.load_group_chat(gid, chat_fn).unwrap_or_default()
+            (Some(card), tr)
         } else {
-            ChatTranscript::default()
+            (None, ChatTranscript::default())
         };
-        (first_card, tr)
-    } else if let Some(cf_name) = character_file.filter(|s| !s.trim().is_empty()) {
-        let card = store.get_character(&cf_name).map_err(map_err)?;
-        let tr = if let Some(chat_fn) = chat_file.filter(|s| !s.trim().is_empty()) {
-            store.load_chat(&cf_name, &chat_fn).unwrap_or_default()
-        } else {
-            ChatTranscript::default()
-        };
-        let mut embedded_book_name: Option<String> = None;
-        if !tr.is_char_lorebook_disabled()
-            && let Some(book) = &card.data.character_book
-            && book.entries.iter().any(|e| e.enabled && !e.content.trim().is_empty())
-        {
-            let bname = book
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&card.data.name);
-            embedded_book_name = Some(bname.to_ascii_lowercase());
-            active_lorebooks.insert(0, format!("Card: {bname}"));
-        }
-        for name in append_per_chat_worlds(&store, &tr, &mut worlds) {
-            if embedded_book_name.as_deref() == Some(&name.to_ascii_lowercase()) {
-                continue;
-            }
-            let label = format!("Chat: {name}");
-            if !active_lorebooks.contains(&label) {
-                active_lorebooks.push(label);
-            }
-        }
-        (Some(card), tr)
-    } else {
-        (None, ChatTranscript::default())
-    };
 
     let Some(card) = card_opt else {
-        let sys_tok = count_tokens_for(&settings.system_prompt, formatting.tokenizer, &settings.model);
+        let sys_tok = count_tokens_for(
+            &settings.system_prompt,
+            formatting.tokenizer,
+            &settings.model,
+        );
         return Ok(PromptTokenStats {
             model: settings.model,
             provider: settings.api_provider,
@@ -1409,7 +1437,11 @@ fn count_prompt_tokens(
         });
     };
 
-    let active_msg_count = transcript.messages.iter().filter(|m| !m.is_hidden()).count();
+    let active_msg_count = transcript
+        .messages
+        .iter()
+        .filter(|m| !m.is_hidden())
+        .count();
     let hidden_msg_count = transcript.messages.len().saturating_sub(active_msg_count);
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let tokenizer_code = formatting.tokenizer;
@@ -1425,7 +1457,8 @@ fn count_prompt_tokens(
         lorebook_recursive: formatting.lorebook_recursive,
         formatting: Some(formatting),
     };
-    let (messages, entry_tokens) = assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
+    let (messages, entry_tokens) =
+        assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
     let mut system_tokens = 0usize;
     let mut history_tokens = 0usize;
     for (i, m) in messages.iter().enumerate() {
@@ -1437,8 +1470,8 @@ fn count_prompt_tokens(
         }
     }
 
-    let base_profile_tokens =
-        entry_tokens.get("main").copied().unwrap_or(0) + entry_tokens.get("jailbreak").copied().unwrap_or(0);
+    let base_profile_tokens = entry_tokens.get("main").copied().unwrap_or(0)
+        + entry_tokens.get("jailbreak").copied().unwrap_or(0);
     let character_tokens = [
         "charDescription",
         "charPersonality",
@@ -1537,7 +1570,8 @@ fn preview_prompt(
         formatting: Some(formatting.clone()),
     };
     let messages = assemble_prompt(&card, &extra_refs, &transcript, &prompt_cfg);
-    let macro_ctx = MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
+    let macro_ctx =
+        MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
 
     if formatting.use_text_completion || formatting.instruct_enabled {
         Ok(format_completion_prompt(&messages, &formatting, &macro_ctx))
@@ -1548,7 +1582,10 @@ fn preview_prompt(
 
 #[tauri::command]
 async fn list_backgrounds(state: State<'_, AppState>) -> Result<Vec<BackgroundSummary>, String> {
-    run_store(&state.store, |store| store.list_backgrounds().map_err(map_err)).await
+    run_store(&state.store, |store| {
+        store.list_backgrounds().map_err(map_err)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1614,9 +1651,7 @@ fn notify_reply_ready(
     if only_unfocused && focused {
         return false;
     }
-    if !focused
-        && let Some(w) = app.get_webview_window("main")
-    {
+    if !focused && let Some(w) = app.get_webview_window("main") {
         let _ = w.request_user_attention(Some(UserAttentionType::Informational));
     }
     if show_desktop {
@@ -1625,7 +1660,13 @@ fn notify_reply_ready(
         } else {
             format!("RustyTavern · {}", char_name.trim())
         };
-        let snippet: String = preview.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
+        let snippet: String = preview
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(120)
+            .collect();
         let body = if snippet.is_empty() {
             "Your message bubble is ready".to_string()
         } else {
@@ -1720,7 +1761,11 @@ async fn execute_llm_generation(
         as_swipe,
         settings.api_provider,
         settings.model,
-        if use_text { "TextCompletion" } else { "ChatCompletion" },
+        if use_text {
+            "TextCompletion"
+        } else {
+            "ChatCompletion"
+        },
         settings.max_context_tokens,
         settings.max_tokens,
         settings.temperature,
@@ -1796,7 +1841,10 @@ async fn execute_llm_generation(
     let reply_text = post_process_reply(&output.text, formatting);
     if let Some(reason) = output.interrupted.as_deref() {
         if reply_text.trim().is_empty() {
-            eprintln!("[LLM ERROR] stream interrupted with nothing to keep: {}", reason);
+            eprintln!(
+                "[LLM ERROR] stream interrupted with nothing to keep: {}",
+                reason
+            );
             return Err(format!("Stream interrupted: {reason}"));
         }
         eprintln!(
@@ -1811,7 +1859,10 @@ async fn execute_llm_generation(
     }
 
     let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
-    let prompt_tok = output.usage.prompt_tokens.unwrap_or(est_prompt_tokens as u32);
+    let prompt_tok = output
+        .usage
+        .prompt_tokens
+        .unwrap_or(est_prompt_tokens as u32);
     let comp_tok = output.usage.completion_tokens.unwrap_or(est_comp);
     let total_tok = output.usage.total_tokens.unwrap_or(prompt_tok + comp_tok);
     let is_estimated =
@@ -1850,7 +1901,10 @@ async fn execute_llm_generation(
         && let Some(obj) = trace_val.as_object_mut()
     {
         obj.insert("partial".to_string(), Value::Bool(true));
-        obj.insert("stream_error".to_string(), Value::String(reason.to_string()));
+        obj.insert(
+            "stream_error".to_string(),
+            Value::String(reason.to_string()),
+        );
     }
     let _ = app.emit(
         "llm-usage",
@@ -1883,7 +1937,10 @@ fn record_assistant_reply(
             last.swipes.push(last.mes.clone());
         }
         let prev_trace = build_trace_value(
-            last.extra.get("model").and_then(|v| v.as_str()).unwrap_or(""),
+            last.extra
+                .get("model")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
             last.extra
                 .get("provider")
                 .and_then(|v| v.as_str())
@@ -1946,8 +2003,10 @@ fn record_assistant_reply(
         apply_trace_to_extra(&mut last.extra, &trace_val);
     } else {
         let mut msg = ChatMessage::new(MessageRole::Assistant, speaker_name, reply_text);
-        msg.extra
-            .insert("swipe_info".to_string(), Value::Array(vec![trace_val.clone()]));
+        msg.extra.insert(
+            "swipe_info".to_string(),
+            Value::Array(vec![trace_val.clone()]),
+        );
         if let Some(cf) = speaker_char_file {
             msg.extra
                 .insert("character_file".to_string(), Value::String(cf.to_string()));
@@ -2048,7 +2107,9 @@ fn save_transcript_target(
     transcript: &ChatTranscript,
 ) -> Result<(), String> {
     if let Some(gid) = group_id.filter(|s| !s.trim().is_empty()) {
-        store.save_group_chat(gid, chat_file, transcript).map_err(map_err)
+        store
+            .save_group_chat(gid, chat_file, transcript)
+            .map_err(map_err)
     } else if let Some(cf) = character_file.filter(|s| !s.trim().is_empty()) {
         store.save_chat(cf, chat_file, transcript).map_err(map_err)
     } else {
@@ -2077,8 +2138,7 @@ fn load_target_card_and_worlds(
         }
         let (_, chosen_card) = select_group_speaker(&group, &member_cards, transcript, None)
             .ok_or_else(|| "Group has no valid character members".to_string())?;
-        let (composed, extra_stops) =
-            build_group_speaker_card(&group, &chosen_card, &member_cards);
+        let (composed, extra_stops) = build_group_speaker_card(&group, &chosen_card, &member_cards);
         Ok((composed, worlds, extra_stops))
     } else if let Some(cf) = character_file.filter(|s| !s.trim().is_empty()) {
         let card = store.get_character(cf).map_err(map_err)?;
@@ -2292,7 +2352,10 @@ async fn wipe_and_continue_chat(
         reasoning_effort: "low".to_string(),
     };
 
-    emit_prog(16, "Summarizing previous context into detailed Story Summary…");
+    emit_prog(
+        16,
+        "Summarizing previous context into detailed Story Summary…",
+    );
     let (tx1, rx1) = watch::channel(false);
     {
         let mut guard = state.abort_tx.lock().map_err(map_err)?;
@@ -2307,7 +2370,10 @@ async fn wipe_and_continue_chat(
             last_pct = pct;
             emit_prog(
                 pct,
-                &format!("Summarizing story context (~{} tok)…", (sum_chars / 4).max(1)),
+                &format!(
+                    "Summarizing story context (~{} tok)…",
+                    (sum_chars / 4).max(1)
+                ),
             );
         }
     })
@@ -2509,7 +2575,8 @@ fn update_message_highlights(
     if highlights.is_empty() {
         msg.extra.remove("highlights");
     } else {
-        msg.extra.insert("highlights".to_string(), Value::Array(highlights));
+        msg.extra
+            .insert("highlights".to_string(), Value::Array(highlights));
     }
     save_transcript_target(
         &store,
@@ -2625,7 +2692,9 @@ async fn summarize_quick_memories(
     }
 
     let output = match result {
-        Ok(out) if out.aborted => return Err(stopped_message(&out, "Quick-Memory compaction stopped")),
+        Ok(out) if out.aborted => {
+            return Err(stopped_message(&out, "Quick-Memory compaction stopped"));
+        }
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Quick-Memory compaction stopped".to_string()),
         Err(err) => return Err(err.to_string()),
@@ -2643,11 +2712,7 @@ async fn summarize_quick_memories(
         .unwrap_or(0);
     let compacted: Vec<QuickMemoryItem> = processed
         .lines()
-        .map(|l| {
-            l.trim()
-                .trim_start_matches(['-', '*', '•', '·'])
-                .trim()
-        })
+        .map(|l| l.trim().trim_start_matches(['-', '*', '•', '·']).trim())
         .map(|l| {
             // Strip leading "1. " or "1) " numbering if model emitted it
             let mut digits = 0usize;
@@ -2701,7 +2766,11 @@ fn count_text_tokens(state: State<AppState>, text: String) -> Result<usize, Stri
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
     let formatting = store.load_formatting().map_err(map_err)?;
-    Ok(count_tokens_for(&text, formatting.tokenizer, &settings.model))
+    Ok(count_tokens_for(
+        &text,
+        formatting.tokenizer,
+        &settings.model,
+    ))
 }
 
 #[tauri::command]
@@ -2907,7 +2976,15 @@ async fn impersonate_user(
             group_id.as_deref(),
             &transcript,
         )?;
-        (card, worlds, extra_stops, settings, formatting, api_key, transcript)
+        (
+            card,
+            worlds,
+            extra_stops,
+            settings,
+            formatting,
+            api_key,
+            transcript,
+        )
     };
 
     if group_id.as_deref().is_some_and(|s| !s.trim().is_empty()) {
@@ -2928,7 +3005,9 @@ async fn impersonate_user(
     let mut imp_formatting = formatting.clone();
     imp_formatting.chat_settings.assistant_prefill.clear();
     imp_formatting.chat_settings.continue_prefill = false;
-    imp_formatting.chat_prompts.retain(|p| p.identifier != "jailbreak");
+    imp_formatting
+        .chat_prompts
+        .retain(|p| p.identifier != "jailbreak");
 
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let prompt_cfg = PromptAssemblyConfig {
@@ -2946,8 +3025,11 @@ async fn impersonate_user(
 
     let (mut messages, _) =
         assemble_prompt_with_stats(&imp_card, &extra_refs, &transcript, &prompt_cfg);
-    let macro_ctx =
-        MacroContext::from_card(&imp_card, &settings.user_name, &settings.persona_description);
+    let macro_ctx = MacroContext::from_card(
+        &imp_card,
+        &settings.user_name,
+        &settings.persona_description,
+    );
 
     let persona_block = if settings.persona_description.trim().is_empty() {
         String::new()
@@ -2958,12 +3040,20 @@ async fn impersonate_user(
             settings.persona_description.trim()
         )
     };
-    let custom_imp = if formatting.chat_settings.impersonation_prompt.trim().is_empty() {
+    let custom_imp = if formatting
+        .chat_settings
+        .impersonation_prompt
+        .trim()
+        .is_empty()
+    {
         String::new()
     } else {
         format!(
             "\n{}",
-            substitute_macros(formatting.chat_settings.impersonation_prompt.trim(), &macro_ctx)
+            substitute_macros(
+                formatting.chat_settings.impersonation_prompt.trim(),
+                &macro_ctx
+            )
         )
     };
     let imp_instruction = format!(
@@ -3116,7 +3206,9 @@ async fn load_group_chat(
     chat_file: String,
 ) -> Result<ChatTranscript, String> {
     run_store(&state.store, move |store| {
-        store.load_group_chat(&group_id, &chat_file).map_err(map_err)
+        store
+            .load_group_chat(&group_id, &chat_file)
+            .map_err(map_err)
     })
     .await
 }
@@ -3132,7 +3224,9 @@ fn append_group_user_message(
     let store = state.store.lock().map_err(map_err)?;
     let settings = store.load_settings().map_err(map_err)?;
     let active_persona_id = store.load_ui_state().ok().and_then(|u| u.active_persona);
-    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
     let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
     if let Some(pid) = active_persona_id {
         msg.extra
@@ -3161,7 +3255,9 @@ fn edit_group_message(
     highlights: Option<Vec<Value>>,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
     let msg = transcript
         .messages
         .get_mut(index)
@@ -3193,7 +3289,9 @@ fn delete_group_message(
     index: usize,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
     if index >= transcript.messages.len() {
         return Err("message index out of range".to_string());
     }
@@ -3213,7 +3311,9 @@ fn switch_group_swipe(
     direction: isize,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
     let msg = transcript
         .messages
         .get_mut(index)
@@ -3371,14 +3471,14 @@ fn build_group_speaker_card(
     if card.data.post_history_instructions.trim().is_empty() {
         card.data.post_history_instructions = group_rule;
     } else {
-        card.data.post_history_instructions =
-            format!("{}\n\n{}", card.data.post_history_instructions.trim(), group_rule);
+        card.data.post_history_instructions = format!(
+            "{}\n\n{}",
+            card.data.post_history_instructions.trim(),
+            group_rule
+        );
     }
 
-    let extra_stops: Vec<String> = other_names
-        .into_iter()
-        .map(|n| format!("\n{n}:"))
-        .collect();
+    let extra_stops: Vec<String> = other_names.into_iter().map(|n| format!("\n{n}:")).collect();
     (card, extra_stops)
 }
 
@@ -3391,14 +3491,26 @@ async fn generate_group_reply(
     speaker_file: Option<String>,
     as_swipe: bool,
 ) -> Result<ChatTranscript, String> {
-    let (group, speaker_file_chosen, mut speaker_card, member_cards, settings, formatting, api_key, worlds, transcript) = {
+    let (
+        group,
+        speaker_file_chosen,
+        mut speaker_card,
+        member_cards,
+        settings,
+        formatting,
+        api_key,
+        worlds,
+        transcript,
+    ) = {
         let store = state.store.lock().map_err(map_err)?;
         let group = store.get_group(&group_id).map_err(map_err)?;
         let settings = store.load_settings().map_err(map_err)?;
         let formatting = store.load_formatting().map_err(map_err)?;
         let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
         let mut worlds = store.load_active_worlds().map_err(map_err)?;
-        let mut transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+        let mut transcript = store
+            .load_group_chat(&group_id, &chat_file)
+            .map_err(map_err)?;
 
         let mut member_cards = Vec::new();
         for mf in &group.members {
@@ -3489,7 +3601,9 @@ async fn generate_group_reply(
     }
 
     let store = state.store.lock().map_err(map_err)?;
-    let mut full_transcript = store.load_group_chat(&group_id, &chat_file).map_err(map_err)?;
+    let mut full_transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
     record_assistant_reply(
         &mut full_transcript,
         &speaker_card.data.name,
@@ -3670,7 +3784,9 @@ fn set_chat_title(
     title: String,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store.load_chat(&character_file, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_chat(&character_file, &chat_file)
+        .map_err(map_err)?;
     transcript.set_chat_title(&title);
     store
         .save_chat(&character_file, &chat_file, &transcript)
@@ -3687,7 +3803,9 @@ fn set_chat_lorebook_prefs(
     chat_lorebooks: Vec<String>,
 ) -> Result<ChatTranscript, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store.load_chat(&character_file, &chat_file).map_err(map_err)?;
+    let mut transcript = store
+        .load_chat(&character_file, &chat_file)
+        .map_err(map_err)?;
     transcript.set_char_lorebook_disabled(disable_char_lorebook);
     transcript.set_chat_lorebooks(chat_lorebooks);
     store
@@ -3910,16 +4028,14 @@ async fn synthesize_chat_tts(
 fn launch_browser_server(state: State<AppState>) -> Result<String, String> {
     let cfg = ServerConfig::load_or_create(&state.config_path).map_err(map_err)?;
     let url = format!("http://127.0.0.1:{}", cfg.port);
-    let server_bin = std::env::current_exe()
-        .ok()
-        .and_then(|p| {
-            let candidate = p.with_file_name(if cfg!(windows) {
-                "st-server.exe"
-            } else {
-                "st-server"
-            });
-            candidate.exists().then_some(candidate)
+    let server_bin = std::env::current_exe().ok().and_then(|p| {
+        let candidate = p.with_file_name(if cfg!(windows) {
+            "st-server.exe"
+        } else {
+            "st-server"
         });
+        candidate.exists().then_some(candidate)
+    });
 
     if let Some(bin) = server_bin {
         let _ = std::process::Command::new(bin)
@@ -4036,7 +4152,7 @@ fn main() {
         );
     }
 
-        tauri::Builder::default()
+    tauri::Builder::default()
         .setup(|app| {
             if let Some(win) = app.get_webview_window("main")
                 && let Some(icon) = app.default_window_icon().cloned()
