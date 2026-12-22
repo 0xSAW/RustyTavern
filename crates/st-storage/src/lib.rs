@@ -6,6 +6,7 @@
 //! and path-traversal guards.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -1521,8 +1522,9 @@ impl UserStore {
         let dir = self.character_chat_dir(character_file)?;
         let path = dir.join(sanitize_segment(chat_file)?);
         if path.exists() {
-            fs::remove_file(path)?;
+            fs::remove_file(&path)?;
         }
+        invalidate_chat_summary(&path);
         Ok(())
     }
 
@@ -1550,7 +1552,9 @@ impl UserStore {
         fs::create_dir_all(&char_dir)?;
         let path = char_dir.join(sanitize_segment(chat_file)?);
         let jsonl = transcript.to_jsonl()?;
-        atomic_write(&path, jsonl.as_bytes())
+        atomic_write(&path, jsonl.as_bytes())?;
+        invalidate_chat_summary(&path);
+        Ok(())
     }
 
     /// Lists image gallery items for a character from `images/<char_name>/` and V3 `data.assets`.
@@ -2031,47 +2035,48 @@ impl UserStore {
         fs::create_dir_all(&dir)?;
         let safe_chat = sanitize_segment(chat_file)?;
         let serialized = transcript.to_jsonl()?;
-        atomic_write(&dir.join(safe_chat), serialized.as_bytes())
+        let path = dir.join(safe_chat);
+        atomic_write(&path, serialized.as_bytes())?;
+        invalidate_chat_summary(&path);
+        Ok(())
     }
 }
 
 /// Avatar data URLs are heavy (a full PNG in base64 per card), so summaries are memoized per
 /// `(path, mtime, size)`; a card that is rewritten (favourite, avatar, import) is invalidated
 /// explicitly and also misses on mtime/size.
-type CharacterSummaryEntry = (i64, u64, CharacterSummary);
+type CharacterSummaryEntry = (std::time::SystemTime, u64, CharacterSummary);
 static CHARACTER_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, CharacterSummaryEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 const CHARACTER_SUMMARY_CACHE_LIMIT: usize = 4096;
 
 fn cached_character_summary(path: &Path) -> Option<CharacterSummary> {
-    let mtime_ms = file_modified_ms(path);
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let stamp = file_stamp(path);
     let cache = CHARACTER_SUMMARY_CACHE.lock().ok()?;
-    let (cached_mtime, cached_size, summary) = cache.get(path)?;
-    if *cached_mtime == mtime_ms && *cached_size == size {
+    let (cached_stamp, cached_size, summary) = cache.get(path)?;
+    if *cached_stamp == stamp.0 && *cached_size == stamp.1 {
         return Some(summary.clone());
     }
     None
 }
 
 fn store_character_summary(path: &Path, summary: &CharacterSummary) {
-    let mtime_ms = file_modified_ms(path);
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let (stamp, size) = file_stamp(path);
     if let Ok(mut cache) = CHARACTER_SUMMARY_CACHE.lock() {
         if cache.len() >= CHARACTER_SUMMARY_CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert(path.to_path_buf(), (mtime_ms, size, summary.clone()));
+        cache.insert(path.to_path_buf(), (stamp, size, summary.clone()));
     }
 }
 
 #[cfg(test)]
-fn character_summary_cache_len() -> usize {
+fn character_summary_is_cached(path: &Path) -> bool {
     CHARACTER_SUMMARY_CACHE
         .lock()
-        .map(|c| c.len())
-        .unwrap_or(0)
+        .map(|c| c.contains_key(path))
+        .unwrap_or(false)
 }
 
 fn invalidate_character_summary(path: &Path) {
@@ -2130,7 +2135,7 @@ struct JsonlSummary {
     preview: String,
 }
 
-type ChatSummaryEntry = (i64, u64, JsonlSummary);
+type ChatSummaryEntry = (std::time::SystemTime, u64, JsonlSummary);
 static CHAT_SUMMARY_CACHE: LazyLock<Mutex<HashMap<PathBuf, ChatSummaryEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -2139,12 +2144,11 @@ const CHAT_SUMMARY_CACHE_LIMIT: usize = 4096;
 /// Lists a chat file's title, message count, token estimate and preview without re-reading an
 /// unchanged transcript: results are memoized per `(mtime, size)`.
 fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), StorageError> {
-    let mtime_ms = file_modified_ms(path);
-    let size = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let (stamp, size) = file_stamp(path);
 
     if let Ok(cache) = CHAT_SUMMARY_CACHE.lock()
-        && let Some((cached_mtime, cached_size, summary)) = cache.get(path)
-        && *cached_mtime == mtime_ms
+        && let Some((cached_stamp, cached_size, summary)) = cache.get(path)
+        && *cached_stamp == stamp
         && *cached_size == size
     {
         return Ok((
@@ -2160,7 +2164,7 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
         if cache.len() >= CHAT_SUMMARY_CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert(path.to_path_buf(), (mtime_ms, size, summary.clone()));
+        cache.insert(path.to_path_buf(), (stamp, size, summary.clone()));
     }
     Ok((
         summary.title,
@@ -2168,6 +2172,12 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
         summary.token_count,
         summary.preview,
     ))
+}
+
+fn invalidate_chat_summary(path: &Path) {
+    if let Ok(mut cache) = CHAT_SUMMARY_CACHE.lock() {
+        cache.remove(path);
+    }
 }
 
 fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
@@ -2239,6 +2249,18 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
         token_count,
         preview,
     })
+}
+
+/// Full-precision `(modified, size)` stamp for the metadata caches. Milliseconds were too
+/// coarse: two writes inside the same millisecond with the same length looked unchanged.
+fn file_stamp(path: &Path) -> (std::time::SystemTime, u64) {
+    match fs::metadata(path) {
+        Ok(meta) => (
+            meta.modified().unwrap_or(UNIX_EPOCH),
+            meta.len(),
+        ),
+        Err(_) => (UNIX_EPOCH, 0),
+    }
 }
 
 fn file_modified_ms(path: &Path) -> i64 {
@@ -2332,6 +2354,9 @@ fn sanitize_image_filename(requested: &str, fallback: &str) -> Result<String, St
     sanitize_segment(&format!("{stem}.{ext}"))
 }
 
+/// Monotonic suffix so two writers targeting the same file never share a temp file.
+static TMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let parent = target
         .parent()
@@ -2343,7 +2368,12 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         .unwrap_or_else(|| "write".to_string());
     // Sibling temp file in the same directory so the rename never crosses a filesystem,
     // and a dot-prefixed unique-ish name so two files with the same stem cannot collide.
-    let tmp = parent.join(format!(".{}.tmp", file_name));
+    let tmp = parent.join(format!(
+        ".{}.{}.{}.tmp",
+        file_name,
+        std::process::id(),
+        TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
     {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
@@ -2359,26 +2389,27 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
 }
 
 /// Renames `tmp` over `target`. `fs::rename` replaces an existing destination on Unix and on
-/// Windows, but Windows can refuse while another process (indexer, antivirus) holds the file,
-/// so retry briefly and only fall back to remove-then-rename as a last resort.
+/// Windows, but Windows routinely refuses while another process (indexer, antivirus) holds
+/// either file open, so back off and retry before giving up.
 fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    const BACKOFF_MS: [u64; 5] = [10, 20, 40, 80, 160];
     let mut last_err = None;
-    for attempt in 0..3u32 {
+    for (attempt, delay) in BACKOFF_MS.iter().enumerate() {
         match fs::rename(tmp, target) {
             Ok(()) => return Ok(()),
             Err(err) => {
                 last_err = Some(err);
-                if attempt < 2 {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                if attempt + 1 < BACKOFF_MS.len() {
+                    std::thread::sleep(std::time::Duration::from_millis(*delay));
                 }
             }
         }
     }
-    if target.is_file() {
-        fs::remove_file(target)?;
-        if let Ok(()) = fs::rename(tmp, target) {
-            return Ok(());
-        }
+    if target.is_file()
+        && let Ok(()) = fs::remove_file(target)
+        && let Ok(()) = fs::rename(tmp, target)
+    {
+        return Ok(());
     }
     Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
@@ -2995,6 +3026,19 @@ mod tests {
         assert_eq!(second[0].preview, first[0].preview);
         assert_eq!(second[0].last_mes, first[0].last_mes);
 
+        // Same-length rewrite through the store: invalidation must not depend on size or clock.
+        let mut same_len = transcript.clone();
+        same_len.messages.pop();
+        same_len.messages.pop();
+        same_len.messages.push(ChatMessage::new(MessageRole::User, "User", "First question"));
+        same_len.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "Second answe"));
+        store.save_chat(&summary.file_name, &chat_file, &same_len).unwrap();
+        let same_len_listing = store.list_chats(&summary.file_name).unwrap();
+        assert_eq!(
+            same_len_listing[0].preview, "Second answe",
+            "a same-length rewrite must not be served from cache"
+        );
+
         // An external rewrite (different size + mtime) must invalidate the entry.
         let path = store.character_chat_dir(&summary.file_name).unwrap().join(&chat_file);
         let mut grown = transcript.clone();
@@ -3023,12 +3067,16 @@ mod tests {
         let store = UserStore::open(&temp_root, "default-user").unwrap();
         let card = CharacterCard::new("Wren", "Scout.", "Hello!", CardSpec::V3).unwrap();
         let created = store.create_character_png(&minimal_png(), &card).unwrap();
-        let before = character_summary_cache_len();
+        let card_path = store.characters_dir().join(&created.file_name);
+        assert!(!character_summary_is_cached(&card_path), "cache starts empty for a new card");
 
         let listed = store.list_characters().unwrap();
         assert_eq!(listed.len(), 1);
         assert!(listed[0].avatar_data_url.starts_with("data:image/png;base64,"));
-        assert_eq!(character_summary_cache_len(), before + 1, "summary memoized");
+        assert!(
+            character_summary_is_cached(&card_path),
+            "summary memoized for this card"
+        );
 
         // Second listing is served from the cache and identical.
         let again = store.list_characters().unwrap();
