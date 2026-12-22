@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -2194,13 +2194,65 @@ fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
         .parent()
         .ok_or_else(|| StorageError::InvalidPath(target.display().to_string()))?;
     fs::create_dir_all(parent)?;
-    let tmp = target.with_extension("tmp");
-    fs::write(&tmp, bytes)?;
-    if target.exists() {
-        fs::remove_file(target)?;
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "write".to_string());
+    // Sibling temp file in the same directory so the rename never crosses a filesystem,
+    // and a dot-prefixed unique-ish name so two files with the same stem cannot collide.
+    let tmp = parent.join(format!(".{}.tmp", file_name));
+    {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        // Flush the payload before it becomes visible under the real name.
+        file.sync_all()?;
     }
-    fs::rename(tmp, target)?;
+    if let Err(err) = replace_file(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    sync_dir(parent);
     Ok(())
+}
+
+/// Renames `tmp` over `target`. `fs::rename` replaces an existing destination on Unix and on
+/// Windows, but Windows can refuse while another process (indexer, antivirus) holds the file,
+/// so retry briefly and only fall back to remove-then-rename as a last resort.
+fn replace_file(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    let mut last_err = None;
+    for attempt in 0..3u32 {
+        match fs::rename(tmp, target) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    if target.is_file() {
+        fs::remove_file(target)?;
+        if let Ok(()) = fs::rename(tmp, target) {
+            return Ok(());
+        }
+    }
+    Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+}
+
+/// Best-effort directory fsync so the rename itself is durable on Unix. Windows has no
+/// portable directory handle, so it is skipped there.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        if let Ok(handle) = fs::File::open(dir) {
+            let _ = handle.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
 }
 
 fn current_machine_name() -> String {
@@ -2671,6 +2723,50 @@ mod tests {
             loaded[0].1.entries[0].extra.get("depth"),
             Some(&serde_json::json!(3))
         );
+
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn atomic_write_overwrites_without_losing_the_target_and_cleans_up() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_atomic_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let dir = temp_root.join("nested").join("deeper");
+        let target = dir.join("chat.jsonl");
+
+        // Creates missing parents.
+        atomic_write(&target, b"first").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "first");
+
+        // Overwrites in place and leaves no temp file behind.
+        atomic_write(&target, b"second, longer payload").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "second, longer payload");
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+
+        // Same stem, different extensions must not share a temp file.
+        let png = dir.join("album.png");
+        let json = dir.join("album.json");
+        atomic_write(&png, b"png-bytes").unwrap();
+        atomic_write(&json, b"json-bytes").unwrap();
+        assert_eq!(fs::read(&png).unwrap(), b"png-bytes");
+        assert_eq!(fs::read(&json).unwrap(), b"json-bytes");
+
+        // A failing rename surfaces an error and cleans the temp file up.
+        let blocked = dir.join("blocked");
+        fs::create_dir_all(&blocked).unwrap();
+        assert!(atomic_write(&blocked, b"nope").is_err());
+        assert!(fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| {
+            !e.file_name().to_string_lossy().ends_with(".tmp")
+        }));
 
         let _ = fs::remove_dir_all(temp_root);
     }
