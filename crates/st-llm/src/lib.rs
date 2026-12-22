@@ -617,6 +617,8 @@ pub struct CompletionOutput {
     pub text: String,
     pub usage: TokenUsage,
     pub aborted: bool,
+    /// Set when the stream died mid-reply and `text` is the salvaged partial.
+    pub interrupted: Option<String>,
 }
 
 /// Streams tokens for `req`, invoking `on_delta` for each incremental text chunk,
@@ -660,99 +662,138 @@ where
     }
 
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
-    let mut full_text = String::new();
-    let mut in_thinking = false;
-    let mut usage = TokenUsage::default();
-
-    let mut emit_chunk = |chunk: &str| {
-        if !chunk.is_empty() {
-            full_text.push_str(chunk);
-            on_delta(chunk);
-        }
-    };
+    let mut aggregator = StreamAggregator::default();
 
     loop {
         tokio::select! {
             changed = abort_rx.changed() => {
                 if changed.is_ok() && *abort_rx.borrow() {
-                    if full_text.trim().is_empty() {
+                    if aggregator.is_empty() {
                         return Err(LlmError::Aborted);
                     }
-                    if in_thinking {
-                        full_text.push_str("\n</think>\n");
-                    }
-                    if usage.total_tokens.is_none()
-                        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
-                    {
-                        usage.total_tokens = Some(p + c);
-                    }
-                    return Ok(CompletionOutput {
-                        text: full_text,
-                        usage,
-                        aborted: true,
-                    });
+                    let mut out = aggregator.finish();
+                    out.aborted = true;
+                    return Ok(out);
                 }
             }
             next_chunk = stream.next() => {
                 let Some(chunk_res) = next_chunk else {
                     break;
                 };
-                let bytes = chunk_res?;
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-
-                while let Some(newline_pos) = buffer.find('\n') {
-                    let line = buffer[..newline_pos].trim_end_matches('\r').to_string();
-                    buffer.drain(..=newline_pos);
-
-                    let delta = parse_sse_delta(req.provider, &line);
-                    if delta.usage.prompt_tokens.is_some() {
-                        usage.prompt_tokens = delta.usage.prompt_tokens;
-                    }
-                    if delta.usage.completion_tokens.is_some() {
-                        usage.completion_tokens = delta.usage.completion_tokens;
-                    }
-                    if delta.usage.total_tokens.is_some() {
-                        usage.total_tokens = delta.usage.total_tokens;
-                    }
-                    if let Some(reason) = delta.reasoning
-                        && !reason.is_empty()
-                    {
-                        if !in_thinking {
-                            in_thinking = true;
-                            emit_chunk("<think>\n");
-                        }
-                        emit_chunk(&reason);
-                    }
-                    if let Some(content) = delta.content
-                        && !content.is_empty()
-                    {
-                        if in_thinking {
-                            in_thinking = false;
-                            emit_chunk("\n</think>\n\n");
-                        }
-                        emit_chunk(&content);
-                    }
+                match chunk_res {
+                    Ok(bytes) => aggregator.push_bytes(&bytes, req.provider, &mut on_delta),
+                    Err(err) => return finish_on_stream_error(aggregator, err.into()),
                 }
             }
         }
     }
 
-    if in_thinking {
-        emit_chunk("\n</think>\n");
+    Ok(aggregator.finish())
+}
+
+/// Accumulates one streaming completion: SSE framing, delta text and token usage.
+#[derive(Default)]
+struct StreamAggregator {
+    buffer: String,
+    full_text: String,
+    in_thinking: bool,
+    usage: TokenUsage,
+}
+
+impl StreamAggregator {
+    fn is_empty(&self) -> bool {
+        self.full_text.trim().is_empty()
     }
 
-    if usage.total_tokens.is_none()
-        && let (Some(p), Some(c)) = (usage.prompt_tokens, usage.completion_tokens)
+    /// Feeds raw bytes from the response body, emitting every complete SSE delta.
+    fn push_bytes<F>(&mut self, bytes: &[u8], provider: ProviderKind, on_delta: &mut F)
+    where
+        F: FnMut(&str),
     {
-        usage.total_tokens = Some(p + c);
+        self.buffer.push_str(&String::from_utf8_lossy(bytes));
+
+        while let Some(newline_pos) = self.buffer.find('\n') {
+            let line = self.buffer[..newline_pos].trim_end_matches('\r').to_string();
+            self.buffer.drain(..=newline_pos);
+
+            let delta = parse_sse_delta(provider, &line);
+            if delta.usage.prompt_tokens.is_some() {
+                self.usage.prompt_tokens = delta.usage.prompt_tokens;
+            }
+            if delta.usage.completion_tokens.is_some() {
+                self.usage.completion_tokens = delta.usage.completion_tokens;
+            }
+            if delta.usage.total_tokens.is_some() {
+                self.usage.total_tokens = delta.usage.total_tokens;
+            }
+            if let Some(reason) = delta.reasoning
+                && !reason.is_empty()
+            {
+                if !self.in_thinking {
+                    self.in_thinking = true;
+                    self.emit("<\u{200b}think>\n", on_delta);
+                }
+                self.emit(&reason, on_delta);
+            }
+            if let Some(content) = delta.content
+                && !content.is_empty()
+            {
+                if self.in_thinking {
+                    self.in_thinking = false;
+                    self.emit("\n<\u{200b}/think>\n\n", on_delta);
+                }
+                self.emit(&content, on_delta);
+            }
+        }
     }
 
-    Ok(CompletionOutput {
-        text: full_text,
-        usage,
-        aborted: false,
-    })
+    fn emit<F>(&mut self, chunk: &str, on_delta: &mut F)
+    where
+        F: FnMut(&str),
+    {
+        if !chunk.is_empty() {
+            self.full_text.push_str(chunk);
+            on_delta(chunk);
+        }
+    }
+
+    /// Closes any unterminated reasoning block and derives the missing token totals.
+    fn finish(mut self) -> CompletionOutput {
+        if self.in_thinking {
+            self.full_text.push_str("\n<\u{200b}/think>\n");
+        }
+        if self.usage.total_tokens.is_none()
+            && let (Some(p), Some(c)) = (self.usage.prompt_tokens, self.usage.completion_tokens)
+        {
+            self.usage.total_tokens = Some(p + c);
+        }
+        CompletionOutput {
+            text: self.full_text,
+            usage: self.usage,
+            aborted: false,
+            interrupted: None,
+        }
+    }
+}
+
+/// Keeps the text that already arrived when the connection dies mid-stream, and only
+/// reports a hard error when nothing was streamed at all.
+fn finish_on_stream_error(
+    aggregator: StreamAggregator,
+    err: LlmError,
+) -> Result<CompletionOutput, LlmError> {
+    if aggregator.is_empty() {
+        return Err(err);
+    }
+    eprintln!(
+        "[LLM] stream interrupted after {} chars: {}",
+        aggregator.full_text.chars().count(),
+        err
+    );
+    let mut out = aggregator.finish();
+    out.aborted = true;
+    out.interrupted = Some(err.to_string());
+    Ok(out)
 }
 
 async fn send_openai_request(
@@ -1630,6 +1671,78 @@ mod tests {
             parse_sse_line(ProviderKind::Gemini, gemini_line).as_deref(),
             Some("!")
         );
+    }
+
+    #[test]
+    fn keeps_partial_text_when_the_stream_dies() {
+        let mut aggregator = StreamAggregator::default();
+        let mut streamed = String::new();
+        let mut on_delta = |chunk: &str| streamed.push_str(chunk);
+
+        // A delta split across two TCP reads must not lose the line.
+        aggregator.push_bytes(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Once upon\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"conten",
+            ProviderKind::OpenaiCompatible,
+            &mut on_delta,
+        );
+        aggregator.push_bytes(
+            b"t\":\" a time\"}}]}\n\n",
+            ProviderKind::OpenaiCompatible,
+            &mut on_delta,
+        );
+        assert_eq!(streamed, "Once upon a time");
+
+        let out = finish_on_stream_error(
+            aggregator,
+            LlmError::ApiStatus {
+                status: 0,
+                body: "connection reset by peer".to_string(),
+            },
+        )
+        .expect("a stream that already produced text must not fail");
+
+        assert_eq!(out.text, "Once upon a time");
+        assert!(
+            out.aborted,
+            "salvaged replies keep the stopped marker so the UI keeps the partial and warns the user"
+        );
+        assert_eq!(
+            out.interrupted.as_deref(),
+            Some("API returned status 0: connection reset by peer")
+        );
+    }
+
+    #[test]
+    fn interrupted_stream_closes_an_open_reasoning_block() {
+        let mut aggregator = StreamAggregator::default();
+        let mut on_delta = |_chunk: &str| {};
+        aggregator.push_bytes(
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Thinking\"}}]}\n",
+            ProviderKind::DeepSeek,
+            &mut on_delta,
+        );
+        let out = finish_on_stream_error(
+            aggregator,
+            LlmError::ApiStatus {
+                status: 0,
+                body: "unexpected EOF".to_string(),
+            },
+        )
+        .expect("partial reasoning is still partial text");
+        assert_eq!(out.text, "<\u{200b}think>\nThinking\n<\u{200b}/think>\n");
+        assert!(out.interrupted.is_some());
+    }
+
+    #[test]
+    fn stream_error_before_any_text_stays_an_error() {
+        let res = finish_on_stream_error(
+            StreamAggregator::default(),
+            LlmError::ApiStatus {
+                status: 0,
+                body: "connection reset by peer".to_string(),
+            },
+        );
+        assert!(matches!(res, Err(LlmError::ApiStatus { status: 0, .. })));
     }
 
     #[test]

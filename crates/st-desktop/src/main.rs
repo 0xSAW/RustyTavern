@@ -24,7 +24,7 @@ use st_domain::{
     post_process_reply, strip_reasoning_blocks, substitute_macros,
 };
 use st_llm::{
-    ConnectionTestResult, GenerationRequest, LlmError, ProviderKind, fetch_models,
+    CompletionOutput, ConnectionTestResult, GenerationRequest, LlmError, ProviderKind, fetch_models,
     generate_image, stream_completion, synthesize_speech, test_connection,
 };
 use st_storage::{
@@ -97,6 +97,15 @@ const DEFAULT_AVATAR_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
 fn map_err<E: std::fmt::Display>(err: E) -> String {
     err.to_string()
+}
+
+/// Message shown when a generation produced nothing usable, naming the network failure when the
+/// stream died instead of pretending the user stopped it.
+fn stopped_message(output: &CompletionOutput, stopped: &str) -> String {
+    match output.interrupted.as_deref() {
+        Some(reason) => format!("Stream interrupted: {reason}"),
+        None => stopped.to_string(),
+    }
 }
 
 #[tauri::command]
@@ -847,7 +856,9 @@ REQUIRED STRUCTURE & FOCUS:\n\
         *guard = None;
     }
     let output = match result {
-        Ok(out) if out.aborted => return Err("Persona summarization stopped".to_string()),
+        Ok(out) if out.aborted => {
+            return Err(stopped_message(&out, "Persona summarization stopped"));
+        }
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Persona summarization stopped".to_string()),
         Err(err) => return Err(err.to_string()),
@@ -1783,6 +1794,17 @@ async fn execute_llm_generation(
         }
     };
     let reply_text = post_process_reply(&output.text, formatting);
+    if let Some(reason) = output.interrupted.as_deref() {
+        if reply_text.trim().is_empty() {
+            eprintln!("[LLM ERROR] stream interrupted with nothing to keep: {}", reason);
+            return Err(format!("Stream interrupted: {reason}"));
+        }
+        eprintln!(
+            "[LLM PARTIAL] stream interrupted, keeping {} chars: {}",
+            reply_text.chars().count(),
+            reason
+        );
+    }
     if output.aborted && reply_text.trim().is_empty() {
         eprintln!("[LLM] generation aborted by user (empty)");
         return Err("Generation stopped".to_string());
@@ -1796,7 +1818,11 @@ async fn execute_llm_generation(
         output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
     eprintln!(
         "[LLM {}] model={} chars={} in={} out={} total={} elapsed_ms={} estimated={}",
-        if output.aborted { "STOPPED" } else { "DONE" },
+        match (output.interrupted.is_some(), output.aborted) {
+            (true, _) => "PARTIAL",
+            (false, true) => "STOPPED",
+            (false, false) => "DONE",
+        },
         settings.model,
         reply_text.chars().count(),
         prompt_tok,
@@ -1819,6 +1845,12 @@ async fn execute_llm_generation(
         && let Some(obj) = trace_val.as_object_mut()
     {
         obj.insert("aborted".to_string(), Value::Bool(true));
+    }
+    if let Some(reason) = output.interrupted.as_deref()
+        && let Some(obj) = trace_val.as_object_mut()
+    {
+        obj.insert("partial".to_string(), Value::Bool(true));
+        obj.insert("stream_error".to_string(), Value::String(reason.to_string()));
     }
     let _ = app.emit(
         "llm-usage",
@@ -2285,7 +2317,7 @@ async fn wipe_and_continue_chat(
         *guard = None;
     }
     let sum_out = match sum_res {
-        Ok(out) if out.aborted => return Err("Wipe & Continue stopped".to_string()),
+        Ok(out) if out.aborted => return Err(stopped_message(&out, "Wipe & Continue stopped")),
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Wipe & Continue stopped".to_string()),
         Err(err) => return Err(err.to_string()),
@@ -2593,7 +2625,7 @@ async fn summarize_quick_memories(
     }
 
     let output = match result {
-        Ok(out) if out.aborted => return Err("Quick-Memory compaction stopped".to_string()),
+        Ok(out) if out.aborted => return Err(stopped_message(&out, "Quick-Memory compaction stopped")),
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Quick-Memory compaction stopped".to_string()),
         Err(err) => return Err(err.to_string()),
@@ -2808,7 +2840,7 @@ async fn summarize_chat(
     }
 
     let output = match result {
-        Ok(out) if out.aborted => return Err("Summarization stopped".to_string()),
+        Ok(out) if out.aborted => return Err(stopped_message(&out, "Summarization stopped")),
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Summarization stopped".to_string()),
         Err(err) => return Err(err.to_string()),
@@ -3018,7 +3050,7 @@ async fn impersonate_user(
     }
 
     let output = match result {
-        Ok(out) if out.aborted => return Err("Generation stopped".to_string()),
+        Ok(out) if out.aborted => return Err(stopped_message(&out, "Generation stopped")),
         Ok(out) => out,
         Err(LlmError::Aborted) => return Err("Generation stopped".to_string()),
         Err(err) => return Err(err.to_string()),
