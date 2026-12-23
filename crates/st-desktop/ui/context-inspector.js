@@ -367,8 +367,9 @@ function signed(value, suffix) {
 }
 
 /** One row per swipe, with deltas measured against the swipe currently being inspected. */
-export function renderSwipePanel(swipes, current) {
+export function renderSwipePanel(swipes, current, opts = {}) {
     const list = (Array.isArray(swipes) ? swipes : []).map(coerceTrace);
+    const canDelete = opts.canDelete !== false;
     if (list.length < 2) return '';
     const currentIdx = Math.min(Math.max(0, Number(current) || 0), list.length - 1);
     const currentTrace = list[currentIdx] || null;
@@ -376,12 +377,14 @@ export function renderSwipePanel(swipes, current) {
     const rows = list.map((trace, index) => {
         const isCurrent = index === currentIdx;
         const label = `Swipe ${index + 1}/${list.length}`;
+        const delBtn = `<button type="button" class="rt-sw-del" data-rt-swipe-delete="${index}" title="Delete this swipe" aria-label="Delete swipe ${index + 1}"${canDelete ? '' : ' disabled'}>✕</button>`;
         if (!trace) {
             return `
-                <button type="button" class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" data-rt-swipe-index="${index}">
+                <div class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" role="button" tabindex="0" data-rt-swipe-index="${index}">
                     <span class="rt-sw-name">${esc(label)}${isCurrent ? '<span class="rt-sw-tag">viewing</span>' : ''}</span>
                     <span class="rt-sw-meta rt-sw-missing">no trace stored for this swipe</span>
-                </button>`;
+                    ${delBtn}
+                </div>`;
         }
         const deltas = [];
         if (!isCurrent && currentTrace) {
@@ -396,11 +399,12 @@ export function renderSwipePanel(swipes, current) {
             ? ` · ${esc(modeLabel(trace.mode))}`
             : '';
         return `
-            <button type="button" class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" data-rt-swipe-index="${index}">
+            <div class="rt-sw-row${isCurrent ? ' rt-sw-row-current' : ''}" role="button" tabindex="0" data-rt-swipe-index="${index}">
                 <span class="rt-sw-name">${esc(label)}${isCurrent ? '<span class="rt-sw-tag">viewing</span>' : ''}</span>
                 <span class="rt-sw-meta">${trace.usedTokens.toLocaleString()} tok · ${trace.lore.length} entr${trace.lore.length === 1 ? 'y' : 'ies'} · ${trace.dropped.length} dropped${modeBit}</span>
                 ${deltas.length ? `<span class="rt-sw-delta">${esc(deltas.join(' · '))} vs viewing</span>` : ''}
-            </button>`;
+                ${delBtn}
+            </div>`;
     }).join('');
 
     return `
@@ -417,7 +421,7 @@ export function renderTracePanel(rawTrace, opts = {}) {
         return `
             <div class="rt-ci">
                 ${suspectNote}
-                ${renderSwipePanel(opts.swipes, opts.swipeIndex)}
+                ${renderSwipePanel(opts.swipes, opts.swipeIndex, { canDelete: opts.canDeleteSwipe })}
                 <div class="rt-ci-empty">
                     <strong>No context trace for this ${opts.swipeLabel || 'message'}.</strong>
                     <p>Replies store a trace only when they are generated with context tracking on.
@@ -465,7 +469,7 @@ export function renderTracePanel(rawTrace, opts = {}) {
                 <span class="rt-ci-pct${trace.overBudget ? ' rt-ci-pct-warn' : ''}">${trace.hasBudget ? Math.max(0, Math.min(999, Math.round((trace.usedTokens / trace.budgetTokens) * 100))) + '%' : '—'}</span>
             </div>
             ${usageBar(trace)}
-            ${renderSwipePanel(opts.swipes, opts.swipeIndex)}
+            ${renderSwipePanel(opts.swipes, opts.swipeIndex, { canDelete: opts.canDeleteSwipe })}
             ${overBudget}
             <div class="rt-ci-sec-title">Injected entries (${trace.lore.length})</div>
             ${loreList}
