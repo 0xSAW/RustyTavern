@@ -850,11 +850,27 @@ function openContextInspector(index, swipeIndex = null) {
         subtitle,
         swipes: swipeTraces,
         swipeIndex: viewIndex,
+        canDeleteSwipe: !state.isGenerating,
         suspect: suspectForExtra(msg?.extra, viewIndex, currentSwipe),
     });
     body.querySelectorAll('[data-rt-swipe-index]').forEach((btn) => {
-        btn.addEventListener('click', () => {
+        btn.addEventListener('click', (event) => {
+            if (event.target.closest('[data-rt-swipe-delete]')) return;
             openContextInspector(index, Number(btn.dataset.rtSwipeIndex));
+        });
+    });
+    body.querySelectorAll('[data-rt-swipe-delete]').forEach((btn) => {
+        btn.addEventListener('click', async (event) => {
+            event.stopPropagation();
+            if (state.isGenerating) {
+                showToast('Wait for the reply to finish before deleting a swipe', true);
+                return;
+            }
+            await deleteSwipe(index, Number(btn.dataset.rtSwipeDelete));
+            const panel = document.getElementById('rt-ctx-inspector');
+            if (panel?.classList.contains('openDrawer') && state.transcript?.messages?.[index]) {
+                openContextInspector(index);
+            }
         });
     });
     if (pill) pill.textContent = msg?.name || '';
@@ -1427,6 +1443,152 @@ function resolveUserMsgPersona(msg) {
     return getActivePersona();
 }
 
+// ── Swipe deletion ───────────────────────────────────────────────────
+// Runs many swipes while testing and needs to prune the bad ones without losing the message.
+// The backend refuses to remove the last swipe or an out-of-range index; that refusal surfaces as a
+// toast, and a message down to its last swipe offers deleting the whole message instead.
+function buildSwipeMenuHtml(swipePos, swipeCount, { disabled = false } = {}) {
+    const pos = Math.max(1, Number(swipePos) + 1);
+    const total = Math.max(1, Number(swipeCount));
+    const off = disabled ? ' disabled' : '';
+    return `
+        <div class="rt-swipe-menu-wrap">
+            <button type="button" class="rt-swipe-counter" data-action="swipe-menu" aria-haspopup="menu" aria-expanded="false"
+                title="Swipe ${pos} of ${total} — click to manage swipes"${off}>${pos}/${total}</button>
+            <div class="rt-swipe-menu hidden" role="menu" aria-label="Swipe actions">
+                <button type="button" class="rt-swipe-menu-item" data-swipe-delete="one" role="menuitem"${off}>Delete this swipe</button>
+                <button type="button" class="rt-swipe-menu-item rt-swipe-menu-danger" data-swipe-delete="others" role="menuitem"${total < 2 ? ' disabled' : off || ''}>Delete all other swipes</button>
+            </div>
+        </div>`;
+}
+
+function closeAllSwipeMenus() {
+    document.querySelectorAll('.rt-swipe-menu').forEach((el) => el.classList.add('hidden'));
+    document.querySelectorAll('[data-action="swipe-menu"]').forEach((el) => el.setAttribute('aria-expanded', 'false'));
+}
+
+function invokeDeleteSwipe(index, swipeIndex) {
+    if (state.activeGroup) {
+        return invoke('delete_group_swipe', {
+            groupId: state.activeGroup.id,
+            chatFile: state.activeChatFile,
+            index,
+            swipeIndex,
+        });
+    }
+    return invoke('delete_swipe', {
+        characterFile: state.activeChar.file_name,
+        chatFile: state.activeChatFile,
+        index,
+        swipeIndex,
+    });
+}
+
+function deleteMessageAt(index) {
+    return state.activeGroup
+        ? invoke('delete_group_message', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index })
+        : invoke('delete_message', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index });
+}
+
+function offerDeleteWholeMessage(index) {
+    showDialog(`
+        <div class="ccm-dlg-content">
+            <h3 style="margin:0 0 8px">Last swipe</h3>
+            <p style="margin:0 0 12px;font-size:0.86rem">This is the only swipe of the message, so it cannot be removed on its own. Delete the whole message instead?</p>
+            <div class="ccm-dlg-actions">
+                <button type="button" id="rt-swipe-del-message" class="ccm-btn-danger">Delete message</button>
+                <button type="button" id="rt-swipe-del-cancel" class="ccm-btn-secondary">Keep it</button>
+            </div>
+        </div>
+    `);
+    document.getElementById('rt-swipe-del-cancel')?.addEventListener('click', closeDialog);
+    document.getElementById('rt-swipe-del-message')?.addEventListener('click', async () => {
+        closeDialog();
+        try {
+            state.transcript = await deleteMessageAt(index);
+            renderChatMessages();
+            refreshTokenCounter();
+        } catch (err) {
+            showToast(`Could not delete message: ${err}`, true);
+        }
+    });
+}
+
+async function deleteSwipe(index, swipeIndex) {
+    if (state.isGenerating) {
+        showToast('Wait for the reply to finish before deleting a swipe', true);
+        return;
+    }
+    const msg = state.transcript?.messages?.[index];
+    if (!msg) return;
+    const total = Math.max(1, Array.isArray(msg.swipes) ? msg.swipes.length : 1);
+    if (total <= 1) {
+        offerDeleteWholeMessage(index);
+        return;
+    }
+    try {
+        state.transcript = await invokeDeleteSwipe(index, swipeIndex);
+        renderChatMessages({ preserveScroll: true });
+        refreshTokenCounter();
+        showToast('Swipe deleted');
+    } catch (err) {
+        showToast(`Could not delete swipe: ${err}`, true);
+    }
+}
+
+async function deleteOtherSwipesNow(index) {
+    let removed = 0;
+    try {
+        // newest first, always skipping the swipe being read
+        for (let guard = 0; guard < 500; guard += 1) {
+            const msg = state.transcript?.messages?.[index];
+            const swipes = Array.isArray(msg?.swipes) ? msg.swipes : [];
+            if (swipes.length <= 1) break;
+            const keep = Math.min(Math.max(0, Number(msg.swipe_id) || 0), swipes.length - 1);
+            const target = swipes.length - 1 === keep ? swipes.length - 2 : swipes.length - 1;
+            state.transcript = await invokeDeleteSwipe(index, target);
+            removed += 1;
+        }
+    } catch (err) {
+        renderChatMessages({ preserveScroll: true });
+        refreshTokenCounter();
+        showToast(`Stopped after ${removed} swipe${removed === 1 ? '' : 's'}: ${err}`, true);
+        return;
+    }
+    renderChatMessages({ preserveScroll: true });
+    refreshTokenCounter();
+    showToast(removed ? `Deleted ${removed} swipe${removed === 1 ? '' : 's'}` : 'Nothing to delete', removed === 0);
+}
+
+function confirmDeleteOtherSwipes(index) {
+    if (state.isGenerating) {
+        showToast('Wait for the reply to finish before deleting swipes', true);
+        return;
+    }
+    const msg = state.transcript?.messages?.[index];
+    const total = Math.max(1, Array.isArray(msg?.swipes) ? msg.swipes.length : 1);
+    if (total <= 1) {
+        offerDeleteWholeMessage(index);
+        return;
+    }
+    showDialog(`
+        <div class="ccm-dlg-content">
+            <h3 style="margin:0 0 8px">Delete ${total - 1} other swipe${total - 1 === 1 ? '' : 's'}?</h3>
+            <p style="margin:0 0 12px;font-size:0.86rem">Only the swipe you are reading will be kept. This cannot be undone.</p>
+            <div class="ccm-dlg-actions">
+                <button type="button" id="rt-swipe-del-others" class="ccm-btn-danger">Delete ${total - 1} swipe${total - 1 === 1 ? '' : 's'}</button>
+                <button type="button" id="rt-swipe-del-others-cancel" class="ccm-btn-secondary">Cancel</button>
+            </div>
+        </div>
+    `);
+    document.getElementById('rt-swipe-del-others-cancel')?.addEventListener('click', closeDialog);
+    document.getElementById('rt-swipe-del-others')?.addEventListener('click', () => {
+        closeDialog();
+        deleteOtherSwipesNow(index);
+    });
+}
+// ── End swipe deletion ───────────────────────────────────────────────
+
 function renderChatMessages({ preserveScroll = false } = {}) {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
@@ -1490,7 +1652,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
         const canGrowSwipe = isLastAssistant && atLastSwipe;
         const swipeControls = !isUser && (swipes.length > 1 || isLastAssistant)
             ? `<button class="mes_btn" data-swipe="-1" title="Previous swipe" ${state.isGenerating || swipePos <= 0 ? 'disabled' : ''}>◀</button>
-               <span class="ccm-muted" style="font-size:0.75rem">${swipePos + 1}/${swipeCount}</span>
+               ${buildSwipeMenuHtml(swipePos, swipeCount, { disabled: state.isGenerating })}
                <button class="mes_btn ${canGrowSwipe ? 'rt-swipe-next' : ''}" data-swipe="1" title="${canGrowSwipe ? 'Generate new swipe' : 'Next swipe'}" ${state.isGenerating ? 'disabled' : ''}>▶</button>`
             : '';
         const regenBtn = isLastAssistant && !state.isGenerating
@@ -1594,6 +1756,31 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                     : await invoke('switch_swipe', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index, direction: dir });
                 renderChatMessages();
                 refreshTokenCounter();
+            });
+        });
+
+        const swipeMenuBtn = row.querySelector('[data-action="swipe-menu"]');
+        if (swipeMenuBtn) {
+            swipeMenuBtn.addEventListener('click', (event) => {
+                event.stopPropagation();
+                const menu = swipeMenuBtn.parentElement?.querySelector('.rt-swipe-menu');
+                if (!menu) return;
+                const willOpen = menu.classList.contains('hidden');
+                closeAllSwipeMenus();
+                menu.classList.toggle('hidden', !willOpen);
+                swipeMenuBtn.setAttribute('aria-expanded', String(willOpen));
+            });
+        }
+        row.querySelectorAll('[data-swipe-delete]').forEach((btn) => {
+            btn.addEventListener('click', async (event) => {
+                event.stopPropagation();
+                closeAllSwipeMenus();
+                if (state.isGenerating) {
+                    showToast('Wait for the reply to finish before deleting a swipe', true);
+                    return;
+                }
+                if (btn.dataset.swipeDelete === 'others') confirmDeleteOtherSwipes(index);
+                else await deleteSwipe(index, msg.swipe_id ?? swipePos);
             });
         });
 
@@ -6865,6 +7052,9 @@ async function bootstrap() {
         ind?.setAttribute('aria-expanded', String(willOpen));
     });
     document.addEventListener('click', (e) => {
+        if (!e.target.closest('.rt-swipe-menu-wrap')) {
+            closeAllSwipeMenus();
+        }
         if (!e.target.closest('#rt-chat-persona-wrap')) {
             closePersonaPopover();
         }
