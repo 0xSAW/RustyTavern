@@ -632,6 +632,50 @@ fn delete_message(
     Ok(transcript)
 }
 
+/// Drops one swipe from an assistant message and keeps every per-swipe side array aligned with the
+/// remaining text. The active swipe stays on the same content: an earlier deletion shifts the index
+/// down with it, and deleting the active swipe lands on the swipe that takes its place (the previous
+/// one when it was the tail).
+fn remove_swipe_at(msg: &mut ChatMessage, swipe_index: usize) -> Result<(), String> {
+    if msg.role() != MessageRole::Assistant {
+        return Err("only assistant messages carry swipes".to_string());
+    }
+    if msg.swipes.len() <= 1 {
+        return Err("the only swipe of a message cannot be deleted".to_string());
+    }
+    if swipe_index >= msg.swipes.len() {
+        return Err("swipe index out of range".to_string());
+    }
+
+    msg.swipes.remove(swipe_index);
+    for key in ["swipe_info", "context_traces"] {
+        let Some(arr) = msg.extra.get_mut(key).and_then(|v| v.as_array_mut()) else {
+            continue;
+        };
+        if swipe_index < arr.len() {
+            arr.remove(swipe_index);
+        }
+        while arr.len() > msg.swipes.len() {
+            arr.pop();
+        }
+        while arr.len() < msg.swipes.len() {
+            arr.push(Value::Null);
+        }
+    }
+
+    let previous_active = msg.swipe_id.unwrap_or(0);
+    let active = if swipe_index < previous_active {
+        previous_active - 1
+    } else {
+        previous_active
+    };
+    let active = active.min(msg.swipes.len() - 1);
+    msg.swipe_id = Some(active);
+    msg.mes = msg.swipes[active].clone();
+    sync_active_swipe_trace(msg, active);
+    Ok(())
+}
+
 #[tauri::command]
 fn switch_swipe(
     state: State<AppState>,
@@ -660,6 +704,29 @@ fn switch_swipe(
     msg.mes = msg.swipes[next].clone();
     sync_active_swipe_trace(msg, next);
 
+    store
+        .save_chat(&character_file, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
+#[tauri::command]
+fn delete_swipe(
+    state: State<AppState>,
+    character_file: String,
+    chat_file: String,
+    index: usize,
+    swipe_index: usize,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = store
+        .load_chat(&character_file, &chat_file)
+        .map_err(map_err)?;
+    let msg = transcript
+        .messages
+        .get_mut(index)
+        .ok_or_else(|| "message index out of range".to_string())?;
+    remove_swipe_at(msg, swipe_index)?;
     store
         .save_chat(&character_file, &chat_file, &transcript)
         .map_err(map_err)?;
@@ -3580,6 +3647,29 @@ fn select_group_speaker(
     Some(member_cards[0].clone())
 }
 
+#[tauri::command]
+fn delete_group_swipe(
+    state: State<AppState>,
+    group_id: String,
+    chat_file: String,
+    index: usize,
+    swipe_index: usize,
+) -> Result<ChatTranscript, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let mut transcript = store
+        .load_group_chat(&group_id, &chat_file)
+        .map_err(map_err)?;
+    let msg = transcript
+        .messages
+        .get_mut(index)
+        .ok_or_else(|| "message index out of range".to_string())?;
+    remove_swipe_at(msg, swipe_index)?;
+    store
+        .save_group_chat(&group_id, &chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
 fn build_group_speaker_card(
     group: &GroupProfile,
     speaker: &CharacterCard,
@@ -4390,6 +4480,7 @@ fn main() {
             edit_message,
             delete_message,
             switch_swipe,
+            delete_swipe,
             list_personas,
             save_persona,
             summarize_card_to_persona,
@@ -4438,6 +4529,7 @@ fn main() {
             edit_group_message,
             delete_group_message,
             switch_group_swipe,
+            delete_group_swipe,
             generate_group_reply,
             is_window_focused,
             get_window_fullscreen,
@@ -4458,6 +4550,118 @@ fn main() {
 #[cfg(test)]
 mod context_trace_tests {
     use super::*;
+
+    fn swipe_message(active: Option<usize>) -> ChatMessage {
+        let mut msg = ChatMessage::new(MessageRole::Assistant, "Aria", "swipe zero");
+        msg.swipes = vec![
+            "swipe zero".to_string(),
+            "swipe one".to_string(),
+            "swipe two".to_string(),
+        ];
+        msg.swipe_id = active;
+        msg.mes = msg.swipes[active.unwrap_or(0)].clone();
+        msg.extra.insert(
+            "swipe_info".to_string(),
+            json!([
+                {"model": "m0", "context_trace": {"mode": "zero"}},
+                {"model": "m1", "context_trace": {"mode": "one"}},
+                {"model": "m2", "context_trace": {"mode": "two"}},
+            ]),
+        );
+        msg.extra.insert(
+            "context_traces".to_string(),
+            json!([
+                {"mode": "zero", "used_tokens": 10},
+                {"mode": "one", "used_tokens": 20},
+                {"mode": "two", "used_tokens": 30},
+            ]),
+        );
+        sync_active_swipe_trace(&mut msg, active.unwrap_or(0));
+        msg
+    }
+
+    #[test]
+    fn deleting_a_middle_swipe_keeps_every_side_array_aligned() {
+        let mut msg = swipe_message(Some(1));
+        remove_swipe_at(&mut msg, 1).expect("middle swipe is removable");
+
+        assert_eq!(msg.swipes, vec!["swipe zero", "swipe two"]);
+        assert_eq!(msg.swipe_id, Some(1));
+        assert_eq!(msg.mes, "swipe two");
+        let info = msg.extra["swipe_info"].as_array().unwrap();
+        assert_eq!(info.len(), 2);
+        assert_eq!(info[0]["model"], "m0");
+        assert_eq!(info[1]["model"], "m2");
+        let traces = msg.extra["context_traces"].as_array().unwrap();
+        assert_eq!(traces.len(), 2);
+        assert_eq!(traces[0]["mode"], "zero");
+        assert_eq!(traces[1]["mode"], "two");
+        // the flat mirrors follow the swipe that is now active
+        assert_eq!(msg.extra["context_trace"]["mode"], "two");
+        assert_eq!(msg.extra["model"], "m2");
+    }
+
+    #[test]
+    fn deleting_an_earlier_swipe_keeps_the_active_content() {
+        let mut msg = swipe_message(Some(2));
+        remove_swipe_at(&mut msg, 0).expect("first swipe is removable");
+
+        assert_eq!(msg.swipes, vec!["swipe one", "swipe two"]);
+        assert_eq!(msg.swipe_id, Some(1));
+        assert_eq!(msg.mes, "swipe two");
+        assert_eq!(msg.extra["context_trace"]["mode"], "two");
+        assert_eq!(msg.extra["context_traces"][1]["mode"], "two");
+    }
+
+    #[test]
+    fn deleting_the_active_tail_lands_on_the_previous_swipe() {
+        let mut msg = swipe_message(Some(2));
+        remove_swipe_at(&mut msg, 2).expect("last swipe is removable when another remains");
+
+        assert_eq!(msg.swipes, vec!["swipe zero", "swipe one"]);
+        assert_eq!(msg.swipe_id, Some(1));
+        assert_eq!(msg.mes, "swipe one");
+        assert_eq!(msg.extra["swipe_info"].as_array().unwrap().len(), 2);
+        assert_eq!(msg.extra["context_traces"].as_array().unwrap().len(), 2);
+        assert_eq!(msg.extra["context_trace"]["mode"], "one");
+        assert_eq!(msg.extra["model"], "m1");
+    }
+
+    #[test]
+    fn refuses_to_delete_the_swipe_that_must_stay() {
+        let mut msg = ChatMessage::new(MessageRole::Assistant, "Aria", "only");
+        msg.swipes = vec!["only".to_string()];
+        msg.swipe_id = Some(0);
+        assert!(remove_swipe_at(&mut msg, 0).is_err());
+        assert_eq!(msg.swipes.len(), 1);
+        assert_eq!(msg.mes, "only");
+
+        let mut three = swipe_message(Some(0));
+        assert!(remove_swipe_at(&mut three, 3).is_err());
+        assert_eq!(three.swipes.len(), 3);
+
+        let mut user = ChatMessage::new(MessageRole::User, "Alex", "hello");
+        user.swipes = vec!["a".to_string(), "b".to_string()];
+        assert!(remove_swipe_at(&mut user, 0).is_err());
+    }
+
+    #[test]
+    fn deletion_survives_a_transcript_round_trip() {
+        let mut msg = swipe_message(Some(1));
+        remove_swipe_at(&mut msg, 1).unwrap();
+        let mut transcript = ChatTranscript::default();
+        transcript.messages.push(msg);
+
+        let encoded = serde_json::to_string(&transcript).unwrap();
+        let decoded: ChatTranscript = serde_json::from_str(&encoded).unwrap();
+        let reloaded = &decoded.messages[0];
+        assert_eq!(reloaded.swipes.len(), 2);
+        assert_eq!(reloaded.swipe_id, Some(1));
+        assert_eq!(
+            reloaded.extra["context_traces"].as_array().unwrap().len(),
+            2
+        );
+    }
 
     fn trace(mode: &str, used: usize) -> ContextTrace {
         ContextTrace {
