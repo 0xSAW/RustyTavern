@@ -192,8 +192,40 @@ function classifyMediaUrl(rawUrl) {
     return 'link';
 }
 
+/**
+ * Invisible characters a model can slip inside a tag (`<\u200bthink>`). ZWSP, ZWNJ and BOM only:
+ * ZWJ (U+200D) belongs to emoji sequences and is never touched.
+ */
+const THINK_TAG_INVISIBLES = /[\u200b\u200c\ufeff]/g;
+const THINK_TAG_SPAN = /<\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}>/g;
+const THINK_TAG_FRAGMENT = /<\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}$/;
+const THINK_TAG_ENTITY = /&lt;(\/?)[\u200b\u200c\ufeff]*\s*(thinking|thought|reasoning|think)\b([^&]{0,60}?)&gt;/gi;
+
+/** Drops invisibles that sit inside a tag (`<\u200bthink>`, `</think\u200b>`), never outside one. */
+function stripTagInvisibles(text) {
+    return String(text ?? '')
+        .replace(THINK_TAG_SPAN, (tag) => tag.replace(THINK_TAG_INVISIBLES, ''))
+        .replace(THINK_TAG_FRAGMENT, (fragment) => fragment.replace(THINK_TAG_INVISIBLES, ''));
+}
+
+/** Turns escaped `&lt;think&gt;` into a real tag so it can be parsed like one. */
+function unescapeThinkTagEntities(text) {
+    return String(text ?? '').replace(
+        THINK_TAG_ENTITY,
+        (_, slash, name, attrs) => `<${slash}${name}${attrs}>`,
+    );
+}
+
+/** Canonical reasoning markup, ready for the tolerant tag regular expressions. */
+function normalizeThinkMarkup(text) {
+    return stripTagInvisibles(unescapeThinkTagEntities(text));
+}
+
 function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false) {
-    const body = String(thoughtRaw || '').trim();
+    // Nested markers never belong inside the panel: drop the tokens but keep the words around them.
+    const body = normalizeThinkMarkup(String(thoughtRaw || ''))
+        .replace(/<\s*\/?\s*(?:thinking|thought|reasoning|think)\b[^>]*>?/gi, '')
+        .trim();
     const autoExpand = Boolean(state.formatting?.reasoning_auto_expand);
     const words = body ? body.split(/\s+/).filter(Boolean).length : 0;
     const label = isStreamingBlock ? 'Thinking…' : 'Thought Process';
@@ -205,7 +237,7 @@ function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false) {
             <span class="rt-think-meta">${meta}</span>
             <span class="rt-think-chev">▸</span>
         </summary>
-        <div class="rt-think-body">${esc(body || '…')}</div>
+        <div class="rt-think-body">${body ? formatRichTextSegment(body, { streaming: false, allowDetails: false }) : '…'}</div>
     </details>`;
 }
 
@@ -239,21 +271,56 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
 
     if (allowDetails) {
         // 0) Collapsible Reasoning / Think blocks (if Auto-Parse enabled)
+        //    Tolerant on purpose: the model may slip invisible characters inside the tag
+        //    (`<\u200bthink>`), add attributes or spacing, use mixed case, escape the tag
+        //    (`&lt;think&gt;`), leave the block open mid-stream or stop in a half-written
+        //    `</think`. Nothing that looks like a marker may reach the bubble.
         if (state.formatting?.reasoning_auto_parse !== false) {
-            prepared = prepared.replace(/<(think|thought|reasoning)>([\s\S]*?)<\/\1>\s*/gi, (_, _tag, inner) => {
-                return `${stash(buildReasoningPanelHtml(inner, false))}\n`;
-            });
-            const rPre = state.formatting?.reasoning?.prefix?.trim();
-            const rSuf = state.formatting?.reasoning?.suffix?.trim();
-            if (rPre && rSuf && !/^<(think|thought|reasoning)>$/i.test(rPre)) {
-                const escRx = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                const customRe = new RegExp(`${escRx(rPre)}([\\s\\S]*?)${escRx(rSuf)}\\s*`, 'g');
-                prepared = prepared.replace(customRe, (_, inner) => `${stash(buildReasoningPanelHtml(inner, false))}\n`);
+            const THINK_TAGS = 'thinking|thought|reasoning|think';
+            const panel = (inner, isLive) => `${stash(buildReasoningPanelHtml(inner, isLive))}\n`;
+
+            prepared = normalizeThinkMarkup(prepared);
+
+            // a) complete pair with the same tag name on both ends
+            const pairRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*?)<\\s*\\/\\s*\\1\\b[^>]*>\\s*`, 'gi');
+            prepared = prepared.replace(pairRx, (_, _tag, inner) => panel(inner, false));
+
+            // b) block whose closing tag is still being typed (`</think` with no `>` yet)
+            const partialCloseRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*?)<\\s*\\/\\s*\\1\\b[^>]*$`, 'i');
+            prepared = prepared.replace(partialCloseRx, (_, _tag, inner) => panel(inner, streaming));
+
+            // c) block that never closed — live while streaming, a finished thought otherwise
+            const openOnlyRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*)$`, 'i');
+            prepared = prepared.replace(openOnlyRx, (_, _tag, inner) => panel(inner, streaming));
+
+            // d) custom prefix/suffix from Advanced Formatting when they are not one of the tags above.
+            //    The configured strings are normalised the same way, so a ZWSP-laced prefix still matches.
+            const rPre = normalizeThinkMarkup(state.formatting?.reasoning?.prefix || '').trim();
+            const rSuf = normalizeThinkMarkup(state.formatting?.reasoning?.suffix || '').trim();
+            if (rPre && rSuf && !new RegExp(`^<\\s*\\/?\\s*(?:${THINK_TAGS})\\b[^>]*>$`, 'i').test(rPre)) {
+                const escRx = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                prepared = prepared.replace(
+                    new RegExp(`${escRx(rPre)}([\\s\\S]*?)${escRx(rSuf)}\\s*`, 'g'),
+                    (_, inner) => panel(inner, false),
+                );
+                const openIdx = prepared.indexOf(rPre);
+                if (openIdx !== -1) {
+                    prepared = `${prepared.slice(0, openIdx)}${panel(prepared.slice(openIdx + rPre.length), streaming)}`;
+                }
             }
-            if (streaming) {
-                prepared = prepared.replace(/<(think|thought|reasoning)>([\s\S]*)$/i, (_, _tag, inner) => {
-                    return stash(buildReasoningPanelHtml(inner, true));
-                });
+
+            // e) safety net: canonicalise any surviving marker and fold it into a panel
+            const leftoverRx = new RegExp(`<\\s*\\/?\\s*(?:${THINK_TAGS})\\b[^>]*>?`, 'i');
+            if (leftoverRx.test(prepared)) {
+                const openMark = '@@RTTHINKOPEN@@';
+                const closeMark = '@@RTTHINKCLOSE@@';
+                prepared = prepared
+                    .replace(new RegExp(`<\\s*\\/\\s*(?:${THINK_TAGS})\\b[^>]*>?`, 'gi'), closeMark)
+                    .replace(new RegExp(`<\\s*(?:${THINK_TAGS})\\b[^>]*>?`, 'gi'), openMark);
+                prepared = prepared.replace(new RegExp(`${openMark}([\\s\\S]*?)${closeMark}\\s*`, 'g'), (_, inner) => panel(inner, false));
+                prepared = prepared.replace(new RegExp(`${openMark}([\\s\\S]*)$`), (_, inner) => panel(inner, streaming));
+                // an orphan closing marker (no opener) carries no thought — drop it, never print it
+                prepared = prepared.split(closeMark).join('');
             }
         }
 
@@ -1245,9 +1312,11 @@ function resolveAssistantMsgSpeaker(msg) {
 }
 
 function stripThinkingTags(raw) {
-    let s = String(raw || '');
-    s = s.replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>\s*/gi, '');
-    s = s.replace(/<(think|thought|reasoning)>[\s\S]*$/gi, '');
+    const tags = 'thinking|thought|reasoning|think';
+    let s = normalizeThinkMarkup(raw);
+    s = s.replace(new RegExp(`<\\s*(${tags})\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\b[^>]*>\\s*`, 'gi'), '');
+    s = s.replace(new RegExp(`<\\s*(${tags})\\b[^>]*>[\\s\\S]*$`, 'gi'), '');
+    s = s.replace(new RegExp(`<\\s*\\/?\\s*${tags}\\b[^>]*>?`, 'gi'), '');
     return s.trimStart();
 }
 
@@ -2443,7 +2512,9 @@ function buildRawPlainMap(rawMes, charName) {
             }
 
             // Think/reasoning blocks (excluded in DOM walk)
-            const thinkM = rest.match(/^<(think|thought|reasoning)>[\s\S]*?<\/\1>\s*/i);
+            // Invisibles stay inside the match so the raw offsets of this map stay aligned.
+            const thinkM = rest.match(/^<[\u200b\u200c\ufeff]*\s*(thinking|thought|reasoning|think)\b[^>]*>[\s\S]*?<[\u200b\u200c\ufeff]*\s*\/[\u200b\u200c\ufeff]*\s*\1\b[^>]*>\s*/i)
+                || rest.match(/^<[\u200b\u200c\ufeff]*\s*(thinking|thought|reasoning|think)\b[^>]*>[\s\S]*$/i);
             if (thinkM) {
                 i += thinkM[0].length;
                 continue;
