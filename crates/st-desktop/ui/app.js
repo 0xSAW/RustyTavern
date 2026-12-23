@@ -197,8 +197,8 @@ function classifyMediaUrl(rawUrl) {
  * ZWJ (U+200D) belongs to emoji sequences and is never touched.
  */
 const THINK_TAG_INVISIBLES = /[\u200b\u200c\ufeff]/g;
-const THINK_TAG_SPAN = /<\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}>/g;
-const THINK_TAG_FRAGMENT = /<\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}$/;
+const THINK_TAG_SPAN = /<[\u200b\u200c\ufeff\s]*\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}>/g;
+const THINK_TAG_FRAGMENT = /<[\u200b\u200c\ufeff\s]*\/?[\u200b\u200c\ufeff\s]*[A-Za-z][^>]{0,60}$/;
 const THINK_TAG_ENTITY = /&lt;(\/?)[\u200b\u200c\ufeff]*\s*(thinking|thought|reasoning|think)\b([^&]{0,60}?)&gt;/gi;
 
 /** Drops invisibles that sit inside a tag (`<\u200bthink>`, `</think\u200b>`), never outside one. */
@@ -219,6 +219,54 @@ function unescapeThinkTagEntities(text) {
 /** Canonical reasoning markup, ready for the tolerant tag regular expressions. */
 function normalizeThinkMarkup(text) {
     return stripTagInvisibles(unescapeThinkTagEntities(text));
+}
+
+/**
+ * Where does an *unclosed* reasoning block stop being reasoning?
+ *
+ * Models sometimes open a think block and never close it, then write the scene inside the same
+ * block. Folding everything into a panel would hide the reply, so we look for the first line, at a
+ * paragraph break, that reads like scene text: quoted dialogue, an asterisk action, a dash line, a
+ * bracketed beat, or "Name says/does…". The prefix above that line is the thought, the rest is the
+ * reply. `null` means nothing looks like a scene, and the caller must not hide the text.
+ */
+const SCENE_LINE_START = new RegExp(
+    '^\\s*(?:'
+    + '["“«»"\']'                       // quoted dialogue
+    + '|[*_]'                            // *action* / _action_
+    + '|[—–]'                            // em/en dash line
+    + '|[\\[（【(]'                       // bracketed beat
+    + '|[A-Z][\\p{L}\'’-]+(?:\\s+[A-Z][\\p{L}\'’-]+)?\\s+(?:'
+    + 'says|said|speaks|spoke|whispers|whispered|mutters|muttered|asks|asked|replies|replied'
+    + '|answers|answered|calls|called|shouts|shouted|adds|added|continues|continued|begins|began'
+    + '|nods|nodded|smiles|smiled|laughs|laughed|sighs|sighed|turns|turned|looks|looked'
+    + '|steps|stepped|walks|walked|sits|sat|stands|stood|leans|leaned|smirks|grinned|grins'
+    + '|frowns|shrugs|pauses|exhales|inhales|scoffs|chuckles|hums| glances|glances|watches|watched'
+    + ')\\b'
+    + ')',
+    'u',
+);
+
+function splitUnclosedThought(text) {
+    const src = String(text ?? '');
+    if (!src.trim()) return null;
+    const lines = src.split('\n');
+    let offset = 0;
+    let sawBlank = false;
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const isBlank = !line.trim();
+        if (isBlank) {
+            sawBlank = true;
+        } else if (i > 0 && sawBlank && SCENE_LINE_START.test(line)) {
+            const thought = src.slice(0, offset).trim();
+            const scene = src.slice(offset).trim();
+            if (thought && scene) return { thought, scene };
+            return null;
+        }
+        offset += line.length + 1;
+    }
+    return null;
 }
 
 function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false) {
@@ -289,9 +337,17 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
             const partialCloseRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*?)<\\s*\\/\\s*\\1\\b[^>]*$`, 'i');
             prepared = prepared.replace(partialCloseRx, (_, _tag, inner) => panel(inner, streaming));
 
-            // c) block that never closed — live while streaming, a finished thought otherwise
+            // c) block that never closed. While streaming it stays a live thinking panel; on a
+            //    finished reply the scene may have been written inside the block, so only the prefix
+            //    above the first scene-looking line is paneled. With no detectable scene the text is
+            //    left as prose with the marker dropped: a stray marker beats an invisible reply.
             const openOnlyRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*)$`, 'i');
-            prepared = prepared.replace(openOnlyRx, (_, _tag, inner) => panel(inner, streaming));
+            prepared = prepared.replace(openOnlyRx, (_, _tag, inner) => {
+                if (streaming) return panel(inner, true);
+                const split = splitUnclosedThought(inner);
+                if (!split) return `\n${inner.replace(/^\s+/, '')}`;
+                return `${panel(split.thought, false)}\n${split.scene}`;
+            });
 
             // d) custom prefix/suffix from Advanced Formatting when they are not one of the tags above.
             //    The configured strings are normalised the same way, so a ZWSP-laced prefix still matches.
@@ -1081,6 +1137,46 @@ function syncChatShellVisibility() {
     updateSidebarState();
 }
 
+// ── Chat scroll pinning ──────────────────────────────────────────────
+// The chat follows a streaming reply only while the reader is pinned to the bottom. Any sign of
+// intent to scroll away (wheel, touch, keyboard, scrollbar drag) releases the pin immediately —
+// even if the position is still within the threshold — because the stream keeps growing and would
+// otherwise swallow the scroll in the same frame. "Jump to Latest" is the way back.
+const SCROLL_PIN_THRESHOLD = 36;
+let chatScrollProgrammatic = false;
+
+function chatIsNearBottom(el = document.getElementById('chat')) {
+    if (!el) return true;
+    return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_PIN_THRESHOLD;
+}
+
+function setChatStickToBottom(pinned) {
+    const next = Boolean(pinned);
+    if (state.stickToBottom !== next) state.stickToBottom = next;
+    updateScrollBottomPill();
+}
+
+function chatShouldAutoFollow() {
+    return Boolean(state.stickToBottom);
+}
+
+function scrollChatToBottom(el = document.getElementById('chat')) {
+    if (!el) return;
+    chatScrollProgrammatic = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => { chatScrollProgrammatic = false; });
+}
+
+function handleChatScroll(el = document.getElementById('chat')) {
+    if (!el || chatScrollProgrammatic) return;
+    setChatStickToBottom(chatIsNearBottom(el));
+}
+
+function releaseChatPin() {
+    setChatStickToBottom(false);
+}
+// ── End chat scroll pinning ──────────────────────────────────────────
+
 function updateScrollBottomPill() {
     const chatEl = document.getElementById('chat');
     const pill = document.getElementById('rt-scroll-bottom');
@@ -1268,10 +1364,7 @@ function scheduleStreamRender() {
             const activeName = state.activeChar?.name || '';
             textEl.innerHTML = renderMessageText(state.streamingText, activeName, { streaming: true });
         }
-        const chatEl = document.getElementById('chat');
-        if (chatEl && state.stickToBottom) {
-            chatEl.scrollTop = chatEl.scrollHeight;
-        }
+        if (chatShouldAutoFollow()) scrollChatToBottom();
     });
 }
 
@@ -1575,10 +1668,11 @@ function renderChatMessages({ preserveScroll = false } = {}) {
     }
 
     chatEl.replaceChildren(frag);
-    if (preserveScroll) {
+    if (preserveScroll || !chatShouldAutoFollow()) {
+        // mid-stream re-renders keep the reader exactly where they were, even while unpinned
         chatEl.scrollTop = prevScrollTop;
     } else {
-        chatEl.scrollTop = chatEl.scrollHeight;
+        scrollChatToBottom(chatEl);
     }
     updateDialogueStyles();
     updateScrollBottomPill();
@@ -6678,14 +6772,31 @@ async function bootstrap() {
         invoke('set_window_fullscreen', { fullscreen: true }).catch(() => {});
     }
     const chatScrollEl = document.getElementById('chat');
-    chatScrollEl?.addEventListener('scroll', () => {
-        const distFromBottom = chatScrollEl.scrollHeight - chatScrollEl.scrollTop - chatScrollEl.clientHeight;
-        state.stickToBottom = distFromBottom < 36;
-        updateScrollBottomPill();
+    chatScrollEl?.addEventListener('scroll', () => handleChatScroll(chatScrollEl), { passive: true });
+    // Intent beats position: while a reply streams, the content grows every frame, so a scroll that
+    // lands back near the bottom (or gets coalesced with our own follow) must not silently re-pin.
+    chatScrollEl?.addEventListener('wheel', (event) => {
+        if (event.deltaY < 0) releaseChatPin();
     }, { passive: true });
+    let touchStartY = 0;
+    chatScrollEl?.addEventListener('touchstart', (event) => {
+        touchStartY = event.touches?.[0]?.clientY ?? 0;
+    }, { passive: true });
+    chatScrollEl?.addEventListener('touchmove', (event) => {
+        const y = event.touches?.[0]?.clientY ?? touchStartY;
+        if (y > touchStartY) releaseChatPin();
+    }, { passive: true });
+    chatScrollEl?.addEventListener('keydown', (event) => {
+        if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) releaseChatPin();
+    });
+    chatScrollEl?.addEventListener('pointerdown', (event) => {
+        // dragging the scrollbar lives at the right edge; any press there means the reader is steering
+        const rect = chatScrollEl.getBoundingClientRect();
+        if (rect.width > 0 && event.clientX >= rect.right - 18) releaseChatPin();
+    });
     document.getElementById('rt-scroll-bottom')?.addEventListener('click', () => {
         if (chatScrollEl) {
-            state.stickToBottom = true;
+            setChatStickToBottom(true);
             chatScrollEl.scrollTo({ top: chatScrollEl.scrollHeight, behavior: 'smooth' });
         }
     });
