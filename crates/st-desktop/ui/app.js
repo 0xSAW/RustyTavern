@@ -435,7 +435,13 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
     // 3) Inline HTML color overrides (<font color="..."> / <span style="color:...">) overriding Dialogue Colorizer
     const applyInlineMarkup = (str) => {
         const escaped = esc(str);
-        const withQuotes = escaped.replace(/(&quot;(?:(?!&quot;)[^\n])+?&quot;|“[^”\n]+?”)/g, '<q>$1</q>');
+        // Quotes pair by role, not by matching glyph: the first delimiter opens, the next one closes,
+        // whichever glyph it turns out to be ("…”, “…", “…”). An unmatched opener stays plain text.
+        const QUOTE_DELIM = '(?:&quot;|“|”|„)';
+        const withQuotes = escaped.replace(
+            new RegExp(`(${QUOTE_DELIM})((?:(?!${QUOTE_DELIM})[\\s\\S])+?)(${QUOTE_DELIM})`, 'g'),
+            '<q>$1$2$3</q>',
+        );
         return withQuotes
             .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
             .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
