@@ -1408,7 +1408,7 @@ function renderMessageTraceHtml(msg) {
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
     const title = `Estimated message tokens: ~${estTok}`;
-    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${getProviderIconSvg('', '')}<span>~${estTok} tok</span></span></div>`;
+    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span></span></div>`;
 }
 
 function resolveAssistantMsgSpeaker(msg) {
