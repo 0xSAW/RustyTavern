@@ -1,53 +1,61 @@
 # Third-party glyph credits
 
-All glyphs are inlined as SVG path data in `../icons.js` (no network requests, no external images).
+All glyphs are inlined as SVG path data in `../icons.js` (no network requests, no external images,
+each within the 2 KB path budget).
 
 ## Lobe Icons (MIT)
 
-Source: https://github.com/lobehub/lobe-icons — package `@lobehub/icons-static-svg` (fetched from jsDelivr on 2026-12-24).
+Source: https://github.com/lobehub/lobe-icons — package `@lobehub/icons-static-svg@1.107.0` (fetched from jsDelivr on 2026-12-25).
 License: MIT (https://github.com/lobehub/lobe-icons/blob/master/LICENSE). Copyright (c) LobeHub.
 Brand marks remain the trademarks of their owners; they are used only to identify the model/provider.
+Path data is minified with SVGO (float precision 2, or 1/0 where noted) to keep the payload small.
 
-| Icon key | Upstream file | License |
-| :-- | :-- | :-- |
-| `openai` | Lobe Icons — `openai.svg` | MIT |
-| `claude` | Lobe Icons — `claude.svg` | MIT |
-| `gemini` | Lobe Icons — `gemini.svg` | MIT |
-| `llama` | Lobe Icons — `meta.svg` | MIT |
-| `mistral` | Lobe Icons — `mistral.svg` | MIT |
-| `deepseek` | Lobe Icons — `deepseek.svg` | MIT |
-| `grok` | Lobe Icons — `xai.svg` | MIT |
-| `kimi` | Lobe Icons — `kimi.svg` | MIT |
-| `zhipu` | Lobe Icons — `chatglm.svg` | MIT |
-| `cohere` | Lobe Icons — `cohere.svg` | MIT |
-| `phi` | Lobe Icons — `microsoft.svg` | MIT |
-| `nemotron` | Lobe Icons — `nvidia.svg` | MIT |
-| `hunyuan` | Lobe Icons — `hunyuan.svg` | MIT |
-| `olmo` | Lobe Icons — `ai2.svg` | MIT |
-| `yi` | Lobe Icons — `yi.svg` | MIT |
-| `qwen` | Lobe Icons — `qwen.svg` | MIT |
-| `granite` | Lobe Icons — `ibm.svg` | MIT |
-| `groq` | Lobe Icons — `groq.svg` | MIT |
-| `openrouter` | Lobe Icons — `openrouter.svg` | MIT |
-| `vllm` | Lobe Icons — `vllm.svg` | MIT |
-| `lmstudio` | Lobe Icons — `lmstudio.svg` | MIT |
-| `together` | Lobe Icons — `together.svg` | MIT |
-| `siliconcloud` | Lobe Icons — `siliconcloud.svg` | MIT |
-| `minimax` | Lobe Icons — `minimax.svg` | MIT |
-| `doubao` | Lobe Icons — `doubao.svg` | MIT |
-| `baichuan` | Lobe Icons — `baichuan.svg` | MIT |
-| `stepfun` | Lobe Icons — `stepfun.svg` | MIT |
-| `baidu` | Lobe Icons — `baidu.svg` | MIT |
-| `bytedance` | Lobe Icons — `bytedance.svg` | MIT |
+| Icon key | Upstream file | License | Note |
+| :-- | :-- | :-- | :-- |
+| `openai` | `openai.svg` | MIT | |
+| `claude` | `claude.svg` | MIT | |
+| `gemini` | `gemini.svg` | MIT | |
+| `gemma` | `gemma.svg` | MIT | its own mark, no longer shares the Gemini sparkle |
+| `llama` | `meta.svg` | MIT | Meta infinity; also the parent mark for the Llama finetunes below |
+| `mistral` | `mistral.svg` | MIT | also the parent mark for Rocinante and WizardLM |
+| `deepseek` | `deepseek.svg` | MIT | |
+| `grok` | `xai.svg` | MIT | |
+| `kimi` | `kimi.svg` | MIT | |
+| `zhipu` | `glmv.svg` | MIT | the GLM mark; replaced `chatglm.svg`, which read as a planet |
+| `cohere` | `cohere.svg` | MIT | |
+| `phi` | `microsoft.svg` | MIT | |
+| `nemotron` | `nvidia.svg` | MIT | |
+| `hunyuan` | `hunyuan.svg` | MIT | |
+| `olmo` | `ai2.svg` | MIT | |
+| `yi` | `yi.svg` | MIT | |
+| `qwen` | `qwen.svg` | MIT | |
+| `granite` | `ibm.svg` | MIT | |
+| `falcon` | `tii.svg` | MIT | Technology Innovation Institute mark |
+| `internlm` | `internlm.svg` | MIT | minified at float precision 0 to fit the 2 KB budget |
+| `ollama` | `ollama.svg` | MIT | the Ollama server's own mark |
+| `groq` | `groq.svg` | MIT | |
+| `openrouter` | `openrouter.svg` | MIT | |
+| `vllm` | `vllm.svg` | MIT | |
+| `lmstudio` | `lmstudio.svg` | MIT | |
+| `together` | `together.svg` | MIT | |
+| `siliconcloud` | `siliconcloud.svg` | MIT | |
+| `minimax` | `minimax.svg` | MIT | |
+| `doubao` | `doubao.svg` | MIT | |
+| `baichuan` | `baichuan.svg` | MIT | |
+| `stepfun` | `stepfun.svg` | MIT | |
+| `baidu` | `baidu.svg` | MIT | |
+| `bytedance` | `bytedance.svg` | MIT | |
+
+## Families without a public mark of their own
+
+`anubis` (TheDrummer), `rocinante`, `hermes`, `dolphin`, `wizardlm` have no brand logo that belongs to
+them, so the resolver maps them onto the mark of the base model their weights are built on:
+Hermes, Dolphin and Anubis → `llama` (Meta); Rocinante and WizardLM → `mistral`. No initials, no
+letter tiles, no generic chip.
 
 ## Hand-drawn glyphs (this repository, AGPL-3.0-or-later)
 
-`huggingface`, `llama`, `kobold`, `perplexity`, `generic`, `tokenEstimate` — original simple strokes written for RustyTavern.
-
-## Monogram tiles (this repository, AGPL-3.0-or-later)
-
-`anubis`, `rocinante`, `hermes`, `dolphin`, `wizardlm`, `internlm`, `falcon` — rounded tile with the family initials;
-used only where no clean upstream logo exists.
+`huggingface`, `kobold`, `perplexity`, `generic`, `tokenEstimate` — original simple strokes written for RustyTavern.
 
 ## SillyTavern assets
 
