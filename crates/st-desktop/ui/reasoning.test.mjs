@@ -358,6 +358,23 @@ for (const [firstSceneLine, label] of [
     ok(app.stripThinkingTags('to=self*   still open') === '', 'stripThinkingTags drops an unclosed glummer thought');
 }
 
+/* ── 24. Amuse-Glummer header variants from Saw's new swipes ──── */
+{
+    const raw = 'to=selfBella (14, teen).\n    *   Think: answer.assistant to=user*Bella saw it in the mirror.';
+    const html = fmt(raw);
+    ok(hasPanel(html), 'to=self without an asterisk still opens the reasoning panel');
+    ok(visibleText(html).includes('Bella saw it in the mirror.'), 'answer after the header without opening star is visible');
+    ok(!html.includes('to=self'), 'to=self without star never leaks');
+    ok((panelBodies(html)[0] || '').includes('Think: answer.'), 'to=self without star keeps its thought');
+}
+{
+    const raw = 'to=self*   She weighs the toll.*assistant to=user*"Not today," she says.';
+    const html = fmt(raw);
+    ok(hasPanel(html), 'reasoning ending in an asterisk still shows the panel');
+    ok(visibleText(html).includes('Not today') && visibleText(html).includes('she says.'), 'answer after an asterisk-ending thought is visible');
+    ok((panelBodies(html)[0] || '').includes('She weighs the toll.'), 'asterisk-ending thought body is kept');
+}
+
 console.log(`\n${pass} assertions passed, ${failures.length} failed`);
 if (failures.length) {
     for (const fail of failures) console.log('  FAIL:', fail);
