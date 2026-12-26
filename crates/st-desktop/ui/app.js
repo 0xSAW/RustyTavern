@@ -246,12 +246,26 @@ function normalizeThinkMarkup(text) {
  * starts with `to=self*` and the answer begins after `assistant to=user*`. The template's own
  * control-token form is `<|start|>assistant to=self<|message|>…<|eom|><|start|>assistant to=user<|message|>…`.
  */
-const GLUMMER_OPEN_RX = /^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)\s*/i;
-const GLUMMER_CLOSE_RX = /(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)\s*/i;
-const GLUMMER_TRAILING_CLOSE_RX = /(?:<\|\s*(?:start|eom)?\s*\|?\s*)?(?:assistant(?:\s+to(?:=(?:u(?:s(?:e(?:r)?)?)?)?)?)?)$/i;
+const GLUMMER_OPEN_RX = /^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)?\s*/i;
+const GLUMMER_CLOSE_RX = /(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)?\s*/i;
+const GLUMMER_CLOSE_FORMS = [
+    '<|start|>assistant to=user<|message|>',
+    'assistant to=user*',
+    'assistant to=user',
+    'to=user*',
+    'to=user',
+];
 
 function stripTrailingGlummerClose(text) {
-    return String(text ?? '').replace(GLUMMER_TRAILING_CLOSE_RX, '').trimEnd();
+    const out = String(text ?? '').replace(/\s+$/, '');
+    const lower = out.toLowerCase();
+    for (const full of GLUMMER_CLOSE_FORMS) {
+        const max = Math.min(full.length - 1, out.length);
+        for (let n = max; n >= 4; n -= 1) {
+            if (lower.endsWith(full.slice(0, n))) return out.slice(0, out.length - n).trimEnd();
+        }
+    }
+    return out;
 }
 
 function parseGlummerChannels(text, streaming) {
