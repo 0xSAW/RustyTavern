@@ -169,6 +169,10 @@ pub struct AppSettings {
     #[serde(default = "default_max_context")]
     pub max_context_tokens: usize,
     pub max_tokens: u32,
+    /// Allow an anonymous HuggingFace metadata lookup when resolving a finetune's base model.
+    /// Off by default: with it off, lineage resolution stays entirely local.
+    #[serde(default)]
+    pub hf_lineage_lookup: bool,
 }
 
 fn default_max_context() -> usize {
@@ -187,6 +191,7 @@ impl Default for AppSettings {
             temperature: 0.8,
             max_context_tokens: 4096,
             max_tokens: 512,
+            hf_lineage_lookup: false,
         }
     }
 }
@@ -526,6 +531,10 @@ impl UserStore {
 
     pub fn images_dir(&self) -> PathBuf {
         self.user_root.join("images")
+    }
+
+    pub fn lineage_cache_path(&self) -> PathBuf {
+        self.user_root.join("lineage-cache.json")
     }
 
     pub fn settings_path(&self) -> PathBuf {

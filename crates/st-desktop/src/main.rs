@@ -1766,6 +1766,146 @@ fn simulate_lorebook_context(
     })
 }
 
+/// Builds the anonymous, redirect-free HuggingFace request for one model page. No API key, no
+/// cookies and no custom headers are ever attached: this is a public JSON read.
+fn build_hf_lineage_request(
+    client: &reqwest::Client,
+    model: &str,
+) -> Result<reqwest::Request, String> {
+    let id =
+        st_domain::hf_model_id(model).ok_or_else(|| "not a HuggingFace model id".to_string())?;
+    client
+        .get(format!("https://huggingface.co/api/models/{id}"))
+        .build()
+        .map_err(|err| err.to_string())
+}
+
+/// A client dedicated to the lineage lookup: 3 s timeout, no redirects (so a 3xx cannot move the
+/// request to another host), no default headers.
+fn lineage_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|err| err.to_string())
+}
+
+/// Reads at most `HF_LINEAGE_MAX_BYTES` of a response body; anything longer is treated as malformed.
+async fn read_capped_body(mut response: reqwest::Response, cap: usize) -> Option<String> {
+    let mut body: Vec<u8> = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if body.len() + chunk.len() > cap {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    if body.is_empty() {
+        return None;
+    }
+    String::from_utf8(body).ok()
+}
+
+const HF_LINEAGE_MAX_BYTES: usize = 256 * 1024;
+
+/// Public metadata read for one HuggingFace model. Returns `None` on any failure — the caller just
+/// degrades to `source: "none"`.
+async fn fetch_hf_lineage_facts(model: &str) -> Option<st_domain::HfModelFacts> {
+    let client = lineage_http_client().ok()?;
+    let request = build_hf_lineage_request(&client, model).ok()?;
+    let response = client.execute(request).await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = read_capped_body(response, HF_LINEAGE_MAX_BYTES).await?;
+    st_domain::parse_hf_model_json(&body)
+}
+
+/// Local engine metadata (llama.cpp `/props`): base model and architecture of the loaded GGUF.
+async fn probe_local_gguf_lineage(endpoint: &str) -> Option<st_domain::GgufLineage> {
+    let base = endpoint.trim().trim_end_matches('/');
+    let is_local =
+        base.contains("127.0.0.1") || base.contains("localhost") || base.contains("0.0.0.0");
+    if !is_local || !base.starts_with("http://") && !base.starts_with("https://") {
+        return None;
+    }
+    let url = if let Some(stripped) = base.strip_suffix("/v1") {
+        format!("{stripped}/props")
+    } else {
+        format!("{base}/props")
+    };
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = read_capped_body(response, HF_LINEAGE_MAX_BYTES).await?;
+    st_domain::parse_gguf_props_json(&body)
+}
+
+/// Resolves what a model was trained from: local GGUF metadata first, then a fresh cache entry, then
+/// (only when the user opted in) the public HuggingFace metadata page.
+#[tauri::command]
+async fn resolve_model_lineage(
+    state: State<'_, AppState>,
+    model: String,
+) -> Result<st_domain::LineageInfo, String> {
+    let model = model.trim().to_string();
+    if model.is_empty() {
+        return Ok(st_domain::LineageInfo {
+            source: "none".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let (settings, cache_path, mut cache) = {
+        let store = state.store.lock().map_err(map_err)?;
+        let settings = store.load_settings().map_err(map_err)?;
+        let cache_path = store.lineage_cache_path();
+        let cache = std::fs::read_to_string(&cache_path)
+            .map(|raw| st_domain::LineageCache::from_json(&raw))
+            .unwrap_or_default();
+        (settings, cache_path, cache)
+    };
+
+    let gguf = probe_local_gguf_lineage(&settings.api_endpoint).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (mut info, wants_lookup) = st_domain::resolve_lineage_local(
+        &model,
+        gguf.as_ref(),
+        &cache,
+        now,
+        settings.hf_lineage_lookup,
+    );
+    if !wants_lookup {
+        return Ok(info);
+    }
+
+    if let Some(facts) = fetch_hf_lineage_facts(&model).await {
+        st_domain::apply_hf_facts(&mut info, &facts);
+        if info.source == "hf" {
+            cache.insert(
+                &model,
+                st_domain::LineageCacheEntry {
+                    base_model: facts.base_model,
+                    architecture: facts.architecture,
+                    fetched_at: now,
+                },
+            );
+            if let Some(parent) = cache_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::write(&cache_path, cache.to_json());
+        }
+    }
+    Ok(info)
+}
+
 #[tauri::command]
 async fn list_backgrounds(state: State<'_, AppState>) -> Result<Vec<BackgroundSummary>, String> {
     run_store(&state.store, |store| {
@@ -4505,6 +4645,7 @@ fn main() {
             import_profile_bundle_json,
             preview_prompt,
             simulate_lorebook_context,
+            resolve_model_lineage,
             count_prompt_tokens,
             list_backgrounds,
             upload_background,
@@ -4776,6 +4917,25 @@ mod context_trace_tests {
             suspect_for_reply("Aria nods and turns to the window.", &probe),
             None
         );
+    }
+
+    #[test]
+    fn hf_lineage_request_is_anonymous_and_https_only() {
+        let client = lineage_http_client().expect("client builds");
+        let request =
+            build_hf_lineage_request(&client, "meta-llama/Llama-3.1-8B").expect("request builds");
+        assert_eq!(request.url().scheme(), "https");
+        assert_eq!(request.url().host_str(), Some("huggingface.co"));
+        assert_eq!(request.url().path(), "/api/models/meta-llama/Llama-3.1-8B");
+        assert_eq!(request.url().query(), None);
+        assert_eq!(
+            request.headers().len(),
+            0,
+            "the lookup must carry no header, key or cookie: {:?}",
+            request.headers()
+        );
+        assert!(build_hf_lineage_request(&client, "llama3.2").is_err());
+        assert!(build_hf_lineage_request(&client, "https://evil.example/x").is_err());
     }
 
     #[test]
