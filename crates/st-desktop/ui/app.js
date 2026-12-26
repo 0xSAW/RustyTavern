@@ -1552,8 +1552,9 @@ async function deleteSwipe(index, swipeIndex) {
         offerDeleteWholeMessage(index);
         return;
     }
+    const target = Math.min(Math.max(0, Number.isFinite(Number(swipeIndex)) ? Math.trunc(Number(swipeIndex)) : 0), total - 1);
     try {
-        state.transcript = await invokeDeleteSwipe(index, swipeIndex);
+        state.transcript = await invokeDeleteSwipe(index, target);
         renderChatMessages({ preserveScroll: true });
         refreshTokenCounter();
         showToast('Swipe deleted');
@@ -1823,7 +1824,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                     return;
                 }
                 if (btn.dataset.swipeDelete === 'others') confirmDeleteOtherSwipes(index);
-                else await deleteSwipe(index, msg.swipe_id ?? swipePos);
+                else await deleteSwipe(index, swipePos);
             });
         });
 
