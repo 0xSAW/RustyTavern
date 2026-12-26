@@ -1,15 +1,25 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="midnight">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>RustyTavern</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('rt-theme');
+        if (t === 'midnight' || t === 'onyx' || t === 'ember' || t === 'daylight') {
+          document.documentElement.dataset.theme = t;
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="icon" type="image/png" href="icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body class="ccm-sidebar-nav ccm-rework-menu ccm-clean-ui">
   <!-- Minimal Boot Screen -->
-  <div id="rt-boot-screen" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:20000;background:#080910;display:flex;align-items:center;justify-content:center;">
+  <div id="rt-boot-screen" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:20000;background:var(--ccm-page);display:flex;align-items:center;justify-content:center;">
     <div class="rt-boot-card rt-boot-simple">
       <div class="rt-boot-brand">
         <div class="rt-boot-emblem">
@@ -843,6 +853,21 @@
 
           <!-- Sub-Menu: Interface & Grid -->
           <div class="rt-set-pane" data-set-pane="ui">
+            <div class="rt-panel-section rt-set-card">
+              <div class="rt-section-title">Appearance</div>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-theme">Colour Scheme
+                  <small class="rt-set-hint">Changes surfaces, text, borders and accents across the whole app.</small>
+                </label>
+                <select id="rt-opt-theme" class="ccm-field-input">
+                  <option value="midnight">Midnight (Default)</option>
+                  <option value="onyx">Onyx (True Dark)</option>
+                  <option value="ember">Ember (Warm Dark)</option>
+                  <option value="daylight">Daylight (Light)</option>
+                </select>
+              </div>
+            </div>
+
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Workspace &amp; Navigation</div>
               <div class="ccm-ext-row">
