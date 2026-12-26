@@ -726,10 +726,27 @@ pub fn collect_stop_strings(
     stops
 }
 
+/// Muse Glimmer / Amuse-Glummer recipient channels: private `to=self` reasoning followed by the
+/// visible `assistant to=user` reply. Returns the byte offset where the answer begins, for both the
+/// streamed prose markers (`to=self*…assistant to=user*`) and the template control-token form.
+fn glummer_answer_start(text: &str) -> Option<usize> {
+    let open = Regex::new(r"^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)").ok()?;
+    let m = open.find(text)?;
+    let close = Regex::new(
+        r"(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)",
+    )
+    .ok()?;
+    let rest = &text[m.end()..];
+    close.find(rest).map(|c| m.end() + c.end())
+}
+
 /// Strips `<think>...</think>`, `<thought>...</thought>`, `<reasoning>...</reasoning>`,
 /// and optional custom reasoning delimiters from prompt history text.
 pub fn strip_reasoning_blocks(text: &str, custom_prefix: &str, custom_suffix: &str) -> String {
     let mut out = text.to_string();
+    if let Some(start) = glummer_answer_start(&out) {
+        out = out[start..].to_string();
+    }
     let mut pairs: Vec<(&str, &str)> = vec![
         ("<think>", "</think>"),
         ("<thought>", "</thought>"),
@@ -1045,6 +1062,11 @@ pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
 
 fn split_leading_reasoning(raw: &str) -> (Option<String>, &str) {
     let trimmed = raw.trim_start();
+    if let Some(start) = glummer_answer_start(trimmed) {
+        let block = trimmed[..start].to_string();
+        let rest = &trimmed[start..];
+        return (Some(block), rest);
+    }
     for (open, close) in [
         ("<think>", "</think>"),
         ("<thought>", "</thought>"),
@@ -1321,6 +1343,22 @@ Aria:"] {
         let with_think = post_process_reply("<think>\nPlan reply.\n</think>\n\nHello there!\n\n\nCut off", &fmt);
         assert_eq!(with_think, "<think>\nPlan reply.\n</think>\n\nHello there!");
         assert_eq!(strip_reasoning_blocks(&with_think, "", ""), "Hello there!");
+    }
+
+    #[test]
+    fn muse_glimmer_channels_split_reasoning_from_the_answer() {
+        let fmt = AdvancedFormattingConfig::default();
+        let raw = "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*The hall is cold.";
+        let cleaned = post_process_reply(raw, &fmt);
+        assert_eq!(cleaned, "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*\n\nThe hall is cold.");
+        assert_eq!(strip_reasoning_blocks(raw, "", ""), "The hall is cold.");
+        assert_eq!(strip_reasoning_blocks("Plain reply.", "", ""), "Plain reply.");
+
+        let tokens = "<|start|>assistant to=self<|message|>Thinking.<|eom|><|start|>assistant to=user<|message|>The hall is cold.";
+        assert_eq!(strip_reasoning_blocks(tokens, "", ""), "The hall is cold.");
+        let cleaned_tokens = post_process_reply(tokens, &fmt);
+        assert!(cleaned_tokens.ends_with("The hall is cold."));
+        assert!(cleaned_tokens.contains("Thinking."));
     }
 
     #[test]
