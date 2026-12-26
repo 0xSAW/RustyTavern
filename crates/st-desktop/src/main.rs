@@ -251,6 +251,17 @@ fn get_character(state: State<AppState>, file_name: String) -> Result<CharacterC
 }
 
 #[tauri::command]
+async fn get_character_avatar(
+    state: State<'_, AppState>,
+    file_name: String,
+) -> Result<String, String> {
+    run_store(&state.store, move |store| {
+        store.character_avatar_data_url(&file_name).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 fn save_character_card(
     state: State<AppState>,
     file_name: String,
@@ -4599,6 +4610,7 @@ fn main() {
             fetch_api_models,
             list_characters,
             get_character,
+            get_character_avatar,
             save_character_card,
             create_character,
             import_character_png,

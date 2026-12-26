@@ -526,6 +526,10 @@ impl UserStore {
         self.user_root.join("characters")
     }
 
+    pub fn character_thumb_dir(&self) -> PathBuf {
+        self.images_dir().join("character-thumbs")
+    }
+
     pub fn chats_dir(&self) -> PathBuf {
         self.user_root.join("chats")
     }
@@ -589,6 +593,7 @@ impl UserStore {
         fs::create_dir_all(self.backgrounds_dir())?;
         fs::create_dir_all(self.personas_dir())?;
         fs::create_dir_all(self.images_dir())?;
+        fs::create_dir_all(self.character_thumb_dir())?;
         fs::create_dir_all(self.machine_dir())?;
         fs::create_dir_all(self.groups_dir())?;
         self.migrate_legacy_secrets()?;
@@ -916,7 +921,7 @@ impl UserStore {
             }
             let bytes = fs::read(&path)?;
             if let Ok(card) = read_card_from_png(&bytes) {
-                let summary = summarize_character(file_name, &card, &bytes);
+                let summary = self.summarize_character(file_name, &card, &bytes);
                 store_character_summary(&path, &summary);
                 results.push(summary);
             }
@@ -932,6 +937,52 @@ impl UserStore {
         Ok(read_card_from_png(&bytes)?)
     }
 
+    /// Full-resolution avatar data URL for the character detail view. Summaries only
+    /// carry the cached thumbnail so listing the library stays small over IPC.
+    pub fn character_avatar_data_url(&self, file_name: &str) -> Result<String, StorageError> {
+        let safe_name = sanitize_segment(file_name)?;
+        let bytes = fs::read(self.characters_dir().join(safe_name))?;
+        Ok(format!("data:image/png;base64,{}", BASE64.encode(&bytes)))
+    }
+
+    /// Small JPEG thumbnail data URL for a character avatar, cached under
+    /// `images/character-thumbs/<stem>.<png-size>.jpg` and rebuilt when the PNG changes.
+    fn character_avatar_thumb_data_url(&self, file_name: &str, png_bytes: &[u8]) -> String {
+        let stem = file_name.strip_suffix(".png").unwrap_or(file_name);
+        let safe_stem = sanitize_stem(stem);
+        if safe_stem.is_empty() {
+            return format!("data:image/png;base64,{}", BASE64.encode(png_bytes));
+        }
+        let thumb_name = format!("{safe_stem}.{}.jpg", png_bytes.len());
+        let thumb_path = self.character_thumb_dir().join(&thumb_name);
+        if let Ok(cached) = fs::read(&thumb_path) {
+            if !cached.is_empty() {
+                return format!("data:image/jpeg;base64,{}", BASE64.encode(&cached));
+            }
+        }
+        match build_character_thumb(png_bytes) {
+            Some(thumb) => {
+                if fs::create_dir_all(self.character_thumb_dir()).is_ok() {
+                    let _ = atomic_write(&thumb_path, &thumb);
+                    let prefix = format!("{safe_stem}.");
+                    if let Ok(entries) = fs::read_dir(self.character_thumb_dir()) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name().to_string_lossy().into_owned();
+                            if name != thumb_name
+                                && name.starts_with(&prefix)
+                                && name.ends_with(".jpg")
+                            {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+                format!("data:image/jpeg;base64,{}", BASE64.encode(&thumb))
+            }
+            None => format!("data:image/png;base64,{}", BASE64.encode(png_bytes)),
+        }
+    }
+
     /// Updates an existing character PNG card's embedded `chara` / `ccv3` metadata in place.
     pub fn save_character(
         &self,
@@ -945,7 +996,7 @@ impl UserStore {
         atomic_write(&path, &updated_png)?;
         invalidate_character_summary(&path);
 
-        Ok(summarize_character(safe_name, card, &updated_png))
+        Ok(self.summarize_character(safe_name, card, &updated_png))
     }
 
     /// Replaces a character's portrait image while preserving embedded `chara`/`ccv3` metadata.
@@ -960,7 +1011,7 @@ impl UserStore {
         let path = self.characters_dir().join(&safe_name);
         atomic_write(&path, &updated_png)?;
         invalidate_character_summary(&path);
-        Ok(summarize_character(safe_name, &card, &updated_png))
+        Ok(self.summarize_character(safe_name, &card, &updated_png))
     }
 
     /// Toggles or sets the favorite flag stored in `card.data.extensions["fav"]`.
@@ -989,7 +1040,7 @@ impl UserStore {
         let target_path = self.characters_dir().join(&target_name);
         atomic_write(&target_path, &new_bytes)?;
         invalidate_character_summary(&target_path);
-        Ok(summarize_character(target_name, &card, &new_bytes))
+        Ok(self.summarize_character(target_name, &card, &new_bytes))
     }
 
     /// Deletes a character PNG card, optionally removes its chats, and cleans tag mappings.
@@ -1042,7 +1093,7 @@ impl UserStore {
         atomic_write(&target, png_bytes)?;
         invalidate_character_summary(&target);
 
-        Ok(summarize_character(safe_name, &card, png_bytes))
+        Ok(self.summarize_character(safe_name, &card, png_bytes))
     }
 
     /// Imports a JSON character card using `base_png` as its portrait image.
@@ -1067,7 +1118,7 @@ impl UserStore {
         let target = self.characters_dir().join(&safe_name);
         atomic_write(&target, &encoded)?;
         invalidate_character_summary(&target);
-        Ok(summarize_character(safe_name, card, &encoded))
+        Ok(self.summarize_character(safe_name, card, &encoded))
     }
 
     /// Returns raw PNG bytes or serialized V3 JSON for exporting a character card.
@@ -2107,7 +2158,46 @@ fn invalidate_character_summary(path: &Path) {
     }
 }
 
+const CHARACTER_THUMB_WIDTH: u32 = 384;
+const CHARACTER_THUMB_QUALITY: u8 = 80;
+
+fn build_character_thumb(png_bytes: &[u8]) -> Option<Vec<u8>> {
+    let img = image::load_from_memory(png_bytes).ok()?;
+    let (width, height) = (img.width(), img.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let target_w = width.min(CHARACTER_THUMB_WIDTH);
+    let target_h = ((height as u64 * target_w as u64) / width as u64).max(1) as u32;
+    let resized = if target_w < width {
+        img.thumbnail(target_w, target_h)
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut out);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
+        &mut cursor,
+        CHARACTER_THUMB_QUALITY,
+    );
+    encoder.encode_image(&rgb).ok()?;
+    Some(out)
+}
+
+impl UserStore {
+    fn summarize_character(
+        &self,
+        file_name: String,
+        card: &CharacterCard,
+        png_bytes: &[u8],
+    ) -> CharacterSummary {
+        summarize_character(self, file_name, card, png_bytes)
+    }
+}
+
 fn summarize_character(
+    store: &UserStore,
     file_name: String,
     card: &CharacterCard,
     png_bytes: &[u8],
@@ -2131,6 +2221,7 @@ fn summarize_character(
         .as_ref()
         .is_some_and(|b| !b.entries.is_empty());
 
+    let avatar_data_url = store.character_avatar_thumb_data_url(&file_name, png_bytes);
     CharacterSummary {
         file_name,
         name: card.data.name.clone(),
@@ -2138,7 +2229,7 @@ fn summarize_character(
         first_mes: card.data.first_mes.clone(),
         tags: card.data.tags.clone(),
         spec: card.spec,
-        avatar_data_url: format!("data:image/png;base64,{}", BASE64.encode(png_bytes)),
+        avatar_data_url,
         fav,
         creator: card.data.creator.clone(),
         character_version: card.data.character_version.clone(),
@@ -3107,7 +3198,13 @@ mod tests {
 
         let listed = store.list_characters().unwrap();
         assert_eq!(listed.len(), 1);
-        assert!(listed[0].avatar_data_url.starts_with("data:image/png;base64,"));
+        assert!(listed[0].avatar_data_url.starts_with("data:image/"));
+        let full_avatar = store.character_avatar_data_url(&created.file_name).unwrap();
+        assert!(full_avatar.starts_with("data:image/png;base64,"));
+        assert!(
+            listed[0].avatar_data_url.len() < full_avatar.len() + 64,
+            "summary carries a thumbnail, not the full PNG"
+        );
         assert!(
             character_summary_is_cached(&card_path),
             "summary memoized for this card"
@@ -3134,6 +3231,48 @@ mod tests {
         assert_eq!(after_external[0].name, "Wren II");
         assert_eq!(after_external[0].description, "Changed outside.");
 
+        let _ = fs::remove_dir_all(temp_root);
+    }
+
+
+    #[test]
+    fn character_thumbnail_is_small_and_reused_from_disk() {
+        use image::ImageEncoder as _;
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_char_thumb_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+        let (w, h) = (600u32, 1200u32);
+        let mut base = image::RgbImage::new(w, h);
+        for (x, y, px) in base.enumerate_pixels_mut() {
+            let n = (x.wrapping_mul(7919) ^ y.wrapping_mul(104729)) as u8;
+            *px = image::Rgb([n, n.wrapping_mul(3), n.wrapping_add(97)]);
+        }
+        let mut png = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut png)
+            .write_image(base.as_raw(), w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let card = CharacterCard::new("Iris", "Pilot.", "Hi!", CardSpec::V3).unwrap();
+        let created = store.create_character_png(&png, &card).unwrap();
+        assert!(created.avatar_data_url.starts_with("data:image/jpeg;base64,"));
+        let thumb_bytes = BASE64
+            .decode(created.avatar_data_url.trim_start_matches("data:image/jpeg;base64,"))
+            .unwrap();
+        let decoded = image::load_from_memory(&thumb_bytes).unwrap();
+        assert!(decoded.width() <= 384);
+        assert!(decoded.height() <= 768);
+        assert!(
+            thumb_bytes.len() * 4 < png.len(),
+            "thumbnail ({} bytes) should be far smaller than the PNG ({} bytes)",
+            thumb_bytes.len(),
+            png.len()
+        );
+        let full = store.character_avatar_data_url(&created.file_name).unwrap();
+        assert!(full.starts_with("data:image/png;base64,"));
+        let listed = store.list_characters().unwrap();
+        assert_eq!(listed[0].avatar_data_url, created.avatar_data_url);
+        assert!(store.character_thumb_dir().exists());
         let _ = fs::remove_dir_all(temp_root);
     }
 

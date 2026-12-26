@@ -120,6 +120,7 @@ const state = {
     gridSelectedChars: new Set(),
     selectedChar: null,
     selectedCard: null,
+    selectedAvatarFull: null,
     selectedPersonaId: null,
     charChats: null,
     charGallery: null,
@@ -3699,7 +3700,7 @@ function wireContainerEvents() {
             if (state.gridSelectedChars.has(fileName)) state.gridSelectedChars.delete(fileName);
             else state.gridSelectedChars.add(fileName);
             updateGridBulkBar();
-            renderGrid();
+            refreshCharCard(char);
             return;
         }
 
@@ -3708,7 +3709,7 @@ function wireContainerEvents() {
             e.stopPropagation();
             const updated = await invoke('set_character_favorite', { fileName, fav: !char.fav });
             Object.assign(char, updated);
-            renderGrid();
+            refreshCharCard(char);
             return;
         }
         if (e.target.closest('.ccm-card-quick-edit')) {
@@ -3761,6 +3762,7 @@ function wireContainerEvents() {
             clearAvatarColorCache(updated.file_name, AUTHOR_TYPE.CHAR);
             await refreshCharacters();
             state.selectedChar = state.characters.find(c => c.file_name === updated.file_name) || updated;
+            state.selectedAvatarFull = await invoke('get_character_avatar', { fileName: updated.file_name }).catch(() => null);
             showToast('Character image updated ✓');
             renderDetailLeft();
             if (state.activeChar?.file_name === updated.file_name) {
@@ -3809,6 +3811,20 @@ function wireContainerEvents() {
     document.getElementById('ccm-lb-close').addEventListener('click', closeLightbox);
     document.getElementById('ccm-lb-prev').addEventListener('click', () => stepLightbox(-1));
     document.getElementById('ccm-lb-next').addEventListener('click', () => stepLightbox(1));
+
+    const gridScroller = document.getElementById('ccm-grid-scroll');
+    gridScroller?.addEventListener('scroll', scheduleCharGridWindow, { passive: true });
+    let gridResizeTimer = 0;
+    window.addEventListener('resize', () => {
+        clearTimeout(gridResizeTimer);
+        gridResizeTimer = setTimeout(() => {
+            if (state.gridMode !== MODE.CHARS) return;
+            if (!document.getElementById('ccm-fs')?.classList.contains('ccm-open')) return;
+            gridView.rowH = 0;
+            gridView.rowHCols = 0;
+            renderGrid();
+        }, 150);
+    });
 }
 
 const navBackStack = [];
@@ -4192,6 +4208,7 @@ function closeManager() {
     state.charGallery = null;
     state.charChats = null;
     state.selectedCard = null;
+    state.selectedAvatarFull = null;
     state.lightboxItems = [];
     updateSidebarState();
 }
@@ -4251,6 +4268,7 @@ async function goToDetail(char, { edit = false, tab = null, skipHistory = false 
     buildContainer();
     state.selectedChar = char;
     state.selectedCard = await invoke('get_character', { fileName: char.file_name });
+    state.selectedAvatarFull = null;
     state.currentView = VIEW.DETAIL;
     state.currentTab = tab || (edit ? TAB.INFO : TAB.CHATS);
     state.editMode = Boolean(edit);
@@ -4263,13 +4281,18 @@ async function goToDetail(char, { edit = false, tab = null, skipHistory = false 
     showView('ccm-view-detail');
     renderDetailView();
 
-    const [chats, gallery] = await Promise.all([
+    const [chats, gallery, fullAvatar] = await Promise.all([
         invoke('list_chats', { characterFile: char.file_name }),
         invoke('get_character_gallery', { fileName: char.file_name }),
+        invoke('get_character_avatar', { fileName: char.file_name }).catch(() => null),
     ]);
     if (state.currentView !== VIEW.DETAIL || state.selectedChar?.file_name !== char.file_name) return;
     state.charChats = chats;
     state.charGallery = gallery;
+    if (fullAvatar) {
+        state.selectedAvatarFull = fullAvatar;
+        renderDetailLeft();
+    }
     renderDetailTabs();
     renderDetailTabPanel();
 }
@@ -4465,6 +4488,202 @@ function renderTagbar() {
     });
 }
 
+
+// ─── Character grid: pooled cards + row windowing ─────────────────
+
+const GRID_VIRTUALIZE_MIN = 120;
+const GRID_OVERSCAN_ROWS = 2;
+const charCardPool = new Map();
+const gridView = {
+    items: [],
+    ctx: null,
+    cols: 4,
+    startRow: 0,
+    endRow: -1,
+    rowH: 0,
+    rowHCols: 0,
+    placeholders: [],
+};
+
+function charCardContext(char) {
+    const prefs = getPrefs();
+    const cols = prefs.columns || 4;
+    const compactMeta = cols >= 10;
+    const tags = compactMeta ? [] : getCharTags(char, gridView.ctx?.tagById || null).slice(0, 3);
+    const rawDesc = char.description || char.personality || char.first_mes || '';
+    const desc = (!compactMeta && prefs.show_desc !== false)
+        ? truncate(cleanCardPreview(substituteCardMacros(rawDesc, char.name)), 105)
+        : '';
+    const isActive = state.activeChar?.file_name === char.file_name;
+    const isSel = state.gridSelectMode && state.gridSelectedChars.has(char.file_name);
+    const overlay = Boolean(prefs.overlay_style);
+    const sig = JSON.stringify([
+        char.name, char.avatar_data_url || '', Boolean(char.fav), Boolean(char.has_lorebook), char.linked_world || '',
+        isActive, isSel, state.gridSelectMode, overlay, desc,
+        tags.map(t => [t.id, t.name, t.color || '', t.color2 || '', t.border_color || '']),
+    ]);
+    return { isActive, isSel, tags, desc, overlay, sig };
+}
+
+function applyCharCardContent(el, char, ctx) {
+    el.className = 'ccm-card'
+        + (ctx.isActive ? ' ccm-card-active' : '')
+        + (ctx.isSel ? ' ccm-card-selected' : '')
+        + (ctx.overlay ? ' ccm-card-ov' : '');
+    el.tabIndex = 0;
+    el.dataset.file = char.file_name;
+    el.innerHTML = `
+        <div class="ccm-card-img-w">
+            <img class="ccm-card-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" loading="lazy" decoding="async" draggable="false" />
+            <div class="ccm-card-grad"></div>
+            ${ctx.isActive ? '<span class="ccm-badge">Active</span>' : ''}
+            ${(char.has_lorebook || char.linked_world) ? '<span class="ccm-badge-lore" title="Has Lorebook">📖</span>' : ''}
+            ${state.gridSelectMode
+                ? `<span class="ccm-select-check ${ctx.isSel ? 'ccm-select-checked' : ''}">${ctx.isSel ? '✓' : ''}</span>`
+                : `<div class="ccm-card-actions">
+                       <button class="ccm-card-fav ${char.fav ? 'ccm-fav-on' : ''}" title="${char.fav ? 'Unfavorite' : 'Favorite'}">★</button>
+                       <button class="ccm-card-act ccm-card-quick-edit" title="Edit character">✎</button>
+                       <button class="ccm-card-act ccm-card-act-del ccm-card-quick-del" title="Delete character">🗑️</button>
+                   </div>`}
+        </div>
+        <div class="ccm-card-info">
+            <h3 class="ccm-card-name">${esc(char.name)}</h3>
+            ${ctx.desc ? `<p class="ccm-card-desc">${esc(ctx.desc)}</p>` : ''}
+            ${ctx.tags.length ? `<div class="ccm-card-tags">${ctx.tags.map(t => `<span class="ccm-tag" style="${tagStyleAttr(t)}">${esc(t.name)}</span>`).join('')}</div>` : ''}
+        </div>
+    `;
+}
+
+function pooledCharCard(char) {
+    const ctx = charCardContext(char);
+    let entry = charCardPool.get(char.file_name);
+    if (!entry) {
+        entry = { el: document.createElement('article'), sig: '' };
+        charCardPool.set(char.file_name, entry);
+    }
+    if (entry.sig !== ctx.sig) {
+        applyCharCardContent(entry.el, char, ctx);
+        entry.sig = ctx.sig;
+    }
+    return entry;
+}
+
+function refreshCharCard(char) {
+    if (!char || state.gridMode !== MODE.CHARS) return;
+    const entry = charCardPool.get(char.file_name);
+    if (!entry) return;
+    const ctx = charCardContext(char);
+    if (entry.sig === ctx.sig) return;
+    applyCharCardContent(entry.el, char, ctx);
+    entry.sig = ctx.sig;
+}
+
+function gridPlaceholder(idx) {
+    let ph = gridView.placeholders[idx];
+    if (!ph) {
+        ph = document.createElement('div');
+        ph.className = 'ccm-card ccm-card-ph';
+        ph.setAttribute('aria-hidden', 'true');
+        gridView.placeholders[idx] = ph;
+    }
+    return ph;
+}
+
+function pruneCharCardPool() {
+    if (charCardPool.size <= 900) return;
+    for (const [key, entry] of charCardPool) {
+        if (!entry.el.isConnected) charCardPool.delete(key);
+    }
+}
+
+function gridRowHeight(scroller, cols) {
+    if (gridView.rowH > 0) return gridView.rowH;
+    const cw = scroller.clientWidth || 0;
+    if (cw <= 0) return 0;
+    const gap = cols >= 10 ? 8 : cols >= 7 ? 11 : 16;
+    const cardW = Math.max(120, (cw - 48 - gap * (cols - 1)) / cols);
+    return Math.round(cardW * 4 / 3 + 108 + gap);
+}
+
+function measureCharRowHeight(grid, cols) {
+    const cards = grid.querySelectorAll('.ccm-card:not(.ccm-card-ph)');
+    if (!cards.length) return 0;
+    let max = 0;
+    for (let i = 0; i < Math.min(cards.length, cols); i++) {
+        const h = cards[i].getBoundingClientRect().height;
+        if (h > max) max = h;
+    }
+    if (max <= 0) return 0;
+    const gap = parseFloat(getComputedStyle(grid).rowGap) || 16;
+    return max + gap;
+}
+
+function computeCharGridWindow(scroller, cols, count) {
+    const rowCount = Math.max(1, Math.ceil(count / cols));
+    const rowH = gridRowHeight(scroller, cols);
+    if (!rowH) return { startRow: 0, endRow: rowCount - 1, rowH: 0 };
+    const top = Math.max(0, scroller.scrollTop || 0);
+    const viewH = scroller.clientHeight || 900;
+    let startRow = Math.max(0, Math.floor(top / rowH) - GRID_OVERSCAN_ROWS);
+    let endRow = Math.min(rowCount - 1, Math.ceil((top + viewH) / rowH) + GRID_OVERSCAN_ROWS);
+    if (startRow > endRow) startRow = endRow;
+    return { startRow, endRow, rowH };
+}
+
+function renderCharGridChildren(grid) {
+    const items = gridView.items;
+    const cols = gridView.cols;
+    if (gridView.rowH > 0) {
+        const gap = parseFloat(getComputedStyle(grid).rowGap) || 16;
+        grid.style.setProperty('--ccm-card-h', `${Math.max(40, Math.round(gridView.rowH - gap))}px`);
+    }
+    const frag = document.createDocumentFragment();
+    for (let idx = 0; idx < items.length; idx++) {
+        const row = Math.floor(idx / cols);
+        if (gridView.rowH > 0 && (row < gridView.startRow || row > gridView.endRow)) {
+            frag.appendChild(gridPlaceholder(idx));
+        } else {
+            frag.appendChild(pooledCharCard(items[idx]).el);
+        }
+    }
+    grid.replaceChildren(frag);
+}
+
+function patchCharGridWindow(grid) {
+    const items = gridView.items;
+    const cols = gridView.cols;
+    for (let idx = 0; idx < items.length; idx++) {
+        const row = Math.floor(idx / cols);
+        const visible = gridView.rowH <= 0 || (row >= gridView.startRow && row <= gridView.endRow);
+        const want = visible ? pooledCharCard(items[idx]).el : gridPlaceholder(idx);
+        const cur = grid.children[idx];
+        if (cur !== want) {
+            if (cur) grid.replaceChild(want, cur);
+            else grid.appendChild(want);
+        }
+    }
+    while (grid.children.length > items.length) grid.lastElementChild.remove();
+}
+
+let charGridRaf = 0;
+function updateCharGridWindow() {
+    charGridRaf = 0;
+    if (state.gridMode !== MODE.CHARS) return;
+    const grid = document.getElementById('ccm-grid');
+    const scroller = document.getElementById('ccm-grid-scroll');
+    if (!grid || !scroller || gridView.rowH <= 0 || !gridView.items.length) return;
+    const { startRow, endRow, rowH } = computeCharGridWindow(scroller, gridView.cols, gridView.items.length);
+    if (!rowH || (startRow === gridView.startRow && endRow === gridView.endRow)) return;
+    gridView.startRow = startRow;
+    gridView.endRow = endRow;
+    patchCharGridWindow(grid);
+}
+
+function scheduleCharGridWindow() {
+    if (charGridRaf) return;
+    charGridRaf = requestAnimationFrame(updateCharGridWindow);
+}
+
 function renderGrid() {
     const grid = document.getElementById('ccm-grid');
     if (!grid) return;
@@ -4508,6 +4727,8 @@ function renderGrid() {
             `;
             frag.appendChild(card);
         }
+        gridView.items = [];
+        gridView.rowH = 0;
         grid.replaceChildren(frag);
         return;
     }
@@ -4549,6 +4770,8 @@ function renderGrid() {
             `;
             frag.appendChild(card);
         }
+        gridView.items = [];
+        gridView.rowH = 0;
         grid.replaceChildren(frag);
         return;
     }
@@ -4559,51 +4782,46 @@ function renderGrid() {
     document.getElementById('ccm-grid-count').textContent = chars.length !== total ? `${chars.length} / ${total}` : `${chars.length}`;
 
     if (!chars.length) {
+        gridView.items = [];
+        gridView.rowH = 0;
+        gridView.placeholders.length = 0;
         grid.innerHTML = `<div class="ccm-empty"><p>No matches</p></div>`;
         return;
     }
 
-        const compactMeta = (prefs.columns || 4) >= 10;
-    const frag = document.createDocumentFragment();
-    for (const char of chars) {
-        const isActive = state.activeChar?.file_name === char.file_name;
-        const isSel = state.gridSelectMode && state.gridSelectedChars.has(char.file_name);
-        const tags = compactMeta ? [] : getCharTags(char, tagById).slice(0, 3);
-        const rawDesc = char.description || char.personality || char.first_mes || '';
-        const showDesc = prefs.show_desc !== false;
-        const desc = (!compactMeta && showDesc)
-            ? truncate(cleanCardPreview(substituteCardMacros(rawDesc, char.name)), 105)
-            : '';
-        const card = document.createElement('article');
-        card.className = 'ccm-card'
-            + (isActive ? ' ccm-card-active' : '')
-            + (isSel ? ' ccm-card-selected' : '')
-            + (prefs.overlay_style ? ' ccm-card-ov' : '');
-        card.tabIndex = 0;
-        card.dataset.file = char.file_name;
-        card.innerHTML = `
-            <div class="ccm-card-img-w">
-                <img class="ccm-card-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" loading="lazy" decoding="async" draggable="false" />
-                <div class="ccm-card-grad"></div>
-                ${isActive ? '<span class="ccm-badge">Active</span>' : ''}
-                ${(char.has_lorebook || char.linked_world) ? '<span class="ccm-badge-lore" title="Has Lorebook">📖</span>' : ''}
-                ${state.gridSelectMode
-                    ? `<span class="ccm-select-check ${isSel ? 'ccm-select-checked' : ''}">${isSel ? '✓' : ''}</span>`
-                    : `<div class="ccm-card-actions">
-                           <button class="ccm-card-fav ${char.fav ? 'ccm-fav-on' : ''}" title="${char.fav ? 'Unfavorite' : 'Favorite'}">★</button>
-                           <button class="ccm-card-act ccm-card-quick-edit" title="Edit character">✎</button>
-                           <button class="ccm-card-act ccm-card-act-del ccm-card-quick-del" title="Delete character">🗑️</button>
-                       </div>`}
-            </div>
-            <div class="ccm-card-info">
-                <h3 class="ccm-card-name">${esc(char.name)}</h3>
-                ${desc ? `<p class="ccm-card-desc">${esc(desc)}</p>` : ''}
-                ${tags.length ? `<div class="ccm-card-tags">${tags.map(t => `<span class="ccm-tag" style="${tagStyleAttr(t)}">${esc(t.name)}</span>`).join('')}</div>` : ''}
-            </div>
-        `;
-        frag.appendChild(card);
+    const scroller = document.getElementById('ccm-grid-scroll');
+    const cols = prefs.columns || 4;
+    if (gridView.rowHCols !== cols) {
+        gridView.rowH = 0;
+        gridView.rowHCols = cols;
     }
-    grid.replaceChildren(frag);
+    gridView.items = chars;
+    gridView.ctx = { tagById };
+    gridView.cols = cols;
+    gridView.placeholders.length = chars.length;
+    gridView.rowH = chars.length >= GRID_VIRTUALIZE_MIN && scroller ? gridRowHeight(scroller, cols) : 0;
+    if (gridView.rowH > 0) {
+        const win = computeCharGridWindow(scroller, cols, chars.length);
+        gridView.startRow = win.startRow;
+        gridView.endRow = win.endRow;
+    } else {
+        gridView.startRow = 0;
+        gridView.endRow = Math.ceil(chars.length / cols) - 1;
+    }
+    renderCharGridChildren(grid);
+    pruneCharCardPool();
+    if (gridView.rowH > 0) {
+        updateCharGridWindow();
+        requestAnimationFrame(() => {
+            if (gridView.items !== chars) return;
+            const measured = measureCharRowHeight(grid, gridView.cols);
+            if (measured > 0 && Math.abs(measured - gridView.rowH) > 12) {
+                gridView.rowH = measured;
+                renderCharGridChildren(grid);
+                scheduleCharGridWindow();
+            }
+        });
+    }
 }
 
 // ─── Detail View ─────────────────────────────────────────────────
@@ -4628,7 +4846,7 @@ function renderDetailLeft() {
 
     left.innerHTML = `
         <div class="ccm-pv-hero">
-            <img class="ccm-pv-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" draggable="false" />
+            <img class="ccm-pv-img" src="${state.selectedAvatarFull || char.avatar_data_url}" alt="${esc(char.name)}" draggable="false" />
             <button id="ccm-pv-change-img" class="ccm-pv-img-btn">🖼️ Change Image</button>
         </div>
         <div class="ccm-pv-sidebar-body">
