@@ -80,14 +80,61 @@ const LOBE_INNER = {
     internlm: `<path d="m6 20 2-1h2l2 1h4l2-1h2l1 1h1v2h-2l-2-1-1 1h-3l-1 1-1-1H6z"/><path d="M13 23q-6-2-7-1H5v-3q2-1 9 1l-1 1q-5-2-7-1v1z"/><path d="m13 23 8-1v-1q-2-1-8 1v-1q7-2 8-1h1v3h-1q-1-1-8 1m5-8h-1v1h1zm-7 1H9v1z"/><path d="m13 20-1-1-4-2-1-3-1-3 3-3h5l7 2-1 3v3q-1 3-4 3zm-6-9 1 3 1 3q0 2 3 2h4q2 0 3-3v-3l1-2-3-3h-3q-6-1-7 3"/><path d="M20 11v1zV9l-2-3h-1l-4-1H9L8 6 6 9v1l1 3v-2l2-2h6l2-1z"/><path d="M1 10h3l1-1V8l1-1h2L7 8l-2 2v1H4l-1 1H1zm3-5H3v1H2h1l1 1h1l1-1 1-1H5z"/><path d="M2 12H0h1V9v1h2l2-2 3-2 1 1H8L6 9v1l-2 2zm-1 0 3-1 2-2 1-2-2 1-2 2H1z"/><path d="M2 12H1l3-1 2-2v1-1 1l-2 2zm4-4L3 7l1-2v1h6-1L5 5H4L3 4v1L2 7zm6 7-1-2-2-1h1zm3 0 2-2h1l-2 1zm1-12V2l-2-1-3 1v2z"/><path d="M8 15H6v-3h1-2v3l1 1h1zm14-3h-1v1h1zv2h-1v-1h-1l1 1v1h1l1-1v-3m-5-8-1-1-2-1-3 1-1 1v2h2l1 1h2l1-1zm-5-2 2-1 1 1 1 1v1l-3-1h-2zm4 2h-4v1zm0 1"/>`,
 };
 
+// Brand colours tuned for the dark bubble surface (#14161f): every entry clears 3:1 contrast
+// there. Icons keep "currentColor" as their fill and take the hue from an inline style, so a
+// caller that wants a neutral glyph (the token-estimate pill, an unknown model) is unaffected.
+const BRAND_COLORS = {
+    openai: '#10a37f',
+    claude: '#d97757',
+    gemini: '#a78bfa',
+    gemma: '#4c8df6',
+    llama: '#5b8cff',
+    mistral: '#ff7a1a',
+    deepseek: '#6b8afd',
+    grok: '#dfe3f2',
+    kimi: '#a08cff',
+    zhipu: '#3f8cff',
+    cohere: '#ff8a7a',
+    phi: '#38bdf8',
+    nemotron: '#76b900',
+    hunyuan: '#4d8dff',
+    olmo: '#ff8f6b',
+    yi: '#2dd4bf',
+    qwen: '#a78bfa',
+    granite: '#6ea8ff',
+    falcon: '#e0a84f',
+    internlm: '#f0a05a',
+    ollama: '#e6e8f2',
+    groq: '#f55036',
+    openrouter: '#8b93ff',
+    vllm: '#fbbf24',
+    lmstudio: '#5eead4',
+    together: '#ff6b8a',
+    siliconcloud: '#9d7bff',
+    minimax: '#f472b6',
+    doubao: '#4d9fff',
+    baichuan: '#fb923c',
+    stepfun: '#22d3ee',
+    baidu: '#7c9cff',
+    bytedance: '#38bdf8',
+    huggingface: '#ffd21f',
+    kobold: '#34d399',
+    perplexity: '#2dd4bf',
+};
+
+function colorStyle(key) {
+    const color = BRAND_COLORS[key];
+    return color ? ` style="color:${color}"` : '';
+}
+
 function fillSvg(key, inner) {
-    return `<svg class="rt-prov-svg rt-prov-${key}" viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true">${inner}</svg>`;
+    return `<svg class="rt-prov-svg rt-prov-${key}" viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor"${colorStyle(key)} aria-hidden="true">${inner}</svg>`;
 }
 
 const BRAND_SVGS = {
-    huggingface: `<svg class="rt-prov-svg rt-prov-hf" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1" fill="currentColor"/><circle cx="15" cy="10" r="1" fill="currentColor"/><path d="M8.5 14.5c1 1.6 6 1.6 7 0"/></svg>`,
-    kobold: `<svg class="rt-prov-svg rt-prov-kobold" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l3 4 4-2 4 2 3-4-1 7c0 4.5-2.7 8-6 9-3.3-1-6-4.5-6-9L5 5z"/><circle cx="9.5" cy="12" r="1" fill="currentColor"/><circle cx="14.5" cy="12" r="1" fill="currentColor"/></svg>`,
-    perplexity: `<svg class="rt-prov-svg rt-prov-perplexity" viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M5 6l7 6 7-6M5 18l7-6 7 6M4 12h16"/></svg>`,
+    huggingface: `<svg class="rt-prov-svg rt-prov-hf" viewBox="0 0 24 24" width="1em" height="1em"${colorStyle('huggingface')} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1" fill="currentColor"/><circle cx="15" cy="10" r="1" fill="currentColor"/><path d="M8.5 14.5c1 1.6 6 1.6 7 0"/></svg>`,
+    kobold: `<svg class="rt-prov-svg rt-prov-kobold" viewBox="0 0 24 24" width="1em" height="1em"${colorStyle('kobold')} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l3 4 4-2 4 2 3-4-1 7c0 4.5-2.7 8-6 9-3.3-1-6-4.5-6-9L5 5z"/><circle cx="9.5" cy="12" r="1" fill="currentColor"/><circle cx="14.5" cy="12" r="1" fill="currentColor"/></svg>`,
+    perplexity: `<svg class="rt-prov-svg rt-prov-perplexity" viewBox="0 0 24 24" width="1em" height="1em"${colorStyle('perplexity')} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v20M5 6l7 6 7-6M5 18l7-6 7 6M4 12h16"/></svg>`,
     generic: `<svg class="rt-prov-svg" viewBox="0 0 16 16" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5"/><path d="M6 1v3M10 1v3M6 12v3M10 12v3M1 6h3M1 10h3M12 6h3M12 10h3"/></svg>`,
     ...Object.fromEntries(Object.entries(LOBE_INNER).map(([key, inner]) => [key, fillSvg(key, inner)])),
 };
@@ -172,10 +219,90 @@ export function getProviderIconSvg(provider = '', model = '') {
 
     const p = String(provider || '').toLowerCase();
     const m = String(model || '').toLowerCase();
-    const key = matchRules(FAMILY_RULES, m) || matchRules(PROVIDER_RULES, p) || 'generic';
+    const lineage = lineageByModel.get(model === '' ? '' : String(model));
+    const key = (lineage && lineage.family)
+        || matchRules(FAMILY_RULES, m)
+        || (lineage && (matchRules(FAMILY_RULES, lineage.base) || matchRules(FAMILY_RULES, lineage.org)))
+        || matchRules(PROVIDER_RULES, p)
+        || 'generic';
     const svg = BRAND_SVGS[key] || BRAND_SVGS.generic;
     iconCache.set(cacheKey, svg);
     return svg;
+}
+
+/* ── Lineage ──────────────────────────────────────────────────────────────────────────────────
+ * HOME-4's `resolve_model_lineage` command reports the base model a finetune declares. The lookup
+ * is async, so the first paint uses the family rules and `primeModelLineage` fills a per-model
+ * cache; once it lands the icon cache for that model is dropped and the next render picks up the
+ * base model's mark. Nothing here runs on every render: one lookup per model id, ever.
+ * ------------------------------------------------------------------------------------------- */
+
+const lineageByModel = new Map();   // model id → { family, base, org, architecture, source } | null
+const lineageInflight = new Map();  // model id → Promise
+
+function familyFromLineage(res) {
+    if (!res || typeof res !== 'object') return null;
+    const base = String(res.base_model || '').toLowerCase();
+    const org = String(res.base_org || '').toLowerCase();
+    const arch = String(res.architecture || '').toLowerCase();
+    return matchRules(FAMILY_RULES, base)
+        || matchRules(FAMILY_RULES, org)
+        || matchRules(FAMILY_RULES, arch)
+        || null;
+}
+
+function recordLineage(model, res) {
+    const record = res && typeof res === 'object'
+        ? {
+            family: familyFromLineage(res),
+            base: String(res.base_model || '').toLowerCase(),
+            org: String(res.base_org || '').toLowerCase(),
+            architecture: String(res.architecture || '').toLowerCase(),
+            source: res.source || 'none',
+        }
+        : null;
+    lineageByModel.set(model, record);
+    lineageInflight.delete(model);
+    for (const key of [...iconCache.keys()]) {
+        if (key.endsWith(`\u0000${model}`)) iconCache.delete(key);
+    }
+    return record ? record.family : null;
+}
+
+/** The cached lineage family for a model id, or null when unknown / not looked up yet. */
+export function getModelLineageFamily(model) {
+    const record = lineageByModel.get(String(model || ''));
+    return record ? record.family : null;
+}
+
+/**
+ * Asks the backend for a model's base model once per model id and caches the derived family.
+ * `invoke` is the Tauri bridge; without one (browser mode, tests) this is a no-op that resolves
+ * to null and leaves the name-based rules in charge. A failed lookup caches null and degrades to
+ * today's behaviour.
+ */
+export function primeModelLineage(model, invoke) {
+    const id = String(model || '');
+    if (!id) return Promise.resolve(null);
+    if (lineageByModel.has(id)) {
+        const record = lineageByModel.get(id);
+        return Promise.resolve(record ? record.family : null);
+    }
+    if (lineageInflight.has(id)) return lineageInflight.get(id);
+    if (typeof invoke !== 'function') {
+        lineageByModel.set(id, null);
+        return Promise.resolve(null);
+    }
+    const pending = Promise.resolve()
+        .then(() => invoke('resolve_model_lineage', { model: id }))
+        .then((res) => recordLineage(id, res))
+        .catch(() => {
+            lineageByModel.set(id, null);
+            lineageInflight.delete(id);
+            return null;
+        });
+    lineageInflight.set(id, pending);
+    return pending;
 }
 
 /** Exposed for the icon test harness: family keys with a dedicated glyph. */
@@ -185,3 +312,6 @@ export const MODEL_ICON_KEYS = Object.keys(BRAND_SVGS);
 export function getIconCacheSize() {
     return iconCache.size;
 }
+
+/** Exposed for the icon test harness: every brand colour, so contrast can be checked. */
+export const BRAND_COLOR_MAP = Object.freeze({ ...BRAND_COLORS });

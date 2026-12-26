@@ -46,6 +46,15 @@ Path data is minified with SVGO (float precision 2, or 1/0 where noted) to keep 
 | `baidu` | `baidu.svg` | MIT | |
 | `bytedance` | `bytedance.svg` | MIT | |
 
+## Brand colours
+
+The fill stays `currentColor`; each brand carries an inline `style="color:#rrggbb"` from the
+`BRAND_COLORS` map in `../icons.js`, tuned for the dark bubble surface (`#14161f`) and asserted at
+3:1 contrast or better in `icons.test.mjs`. The generic chip and the token-estimate pill carry no
+colour and remain neutral. Colours were chosen to match each brand's own palette where it has one
+(OpenAI green, Anthropic clay, Meta blue, Mistral orange, NVIDIA green, IBM blue, Hugging Face
+yellow, …) and are a design choice, not part of the mark's licence.
+
 ## Families without a public mark of their own
 
 `anubis` (TheDrummer), `rocinante`, `hermes`, `dolphin`, `wizardlm` have no brand logo that belongs to
