@@ -3204,16 +3204,6 @@ body.ccm-sidebar-right.ccm-sidebar-autohide.ccm-sidebar-open .fillLeft { right: 
     overflow: hidden; text-overflow: ellipsis;
 }
 #ccm-sidebar:hover .ccm-sb-label { opacity: 1; transform: translateX(0); }
-#ccm-sidebar:hover .ccm-sb-top .ccm-sb-btn:nth-child(2) .ccm-sb-label,
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(1) .ccm-sb-label { transition-delay: 24ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(2) .ccm-sb-label { transition-delay: 48ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(3) .ccm-sb-label { transition-delay: 72ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(4) .ccm-sb-label { transition-delay: 96ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(5) .ccm-sb-label { transition-delay: 120ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(6) .ccm-sb-label { transition-delay: 144ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(7) .ccm-sb-label { transition-delay: 168ms; }
-#ccm-sidebar:hover .ccm-sb-mid .ccm-sb-btn:nth-child(8) .ccm-sb-label { transition-delay: 192ms; }
-#ccm-sidebar:hover .ccm-sb-bot .ccm-sb-btn .ccm-sb-label { transition-delay: 216ms; }
 .ccm-sb-btn:hover { background: rgba(var(--ccm-ink-rgb), 0.09); color: var(--ccm-text); }
 .ccm-sb-btn.ccm-sb-active { background: rgba(124, 142, 245, 0.2); color: var(--ccm-text); }
 .ccm-sb-btn.ccm-sb-active .ccm-sb-label { font-weight: 700; }
