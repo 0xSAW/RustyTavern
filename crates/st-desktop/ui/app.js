@@ -240,6 +240,38 @@ function normalizeThinkMarkup(text) {
 }
 
 /**
+ * Muse Glimmer / TheDrummer Amuse-Glummer recipient channels.
+ *
+ * The model writes private reasoning addressed `to=self` and the visible reply `to=user`.
+ * Streamed through a llama.cpp server the role headers arrive as literal prose markers: the text
+ * starts with `to=self*` and the answer begins after `assistant to=user*`. The template's own
+ * control-token form is `<|start|>assistant to=self<|message|>…<|eom|><|start|>assistant to=user<|message|>…`.
+ */
+const GLUMMER_OPEN_RX = /^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)\s*/i;
+const GLUMMER_CLOSE_RX = /(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)\s*/i;
+const GLUMMER_TRAILING_CLOSE_RX = /(?:<\|\s*(?:start|eom)?\s*\|?\s*)?(?:assistant(?:\s+to(?:=(?:u(?:s(?:e(?:r)?)?)?)?)?)?)$/i;
+
+function stripTrailingGlummerClose(text) {
+    return String(text ?? '').replace(GLUMMER_TRAILING_CLOSE_RX, '').trimEnd();
+}
+
+function parseGlummerChannels(text, streaming) {
+    const src = String(text ?? '');
+    const open = src.match(GLUMMER_OPEN_RX);
+    if (!open) return null;
+    const rest = src.slice(open[0].length);
+    const close = rest.match(GLUMMER_CLOSE_RX);
+    if (close) {
+        return { thought: rest.slice(0, close.index), scene: rest.slice(close.index + close[0].length), closed: true };
+    }
+    const cleanRest = stripTrailingGlummerClose(rest);
+    if (streaming) return { thought: cleanRest, scene: '', live: true };
+    const split = splitUnclosedThought(cleanRest);
+    if (split) return { thought: split.thought, scene: split.scene };
+    return { thought: '', scene: cleanRest };
+}
+
+/**
  * Where does an *unclosed* reasoning block stop being reasoning?
  *
  * Models sometimes open a think block and never close it, then write the scene inside the same
@@ -251,7 +283,7 @@ function normalizeThinkMarkup(text) {
 const SCENE_LINE_START = new RegExp(
     '^\\s*(?:'
     + '["“«»"\']'                       // quoted dialogue
-    + '|[*_]'                            // *action* / _action_
+    + '|[*_](?=\\S)'                     // *action* / _action_ (not a bullet marker)
     + '|[—–]'                            // em/en dash line
     + '|[\\[（【(]'                       // bracketed beat
     + '|[A-Z][\\p{L}\'’-]+(?:\\s+[A-Z][\\p{L}\'’-]+)?\\s+(?:'
@@ -346,6 +378,18 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
             const panel = (inner, isLive) => `${stash(buildReasoningPanelHtml(inner, isLive))}\n`;
 
             prepared = normalizeThinkMarkup(prepared);
+
+            // a0) Muse Glimmer / Amuse-Glummer recipient channels (`to=self` thought, `to=user` reply)
+            const glummer = parseGlummerChannels(prepared, streaming);
+            if (glummer) {
+                if (glummer.live) {
+                    prepared = panel(glummer.thought, true);
+                } else if (glummer.closed || glummer.thought) {
+                    prepared = `${panel(glummer.thought, false)}\n${glummer.scene}`;
+                } else {
+                    prepared = `\n${glummer.scene.replace(/^\s+/, '')}`;
+                }
+            }
 
             // a) complete pair with the same tag name on both ends
             const pairRx = new RegExp(`<\\s*(${THINK_TAGS})\\b[^>]*>([\\s\\S]*?)<\\s*\\/\\s*\\1\\b[^>]*>\\s*`, 'gi');
@@ -1450,6 +1494,8 @@ function resolveAssistantMsgSpeaker(msg) {
 function stripThinkingTags(raw) {
     const tags = 'thinking|thought|reasoning|think';
     let s = normalizeThinkMarkup(raw);
+    const glummer = parseGlummerChannels(s, true);
+    if (glummer) return glummer.closed ? glummer.scene.trimStart() : '';
     s = s.replace(new RegExp(`<\\s*(${tags})\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\b[^>]*>\\s*`, 'gi'), '');
     s = s.replace(new RegExp(`<\\s*(${tags})\\b[^>]*>[\\s\\S]*$`, 'gi'), '');
     s = s.replace(new RegExp(`<\\s*\\/?\\s*${tags}\\b[^>]*>?`, 'gi'), '');
@@ -2155,8 +2201,7 @@ function stopAllTtsPlayback() {
 async function speakAssistantText(rawText, { restart = false, force = false, msgIndex = null, source = 'bubble' } = {}) {
     const prefs = getPrefs();
     if (!force && prefs.enable_tts === false) return;
-    const plain = String(rawText || '')
-        .replace(/<(think|thought|reasoning)>[\s\S]*?<\/\1>/gi, '')
+    const plain = stripThinkingTags(rawText || '')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -2861,6 +2906,16 @@ function buildRawPlainMap(rawMes, charName) {
             const tagM = rest.match(/^(?:<\/?s>|<\/?(?:eos|bos)>|\[\/?(?:EOS|BOS|PAD|SEP|CLS)\]|<\|im_end\|>|<\|im_start\|>(?:assistant|user|system)?|<\|eot_id\|>|<\|start_header_id\|>[^<]*<\|end_header_id\|>|<\|end_of_text\|>|<\|begin_of_text\|>|<end_of_turn>|<start_of_turn>(?:model|user)?|<\|endoftext\|>|<｜(?:end|begin)(?:▁| )of(?:▁| )sentence｜>|<\|(?:user|assistant|system)\|>|\[\/?INST\]|<<\/?SYS>>)/i);
             if (tagM) {
                 i += tagM[0].length;
+                continue;
+            }
+
+            // Muse Glimmer recipient channels (excluded in DOM walk)
+            const glummerOpen = rest.match(GLUMMER_OPEN_RX);
+            if (glummerOpen) {
+                const afterOpen = i + glummerOpen[0].length;
+                const tail = src.slice(afterOpen, hi);
+                const glummerClose = tail.match(GLUMMER_CLOSE_RX);
+                i = glummerClose ? afterOpen + glummerClose.index + glummerClose[0].length : hi;
                 continue;
             }
 
