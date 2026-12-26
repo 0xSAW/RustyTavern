@@ -4,6 +4,7 @@
 //! chunk embedding, `.jsonl` chat transcripts, macro substitution, World Info
 //! scanning, and prompt assembly in pure Rust.
 
+pub mod lineage;
 pub mod card;
 pub mod chat;
 pub mod formatting;
@@ -36,6 +37,11 @@ pub use lorebook::{
     scan_lorebooks_detailed, shorten_lore_text,
 };
 pub use macros::{MacroContext, substitute_macros};
+pub use lineage::{
+    GgufLineage, HfModelFacts, LINEAGE_CACHE_TTL_SECS, LineageCache, LineageCacheEntry, LineageInfo,
+    apply_hf_facts, hf_model_id, model_org, parse_gguf_props_json, parse_hf_model_json,
+    resolve_lineage_local,
+};
 pub use prompt::{
     ContextTrace, LoreMode, PromptAssemblyConfig, PromptImage, PromptMessage, REPEAT_SUPPRESSION_TURNS,
     TraceDropped, TraceLoreHit, TraceRecalled, TraceSection, WIDE_SCAN_DEPTH, WIDE_TOKEN_BUDGET,
