@@ -173,10 +173,17 @@ pub struct AppSettings {
     /// Off by default: with it off, lineage resolution stays entirely local.
     #[serde(default)]
     pub hf_lineage_lookup: bool,
+    /// Desktop colour scheme: `midnight` (default), `onyx`, `ember` or `daylight`.
+    #[serde(default = "default_theme")]
+    pub theme: String,
 }
 
 fn default_max_context() -> usize {
     4096
+}
+
+fn default_theme() -> String {
+    "midnight".to_string()
 }
 
 impl Default for AppSettings {
@@ -192,6 +199,7 @@ impl Default for AppSettings {
             max_context_tokens: 4096,
             max_tokens: 512,
             hf_lineage_lookup: false,
+            theme: default_theme(),
         }
     }
 }
@@ -2556,6 +2564,19 @@ mod tests {
         png.extend_from_slice(b"IEND");
         png.extend_from_slice(&iend_crc.finalize().to_be_bytes());
         png
+    }
+
+    #[test]
+    fn settings_theme_defaults_to_midnight_and_round_trips() {
+        let mut raw = serde_json::to_value(AppSettings::default()).unwrap();
+        raw.as_object_mut().unwrap().remove("theme");
+        let loaded: AppSettings = serde_json::from_value(raw).unwrap();
+        assert_eq!(loaded.theme, "midnight");
+
+        let mut picked = AppSettings::default();
+        picked.theme = "daylight".to_string();
+        let round: AppSettings = serde_json::from_str(&serde_json::to_string(&picked).unwrap()).unwrap();
+        assert_eq!(round.theme, "daylight");
     }
 
     #[test]

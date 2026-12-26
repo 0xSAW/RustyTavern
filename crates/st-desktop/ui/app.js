@@ -58,6 +58,14 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 
 const VIEW = { GRID: 'grid', DETAIL: 'detail', GROUP_DETAIL: 'group_detail', PERSONA_DETAIL: 'persona_detail' };
+
+const THEMES = ['midnight', 'onyx', 'ember', 'daylight'];
+
+function applyTheme(theme) {
+    const name = THEMES.includes(theme) ? theme : 'midnight';
+    document.documentElement.dataset.theme = name;
+    try { localStorage.setItem('rt-theme', name); } catch { /* storage unavailable */ }
+}
 const MODE = { CHARS: 'chars', GROUPS: 'groups', PERSONAS: 'personas' };
 const TAB = { CHATS: 'chats', INFO: 'info', GALLERY: 'gallery', LORE: 'lore' };
 const TAG_STATE = { UNDEFINED: 'UNDEFINED', SELECTED: 'SELECTED', EXCLUDED: 'EXCLUDED' };
@@ -6777,6 +6785,7 @@ async function refreshPersonasAndSettings() {
     state.personas = internCollectionAvatars(personas, 'avatar_id', 'persona');
     state.settings = settings;
     state.uiState = uiState;
+    applyTheme(state.settings?.theme);
     syncPanelsFromState();
     syncTopbarPersonaSelector();
     updateSidebarState();
@@ -6793,6 +6802,7 @@ async function bootstrap() {
 
     setBoot(22, 'Loading settings…');
     state.settings = await invoke('get_settings');
+    applyTheme(state.settings?.theme);
 
     setBoot(48, 'Loading personas…');
     const [uiRes, personasRes] = await Promise.all([
@@ -6892,6 +6902,7 @@ async function bootstrap() {
         closeManager,
         updateSidebarState,
         applyUiReworkClasses,
+        applyTheme,
         applyBackgroundFilters,
         applyFeatureVisibility,
         updateChatClock,
