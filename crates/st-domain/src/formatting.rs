@@ -730,10 +730,10 @@ pub fn collect_stop_strings(
 /// visible `assistant to=user` reply. Returns the byte offset where the answer begins, for both the
 /// streamed prose markers (`to=self*…assistant to=user*`) and the template control-token form.
 fn glummer_answer_start(text: &str) -> Option<usize> {
-    let open = Regex::new(r"^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)").ok()?;
+    let open = Regex::new(r"^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)?").ok()?;
     let m = open.find(text)?;
     let close = Regex::new(
-        r"(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)",
+        r"(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)?",
     )
     .ok()?;
     let rest = &text[m.end()..];
@@ -1353,6 +1353,9 @@ Aria:"] {
         assert_eq!(cleaned, "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*\n\nThe hall is cold.");
         assert_eq!(strip_reasoning_blocks(raw, "", ""), "The hall is cold.");
         assert_eq!(strip_reasoning_blocks("Plain reply.", "", ""), "Plain reply.");
+
+        let no_star = "to=selfThinking.assistant to=user*Scene.";
+        assert_eq!(strip_reasoning_blocks(no_star, "", ""), "Scene.");
 
         let tokens = "<|start|>assistant to=self<|message|>Thinking.<|eom|><|start|>assistant to=user<|message|>The hall is cold.";
         assert_eq!(strip_reasoning_blocks(tokens, "", ""), "The hall is cold.");
