@@ -872,6 +872,7 @@ export function syncPanelsFromState() {
         setVal('gen-ctx', String(s.max_context_tokens || 4096));
         setVal('gen-max', String(s.max_tokens || 512));
         setChk('rt-opt-hf-lineage', Boolean(s.hf_lineage_lookup));
+        setVal('rt-opt-theme', s.theme || 'midnight');
     }
 
     if (fmt) {
@@ -2294,6 +2295,19 @@ export function initStPanels(depObj) {
                 : 'Model lineage lookup off — local metadata only');
         } catch (err) {
             deps.showToast(`Could not save lineage setting: ${err?.message || err}`, true);
+        }
+    });
+    document.getElementById('rt-opt-theme')?.addEventListener('change', async (e) => {
+        const settings = deps.getSettings();
+        if (!settings) return;
+        const theme = ['midnight', 'onyx', 'ember', 'daylight'].includes(e.target.value) ? e.target.value : 'midnight';
+        settings.theme = theme;
+        deps.applyTheme?.(theme);
+        try {
+            await invoke('save_settings', { settings });
+            deps.showToast('Colour scheme saved ✓');
+        } catch (err) {
+            deps.showToast(`Could not save colour scheme: ${err?.message || err}`, true);
         }
     });
     document.getElementById('rt-opt-show-clock')?.addEventListener('change', (e) => { deps.getPrefs().show_clock = e.target.checked; saveAndApply(); });

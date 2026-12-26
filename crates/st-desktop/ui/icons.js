@@ -124,7 +124,7 @@ const BRAND_COLORS = {
 
 function colorStyle(key) {
     const color = BRAND_COLORS[key];
-    return color ? ` style="color:${color}"` : '';
+    return color ? ` style="color:var(--rt-brand-${key}, ${color})"` : '';
 }
 
 function fillSvg(key, inner) {
