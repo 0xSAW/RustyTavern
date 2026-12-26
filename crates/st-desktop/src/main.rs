@@ -729,6 +729,27 @@ async fn switch_swipe(
     .await
 }
 
+fn delete_swipe_in_store(
+    store: &UserStore,
+    character_file: &str,
+    chat_file: &str,
+    index: usize,
+    swipe_index: usize,
+) -> Result<ChatTranscript, String> {
+    let mut transcript = store
+        .load_chat(character_file, chat_file)
+        .map_err(map_err)?;
+    let msg = transcript
+        .messages
+        .get_mut(index)
+        .ok_or_else(|| "message index out of range".to_string())?;
+    remove_swipe_at(msg, swipe_index)?;
+    store
+        .save_chat(character_file, chat_file, &transcript)
+        .map_err(map_err)?;
+    Ok(transcript)
+}
+
 #[tauri::command]
 async fn delete_swipe(
     state: State<'_, AppState>,
@@ -738,18 +759,7 @@ async fn delete_swipe(
     swipe_index: usize,
 ) -> Result<ChatTranscript, String> {
     run_store(&state.store, move |store| {
-        let mut transcript = store
-            .load_chat(&character_file, &chat_file)
-            .map_err(map_err)?;
-        let msg = transcript
-            .messages
-            .get_mut(index)
-            .ok_or_else(|| "message index out of range".to_string())?;
-        remove_swipe_at(msg, swipe_index)?;
-        store
-            .save_chat(&character_file, &chat_file, &transcript)
-            .map_err(map_err)?;
-        Ok(transcript)
+        delete_swipe_in_store(store, &character_file, &chat_file, index, swipe_index)
     })
     .await
 }
@@ -4999,5 +5009,58 @@ mod context_trace_tests {
         msg.extra.remove("context_traces");
         sync_active_swipe_trace(&mut msg, 0);
         assert!(!msg.extra.contains_key("context_trace"));
+    }
+
+    fn one_pixel_png() -> Vec<u8> {
+        vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207,
+            192, 80, 15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ]
+    }
+
+    #[test]
+    fn delete_swipe_command_persists_the_pruned_transcript_to_disk() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let temp_root = std::env::temp_dir().join(format!(
+            "rustytavern_swipe_delete_{}_{stamp}",
+            std::process::id()
+        ));
+        let store = UserStore::open(&temp_root, "default-user").unwrap();
+        let card = CharacterCard::new("Nova", "AI assistant", "Hello!", CardSpec::V3).unwrap();
+        let summary = store.create_character_png(&one_pixel_png(), &card).unwrap();
+        let (chat_file, mut transcript) = store.create_chat(&summary.file_name, "User").unwrap();
+        transcript.messages.push(swipe_message(Some(1)));
+        let index = transcript.messages.len() - 1;
+        store
+            .save_chat(&summary.file_name, &chat_file, &transcript)
+            .unwrap();
+
+        let updated =
+            delete_swipe_in_store(&store, &summary.file_name, &chat_file, index, 1).unwrap();
+        assert_eq!(
+            updated.messages[index].swipes,
+            vec!["swipe zero", "swipe two"]
+        );
+
+        let reloaded = store.load_chat(&summary.file_name, &chat_file).unwrap();
+        let disk_msg = &reloaded.messages[index];
+        assert_eq!(disk_msg.swipes.len(), 2);
+        assert_eq!(disk_msg.swipe_id, Some(1));
+        assert_eq!(disk_msg.mes, "swipe two");
+        assert_eq!(disk_msg.extra["swipe_info"][1]["model"], "m2");
+        assert_eq!(disk_msg.extra["context_traces"][1]["mode"], "two");
+        assert_eq!(disk_msg.extra["context_trace"]["mode"], "two");
+
+        let again =
+            delete_swipe_in_store(&store, &summary.file_name, &chat_file, index, 0).unwrap();
+        assert_eq!(again.messages[index].swipes, vec!["swipe two"]);
+        assert!(delete_swipe_in_store(&store, &summary.file_name, &chat_file, index, 0).is_err());
+
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }
