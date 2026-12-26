@@ -871,6 +871,7 @@ export function syncPanelsFromState() {
         setVal('api-model', s.model);
         setVal('gen-ctx', String(s.max_context_tokens || 4096));
         setVal('gen-max', String(s.max_tokens || 512));
+        setChk('rt-opt-hf-lineage', Boolean(s.hf_lineage_lookup));
     }
 
     if (fmt) {
@@ -2281,6 +2282,19 @@ export function initStPanels(depObj) {
             await invoke('set_window_fullscreen', { fullscreen: next });
         } catch { /* ignore on web server */ }
         await deps.saveUiState();
+    });
+    document.getElementById('rt-opt-hf-lineage')?.addEventListener('change', async (e) => {
+        const settings = deps.getSettings();
+        if (!settings) return;
+        settings.hf_lineage_lookup = Boolean(e.target.checked);
+        try {
+            await invoke('save_settings', { settings });
+            deps.showToast(e.target.checked
+                ? 'Model lineage lookup on — model names go to huggingface.co'
+                : 'Model lineage lookup off — local metadata only');
+        } catch (err) {
+            deps.showToast(`Could not save lineage setting: ${err?.message || err}`, true);
+        }
     });
     document.getElementById('rt-opt-show-clock')?.addEventListener('change', (e) => { deps.getPrefs().show_clock = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-clock-24h')?.addEventListener('change', (e) => { deps.getPrefs().clock_24h = e.target.checked; saveAndApply(); });
