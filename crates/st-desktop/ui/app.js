@@ -63,8 +63,17 @@ const THEMES = ['midnight', 'onyx', 'ember', 'daylight'];
 
 function applyTheme(theme) {
     const name = THEMES.includes(theme) ? theme : 'midnight';
-    document.documentElement.dataset.theme = name;
-    try { localStorage.setItem('rt-theme', name); } catch { /* storage unavailable */ }
+    const root = document.documentElement;
+    const apply = () => {
+        root.dataset.theme = name;
+        try { localStorage.setItem('rt-theme', name); } catch { /* storage unavailable */ }
+    };
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (root.dataset.theme === name || reduceMotion || typeof document.startViewTransition !== 'function') {
+        apply();
+        return;
+    }
+    document.startViewTransition(apply);
 }
 const MODE = { CHARS: 'chars', GROUPS: 'groups', PERSONAS: 'personas' };
 const TAB = { CHATS: 'chats', INFO: 'info', GALLERY: 'gallery', LORE: 'lore' };
@@ -1150,7 +1159,7 @@ function syncChatShellVisibility() {
     document.getElementById('rt-chat-topbar').classList.toggle('hidden', !inChat);
     document.getElementById('form_sheld').classList.toggle('hidden', !inChat);
     if (!inChat) {
-        document.getElementById('rt-scroll-bottom')?.classList.add('hidden');
+        document.getElementById('rt-scroll-bottom')?.classList.remove('rt-sb-show');
         document.getElementById('rt-auto-popover')?.classList.add('hidden');
         document.getElementById('rt-quick-memory-win')?.classList.add('hidden');
         document.getElementById('rt-memory-pill')?.classList.remove('rt-mem-open');
@@ -1213,11 +1222,11 @@ function updateScrollBottomPill() {
     if (!chatEl || !pill) return;
     const inChat = Boolean((state.activeChar || state.activeGroup) && state.activeChatFile);
     if (!inChat) {
-        pill.classList.add('hidden');
+        pill.classList.remove('rt-sb-show');
         return;
     }
     const distFromBottom = chatEl.scrollHeight - chatEl.scrollTop - chatEl.clientHeight;
-    pill.classList.toggle('hidden', distFromBottom < 200);
+    pill.classList.toggle('rt-sb-show', distFromBottom >= 200);
 }
 
 async function toggleFullscreenMode() {
@@ -1378,8 +1387,6 @@ function setGenerating(active, statusText = '') {
     } else {
         state.genStartMs = 0;
     }
-    document.getElementById('btn-send')?.classList.toggle('hidden', active);
-    document.getElementById('btn-stop')?.classList.toggle('hidden', !active);
     const statusEl = document.getElementById('rt-gen-status');
     if (statusEl && !active) statusEl.textContent = statusText;
 }
@@ -1608,10 +1615,17 @@ function confirmDeleteOtherSwipes(index) {
 }
 // ── End swipe deletion ───────────────────────────────────────────────
 
+let lastChatRenderKey = '';
+
 function renderChatMessages({ preserveScroll = false } = {}) {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
     const prevScrollTop = chatEl.scrollTop;
+    const chatKey = `${state.activeChar?.file_name || ''}|${state.activeGroup?.id || ''}|${state.activeChatFile || ''}`;
+    const prevRowCount = chatKey === lastChatRenderKey
+        ? chatEl.querySelectorAll('.mes[data-msg-index]').length
+        : 0;
+    lastChatRenderKey = chatKey;
 
     const persona = getActivePersona();
     const isGroup = Boolean(state.activeGroup);
@@ -1695,6 +1709,10 @@ function renderChatMessages({ preserveScroll = false } = {}) {
 
         const row = document.createElement('div');
         row.className = isHidden ? 'mes rt-mes-hidden' : 'mes';
+        if (prevRowCount > 0 && index >= prevRowCount) {
+            row.classList.add('ccm-mes-enter');
+            row.style.setProperty('--enter-i', String(Math.min(4, index - prevRowCount)));
+        }
         row.dataset.msgIndex = String(index);
         row.setAttribute('is_user', String(isUser));
         row.setAttribute('is_system', String(Boolean(msg.is_system)));
@@ -1774,6 +1792,12 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                     ? await invoke('switch_group_swipe', { groupId: state.activeGroup.id, chatFile: state.activeChatFile, index, direction: dir })
                     : await invoke('switch_swipe', { characterFile: state.activeChar.file_name, chatFile: state.activeChatFile, index, direction: dir });
                 renderChatMessages();
+                const swappedRow = document.querySelector(`#chat .mes[data-msg-index="${index}"]`);
+                if (swappedRow) {
+                    const swapCls = dir > 0 ? 'ccm-swap-next' : 'ccm-swap-prev';
+                    swappedRow.classList.add(swapCls);
+                    setTimeout(() => swappedRow.classList.remove(swapCls), 200);
+                }
                 refreshTokenCounter();
             });
         });
@@ -1966,7 +1990,7 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
     if (succeeded) {
         const lastBot = document.querySelector('#chat .mes[is_user="false"]:last-of-type');
         lastBot?.classList.add('ccm-mes-complete');
-        setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 650);
+        setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 260);
         const lastMsg = state.transcript?.messages?.[state.transcript.messages.length - 1];
         if (lastMsg?.extra?.aborted) {
             showToast('Generation stopped — partial reply kept');
@@ -1995,15 +2019,19 @@ function renderComposerAttachments() {
     if (!state.pendingAttachments.length) {
         strip.classList.add('hidden');
         strip.innerHTML = '';
+        strip.dataset.count = '0';
         return;
     }
     strip.classList.remove('hidden');
+    const prevAttCount = Number(strip.dataset.count || 0);
+    const newestIdx = state.pendingAttachments.length - 1;
     strip.innerHTML = state.pendingAttachments.map((att, idx) => `
-        <div class="rt-att-chip" title="${esc(att.name)}">
+        <div class="rt-att-chip${idx === newestIdx && state.pendingAttachments.length > prevAttCount ? ' rt-att-new' : ''}" title="${esc(att.name)}">
             <img src="${esc(att.data_url)}" alt="${esc(att.name)}" />
             <button type="button" class="rt-att-del" data-idx="${idx}" title="Remove">✕</button>
         </div>
     `).join('');
+    strip.dataset.count = String(state.pendingAttachments.length);
     strip.querySelectorAll('.rt-att-del').forEach(btn => {
         btn.addEventListener('click', () => {
             state.pendingAttachments.splice(Number(btn.dataset.idx), 1);
