@@ -3441,17 +3441,10 @@ body.rt-hide-tts .mes_btn[data-action="tts"] { display: none !important; }
 body.rt-hide-attach #btn-attach-img { display: none !important; }
 body.rt-hide-imggen #btn-imagine-img { display: none !important; }
 
-/* Model & Provider Brand Icon Colors */
+/* Model & Provider Brand Icon Colors: the palette lives with the glyphs in icons.js (BRAND_COLORS)
+   and rides on the svg as an inline colour, so neutral use (the token pill, an unknown model) stays
+   currentColor. */
 .rt-prov-svg { flex-shrink: 0; opacity: 0.92; }
-.rt-prov-deepseek { color: #60a5fa; }
-.rt-prov-kobold { color: #34d399; }
-.rt-prov-anthropic { color: #f59e0b; }
-.rt-prov-gemini { color: #a78bfa; }
-.rt-prov-openai { color: #2dd4bf; }
-.rt-prov-llama { color: #fb923c; }
-.rt-prov-mistral { color: #f97316; }
-.rt-prov-qwen { color: #818cf8; }
-.rt-prov-xai { color: #e2e8f0; }
 
 /* Group Chat Cards & Member Picker */
 .ccm-group-stack {

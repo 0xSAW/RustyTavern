@@ -50,7 +50,7 @@ import {
     notifyReplyReady,
     clearCustomNotificationSound,
 } from './notifications.js';
-import { UI_ICONS, getProviderIconSvg } from './icons.js';
+import { UI_ICONS, getProviderIconSvg, primeModelLineage } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import { renderTracePanel, normalizeSwipeTraces, suspectForExtra } from './context-inspector.js';
 
@@ -1408,7 +1408,7 @@ function renderMessageTraceHtml(msg) {
     const textLen = String(msg?.mes || '').length;
     const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
     const title = `Estimated message tokens: ~${estTok}`;
-    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${getProviderIconSvg('', '')}<span>~${estTok} tok</span></span></div>`;
+    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span></span></div>`;
 }
 
 function resolveAssistantMsgSpeaker(msg) {
@@ -1871,6 +1871,29 @@ function renderChatMessages({ preserveScroll = false } = {}) {
     updateScrollBottomPill();
     updateTtsIndicatorDom();
     syncSendButtonMode();
+    warmModelLineageIcons();
+}
+
+/**
+ * Asks for the base model of every model id on screen, once per id. Icons paint from the model
+ * name first; when a lineage lands and names a base family, the chat re-renders once so the
+ * finetune wears its base model's mark. Failures are cached as "no lineage" by the resolver.
+ */
+const lineageWarmed = new Set();
+function warmModelLineageIcons() {
+    const models = new Set();
+    if (state.settings?.model) models.add(state.settings.model);
+    for (const msg of state.transcript?.messages || []) {
+        const m = msg?.extra?.model;
+        if (m) models.add(m);
+    }
+    for (const model of models) {
+        if (lineageWarmed.has(model)) continue;
+        lineageWarmed.add(model);
+        primeModelLineage(model, invoke).then((family) => {
+            if (family) renderChatMessages({ preserveScroll: true });
+        });
+    }
 }
 
 function syncSendButtonMode() {
