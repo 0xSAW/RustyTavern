@@ -537,99 +537,105 @@ async fn load_chat(
 }
 
 #[tauri::command]
-fn append_user_message(
-    state: State<AppState>,
+async fn append_user_message(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
     content: String,
     attachments: Option<Vec<Value>>,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let settings = store.load_settings().map_err(map_err)?;
-    let active_persona_id = store.load_ui_state().ok().and_then(|u| u.active_persona);
-    let mut transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
+    run_store(&state.store, move |store| {
+        let settings = store.load_settings().map_err(map_err)?;
+        let active_persona_id = store.load_ui_state().ok().and_then(|u| u.active_persona);
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
 
-    let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
-    if let Some(pid) = active_persona_id {
-        msg.extra
-            .insert("persona_id".to_string(), Value::String(pid));
-    }
-    if let Some(atts) = attachments
-        && !atts.is_empty()
-    {
-        msg.extra
-            .insert("attachments".to_string(), Value::Array(atts));
-    }
-    transcript.messages.push(msg);
+        let mut msg = ChatMessage::new(MessageRole::User, &settings.user_name, content);
+        if let Some(pid) = active_persona_id {
+            msg.extra
+                .insert("persona_id".to_string(), Value::String(pid));
+        }
+        if let Some(atts) = attachments
+            && !atts.is_empty()
+        {
+            msg.extra
+                .insert("attachments".to_string(), Value::Array(atts));
+        }
+        transcript.messages.push(msg);
 
-    store
-        .save_chat(&character_file, &chat_file, &transcript)
-        .map_err(map_err)?;
+        store
+            .save_chat(&character_file, &chat_file, &transcript)
+            .map_err(map_err)?;
 
-    Ok(transcript)
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
-fn edit_message(
-    state: State<AppState>,
+async fn edit_message(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
     index: usize,
     new_content: String,
     highlights: Option<Vec<Value>>,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
+    run_store(&state.store, move |store| {
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
 
-    let msg = transcript
-        .messages
-        .get_mut(index)
-        .ok_or_else(|| "message index out of range".to_string())?;
-    msg.mes = new_content.clone();
-    if let Some(swipe_id) = msg.swipe_id
-        && let Some(slot) = msg.swipes.get_mut(swipe_id)
-    {
-        *slot = new_content;
-    }
-    if let Some(hl) = highlights {
-        if hl.is_empty() {
-            msg.extra.remove("highlights");
-        } else {
-            msg.extra.insert("highlights".to_string(), Value::Array(hl));
+        let msg = transcript
+            .messages
+            .get_mut(index)
+            .ok_or_else(|| "message index out of range".to_string())?;
+        msg.mes = new_content.clone();
+        if let Some(swipe_id) = msg.swipe_id
+            && let Some(slot) = msg.swipes.get_mut(swipe_id)
+        {
+            *slot = new_content;
         }
-    }
+        if let Some(hl) = highlights {
+            if hl.is_empty() {
+                msg.extra.remove("highlights");
+            } else {
+                msg.extra.insert("highlights".to_string(), Value::Array(hl));
+            }
+        }
 
-    store
-        .save_chat(&character_file, &chat_file, &transcript)
-        .map_err(map_err)?;
-    Ok(transcript)
+        store
+            .save_chat(&character_file, &chat_file, &transcript)
+            .map_err(map_err)?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_message(
-    state: State<AppState>,
+async fn delete_message(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
     index: usize,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
+    run_store(&state.store, move |store| {
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
 
-    if index >= transcript.messages.len() {
-        return Err("message index out of range".to_string());
-    }
-    transcript.messages.remove(index);
+        if index >= transcript.messages.len() {
+            return Err("message index out of range".to_string());
+        }
+        transcript.messages.remove(index);
 
-    store
-        .save_chat(&character_file, &chat_file, &transcript)
-        .map_err(map_err)?;
-    Ok(transcript)
+        store
+            .save_chat(&character_file, &chat_file, &transcript)
+            .map_err(map_err)?;
+        Ok(transcript)
+    })
+    .await
 }
 
 /// Drops one swipe from an assistant message and keeps every per-swipe side array aligned with the
@@ -677,60 +683,64 @@ fn remove_swipe_at(msg: &mut ChatMessage, swipe_index: usize) -> Result<(), Stri
 }
 
 #[tauri::command]
-fn switch_swipe(
-    state: State<AppState>,
+async fn switch_swipe(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
     index: usize,
     direction: isize,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
+    run_store(&state.store, move |store| {
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
 
-    let msg = transcript
-        .messages
-        .get_mut(index)
-        .ok_or_else(|| "message index out of range".to_string())?;
-    if msg.swipes.is_empty() {
-        return Ok(transcript);
-    }
+        let msg = transcript
+            .messages
+            .get_mut(index)
+            .ok_or_else(|| "message index out of range".to_string())?;
+        if msg.swipes.is_empty() {
+            return Ok(transcript);
+        }
 
-    let len = msg.swipes.len() as isize;
-    let cur = msg.swipe_id.unwrap_or(0) as isize;
-    let next = (cur + direction).clamp(0, len - 1) as usize;
-    msg.swipe_id = Some(next);
-    msg.mes = msg.swipes[next].clone();
-    sync_active_swipe_trace(msg, next);
+        let len = msg.swipes.len() as isize;
+        let cur = msg.swipe_id.unwrap_or(0) as isize;
+        let next = (cur + direction).clamp(0, len - 1) as usize;
+        msg.swipe_id = Some(next);
+        msg.mes = msg.swipes[next].clone();
+        sync_active_swipe_trace(msg, next);
 
-    store
-        .save_chat(&character_file, &chat_file, &transcript)
-        .map_err(map_err)?;
-    Ok(transcript)
+        store
+            .save_chat(&character_file, &chat_file, &transcript)
+            .map_err(map_err)?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
-fn delete_swipe(
-    state: State<AppState>,
+async fn delete_swipe(
+    state: State<'_, AppState>,
     character_file: String,
     chat_file: String,
     index: usize,
     swipe_index: usize,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = store
-        .load_chat(&character_file, &chat_file)
-        .map_err(map_err)?;
-    let msg = transcript
-        .messages
-        .get_mut(index)
-        .ok_or_else(|| "message index out of range".to_string())?;
-    remove_swipe_at(msg, swipe_index)?;
-    store
-        .save_chat(&character_file, &chat_file, &transcript)
-        .map_err(map_err)?;
-    Ok(transcript)
+    run_store(&state.store, move |store| {
+        let mut transcript = store
+            .load_chat(&character_file, &chat_file)
+            .map_err(map_err)?;
+        let msg = transcript
+            .messages
+            .get_mut(index)
+            .ok_or_else(|| "message index out of range".to_string())?;
+        remove_swipe_at(msg, swipe_index)?;
+        store
+            .save_chat(&character_file, &chat_file, &transcript)
+            .map_err(map_err)?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1413,36 +1423,37 @@ struct StreamUsageEvent {
 }
 
 #[tauri::command]
-fn count_prompt_tokens(
-    state: State<AppState>,
+async fn count_prompt_tokens(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: Option<String>,
 ) -> Result<PromptTokenStats, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let settings = store.load_settings().map_err(map_err)?;
-    let formatting = store.load_formatting().map_err(map_err)?;
-    let is_text = formatting.use_text_completion
-        && st_llm::provider_supports_text_completion(&settings.api_provider);
-    let mode = if is_text {
-        "Text Completion".to_string()
-    } else {
-        "Chat Completion".to_string()
-    };
-    let guidance_profile = formatting.prompt_guidance_mode.clone();
+    run_store(&state.store, move |store| {
+        let settings = store.load_settings().map_err(map_err)?;
+        let formatting = store.load_formatting().map_err(map_err)?;
+        let is_text = formatting.use_text_completion
+            && st_llm::provider_supports_text_completion(&settings.api_provider);
+        let mode = if is_text {
+            "Text Completion".to_string()
+        } else {
+            "Chat Completion".to_string()
+        };
+        let guidance_profile = formatting.prompt_guidance_mode.clone();
 
-    let mut active_lorebooks: Vec<String> = store
-        .list_worlds()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|w| w.enabled && w.active_entry_count > 0)
-        .map(|w| w.name)
-        .collect();
+        let mut active_lorebooks: Vec<String> = store
+            .list_worlds()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.enabled && w.active_entry_count > 0)
+            .map(|w| w.name)
+            .collect();
 
-    let mut worlds = store.load_active_worlds().map_err(map_err)?;
+        let mut worlds = store.load_active_worlds().map_err(map_err)?;
 
-    let (card_opt, transcript) =
-        if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        let (card_opt, transcript) = if let Some(gid) =
+            group_id.as_deref().filter(|s| !s.trim().is_empty())
+        {
             let group = store.get_group(gid).map_err(map_err)?;
             let mut first_card: Option<CharacterCard> = None;
             for mf in &group.members {
@@ -1516,140 +1527,142 @@ fn count_prompt_tokens(
             (None, ChatTranscript::default())
         };
 
-    let Some(card) = card_opt else {
-        let sys_tok = count_tokens_for(
-            &settings.system_prompt,
-            formatting.tokenizer,
-            &settings.model,
-        );
-        return Ok(PromptTokenStats {
+        let Some(card) = card_opt else {
+            let sys_tok = count_tokens_for(
+                &settings.system_prompt,
+                formatting.tokenizer,
+                &settings.model,
+            );
+            return Ok(PromptTokenStats {
+                model: settings.model,
+                provider: settings.api_provider,
+                mode,
+                guidance_profile,
+                prompt_tokens: sys_tok,
+                system_tokens: sys_tok,
+                history_tokens: 0,
+                base_profile_tokens: sys_tok,
+                gen_prompts_tokens: 0,
+                character_tokens: 0,
+                lorebook_tokens: 0,
+                memory_tokens: 0,
+                summary_tokens: 0,
+                quick_memory_tokens: 0,
+                active_msg_count: 0,
+                hidden_msg_count: 0,
+                active_lorebooks,
+                max_context_tokens: settings.max_context_tokens,
+                max_response_tokens: settings.max_tokens,
+                message_count: 0,
+                entry_tokens: BTreeMap::new(),
+            });
+        };
+
+        let active_msg_count = transcript
+            .messages
+            .iter()
+            .filter(|m| !m.is_hidden())
+            .count();
+        let hidden_msg_count = transcript.messages.len().saturating_sub(active_msg_count);
+        let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
+        let tokenizer_code = formatting.tokenizer;
+        let prompt_cfg = PromptAssemblyConfig {
+            system_prompt: settings.system_prompt.clone(),
+            user_name: settings.user_name.clone(),
+            persona_description: settings.persona_description.clone(),
+            model_name: settings.model.clone(),
+            max_context_tokens: settings.max_context_tokens,
+            max_response_tokens: settings.max_tokens as usize,
+            lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+            lorebook_scan_depth: formatting.lorebook_scan_depth,
+            lorebook_recursive: formatting.lorebook_recursive,
+            lore_mode: formatting.lore_mode,
+            semantic_cap: formatting.semantic_cap,
+            semantic_min_score: formatting.semantic_min_score,
+            shorten_repeats: formatting.shorten_repeats,
+            formatting: Some(formatting),
+        };
+        let (messages, entry_tokens) =
+            assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
+        let mut system_tokens = 0usize;
+        let mut history_tokens = 0usize;
+        for (i, m) in messages.iter().enumerate() {
+            let tok = count_tokens_for(&m.content, tokenizer_code, &settings.model);
+            if i == 0 && m.role == MessageRole::System {
+                system_tokens += tok;
+            } else {
+                history_tokens += tok;
+            }
+        }
+
+        let base_profile_tokens = entry_tokens.get("main").copied().unwrap_or(0)
+            + entry_tokens.get("jailbreak").copied().unwrap_or(0);
+        let character_tokens = [
+            "charDescription",
+            "charPersonality",
+            "scenario",
+            "personaDescription",
+            "dialogueExamples",
+        ]
+        .iter()
+        .map(|k| entry_tokens.get(*k).copied().unwrap_or(0))
+        .sum();
+        let lorebook_tokens = ["worldInfoBefore", "worldInfoAfter", "ragMemory"]
+            .iter()
+            .map(|k| entry_tokens.get(*k).copied().unwrap_or(0))
+            .sum();
+        let summary_tokens = entry_tokens.get("chatSummary").copied().unwrap_or(0);
+        let quick_memory_tokens = entry_tokens.get("quickMemories").copied().unwrap_or(0);
+        let memory_tokens = summary_tokens + quick_memory_tokens;
+
+        let known_keys = [
+            "main",
+            "jailbreak",
+            "worldInfoBefore",
+            "worldInfoAfter",
+            "ragMemory",
+            "charDescription",
+            "charPersonality",
+            "scenario",
+            "personaDescription",
+            "dialogueExamples",
+            "chatSummary",
+            "quickMemories",
+            "pinnedMemories",
+            "chatHistory",
+        ];
+        let gen_prompts_tokens: usize = entry_tokens
+            .iter()
+            .filter(|(k, _)| !known_keys.contains(&k.as_str()))
+            .map(|(_, v)| *v)
+            .sum();
+        let active_history_tokens = entry_tokens.get("chatHistory").copied().unwrap_or(0);
+
+        Ok(PromptTokenStats {
             model: settings.model,
             provider: settings.api_provider,
             mode,
             guidance_profile,
-            prompt_tokens: sys_tok,
-            system_tokens: sys_tok,
-            history_tokens: 0,
-            base_profile_tokens: sys_tok,
-            gen_prompts_tokens: 0,
-            character_tokens: 0,
-            lorebook_tokens: 0,
-            memory_tokens: 0,
-            summary_tokens: 0,
-            quick_memory_tokens: 0,
-            active_msg_count: 0,
-            hidden_msg_count: 0,
+            prompt_tokens: system_tokens + history_tokens,
+            system_tokens,
+            history_tokens: active_history_tokens,
+            base_profile_tokens,
+            gen_prompts_tokens,
+            character_tokens,
+            lorebook_tokens,
+            memory_tokens,
+            summary_tokens,
+            quick_memory_tokens,
+            active_msg_count,
+            hidden_msg_count,
             active_lorebooks,
             max_context_tokens: settings.max_context_tokens,
             max_response_tokens: settings.max_tokens,
-            message_count: 0,
-            entry_tokens: BTreeMap::new(),
-        });
-    };
-
-    let active_msg_count = transcript
-        .messages
-        .iter()
-        .filter(|m| !m.is_hidden())
-        .count();
-    let hidden_msg_count = transcript.messages.len().saturating_sub(active_msg_count);
-    let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let tokenizer_code = formatting.tokenizer;
-    let prompt_cfg = PromptAssemblyConfig {
-        system_prompt: settings.system_prompt.clone(),
-        user_name: settings.user_name.clone(),
-        persona_description: settings.persona_description.clone(),
-        model_name: settings.model.clone(),
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: formatting.lorebook_scan_depth,
-        lorebook_recursive: formatting.lorebook_recursive,
-        lore_mode: formatting.lore_mode,
-        semantic_cap: formatting.semantic_cap,
-        semantic_min_score: formatting.semantic_min_score,
-        shorten_repeats: formatting.shorten_repeats,
-        formatting: Some(formatting),
-    };
-    let (messages, entry_tokens) =
-        assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
-    let mut system_tokens = 0usize;
-    let mut history_tokens = 0usize;
-    for (i, m) in messages.iter().enumerate() {
-        let tok = count_tokens_for(&m.content, tokenizer_code, &settings.model);
-        if i == 0 && m.role == MessageRole::System {
-            system_tokens += tok;
-        } else {
-            history_tokens += tok;
-        }
-    }
-
-    let base_profile_tokens = entry_tokens.get("main").copied().unwrap_or(0)
-        + entry_tokens.get("jailbreak").copied().unwrap_or(0);
-    let character_tokens = [
-        "charDescription",
-        "charPersonality",
-        "scenario",
-        "personaDescription",
-        "dialogueExamples",
-    ]
-    .iter()
-    .map(|k| entry_tokens.get(*k).copied().unwrap_or(0))
-    .sum();
-    let lorebook_tokens = ["worldInfoBefore", "worldInfoAfter", "ragMemory"]
-        .iter()
-        .map(|k| entry_tokens.get(*k).copied().unwrap_or(0))
-        .sum();
-    let summary_tokens = entry_tokens.get("chatSummary").copied().unwrap_or(0);
-    let quick_memory_tokens = entry_tokens.get("quickMemories").copied().unwrap_or(0);
-    let memory_tokens = summary_tokens + quick_memory_tokens;
-
-    let known_keys = [
-        "main",
-        "jailbreak",
-        "worldInfoBefore",
-        "worldInfoAfter",
-        "ragMemory",
-        "charDescription",
-        "charPersonality",
-        "scenario",
-        "personaDescription",
-        "dialogueExamples",
-        "chatSummary",
-        "quickMemories",
-        "pinnedMemories",
-        "chatHistory",
-    ];
-    let gen_prompts_tokens: usize = entry_tokens
-        .iter()
-        .filter(|(k, _)| !known_keys.contains(&k.as_str()))
-        .map(|(_, v)| *v)
-        .sum();
-    let active_history_tokens = entry_tokens.get("chatHistory").copied().unwrap_or(0);
-
-    Ok(PromptTokenStats {
-        model: settings.model,
-        provider: settings.api_provider,
-        mode,
-        guidance_profile,
-        prompt_tokens: system_tokens + history_tokens,
-        system_tokens,
-        history_tokens: active_history_tokens,
-        base_profile_tokens,
-        gen_prompts_tokens,
-        character_tokens,
-        lorebook_tokens,
-        memory_tokens,
-        summary_tokens,
-        quick_memory_tokens,
-        active_msg_count,
-        hidden_msg_count,
-        active_lorebooks,
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens,
-        message_count: messages.len(),
-        entry_tokens,
+            message_count: messages.len(),
+            entry_tokens,
+        })
     })
+    .await
 }
 
 #[tauri::command]
@@ -2808,60 +2821,64 @@ async fn wipe_and_continue_chat(
 }
 
 #[tauri::command]
-fn toggle_message_hidden(
-    state: State<AppState>,
+async fn toggle_message_hidden(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     index: usize,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = load_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-    )?;
-    let msg = transcript
-        .messages
-        .get_mut(index)
-        .ok_or_else(|| "message index out of range".to_string())?;
-    let next = !msg.is_hidden();
-    msg.set_hidden(next);
-    save_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-        &transcript,
-    )?;
-    Ok(transcript)
+    run_store(&state.store, move |store| {
+        let mut transcript = load_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+        )?;
+        let msg = transcript
+            .messages
+            .get_mut(index)
+            .ok_or_else(|| "message index out of range".to_string())?;
+        let next = !msg.is_hidden();
+        msg.set_hidden(next);
+        save_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+            &transcript,
+        )?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
-fn update_chat_summary(
-    state: State<AppState>,
+async fn update_chat_summary(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     summary: String,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = load_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-    )?;
-    transcript.set_summary(&summary);
-    save_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-        &transcript,
-    )?;
-    Ok(transcript)
+    run_store(&state.store, move |store| {
+        let mut transcript = load_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+        )?;
+        transcript.set_summary(&summary);
+        save_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+            &transcript,
+        )?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2891,65 +2908,69 @@ fn update_pinned_memories(
 }
 
 #[tauri::command]
-fn update_quick_memories(
-    state: State<AppState>,
+async fn update_quick_memories(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     memories: Vec<QuickMemoryItem>,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = load_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-    )?;
-    transcript.set_quick_memories(memories);
-    save_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-        &transcript,
-    )?;
-    Ok(transcript)
+    run_store(&state.store, move |store| {
+        let mut transcript = load_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+        )?;
+        transcript.set_quick_memories(memories);
+        save_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+            &transcript,
+        )?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]
-fn update_message_highlights(
-    state: State<AppState>,
+async fn update_message_highlights(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     index: usize,
     highlights: Vec<Value>,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = load_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-    )?;
-    let msg = transcript
-        .messages
-        .get_mut(index)
-        .ok_or_else(|| "message index out of range".to_string())?;
-    if highlights.is_empty() {
-        msg.extra.remove("highlights");
-    } else {
-        msg.extra
-            .insert("highlights".to_string(), Value::Array(highlights));
-    }
-    save_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-        &transcript,
-    )?;
-    Ok(transcript)
+    run_store(&state.store, move |store| {
+        let mut transcript = load_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+        )?;
+        let msg = transcript
+            .messages
+            .get_mut(index)
+            .ok_or_else(|| "message index out of range".to_string())?;
+        if highlights.is_empty() {
+            msg.extra.remove("highlights");
+        } else {
+            msg.extra
+                .insert("highlights".to_string(), Value::Array(highlights));
+        }
+        save_transcript_target(
+            &store,
+            character_file.as_deref(),
+            group_id.as_deref(),
+            &chat_file,
+            &transcript,
+        )?;
+        Ok(transcript)
+    })
+    .await
 }
 
 #[tauri::command]

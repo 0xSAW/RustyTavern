@@ -1341,17 +1341,22 @@ function closeActiveChat({ recordHistory = true } = {}) {
 }
 
 function updateLiveGenerationStatus() {
+    if (!state.isGenerating) return;
     const elapsedSec = state.genStartMs ? Math.floor((performance.now() - state.genStartMs) / 1000) : 0;
-    const prov = state.settings?.api_provider || '';
-    const model = state.settings?.model || '';
-    const icon = getProviderIconSvg(prov, model);
-    const statusEl = document.getElementById('rt-gen-status');
-    if (statusEl && state.isGenerating) {
-        statusEl.innerHTML = `${icon}<span>${elapsedSec}s</span>`;
-    }
-    const streamTrace = document.querySelector('#streaming-bubble .rt-stream-trace');
-    if (streamTrace && state.isGenerating) {
-        streamTrace.innerHTML = `${icon}<span>${elapsedSec}s…</span>`;
+    const targets = [
+        { el: document.getElementById('rt-gen-status'), suffix: 's' },
+        { el: document.querySelector('#streaming-bubble .rt-stream-trace'), suffix: 's…' },
+    ];
+    for (const { el, suffix } of targets) {
+        if (!el) continue;
+        let span = el.querySelector('[data-rt-elapsed]');
+        if (!span) {
+            const icon = getProviderIconSvg(state.settings?.api_provider || '', state.settings?.model || '');
+            el.innerHTML = `${icon}<span data-rt-elapsed>${elapsedSec}${suffix}</span>`;
+            continue;
+        }
+        const next = `${elapsedSec}${suffix}`;
+        if (span.textContent !== next) span.textContent = next;
     }
 }
 
@@ -1369,7 +1374,7 @@ function setGenerating(active, statusText = '') {
     if (active) {
         state.genStartMs = performance.now();
         updateLiveGenerationStatus();
-        state.genTimerId = setInterval(updateLiveGenerationStatus, 100);
+        state.genTimerId = setInterval(updateLiveGenerationStatus, 250);
     } else {
         state.genStartMs = 0;
     }
@@ -1653,7 +1658,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                     </div>
                     <div class="mes_text">${renderMessageText(state.streamingText, macroCharName, { streaming: true })}</div>
                     ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0s…</span></span></div>
+                    <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span data-rt-elapsed>0s…</span></span></div>
                 </div>
             `;
             frag.appendChild(draft);
@@ -1862,7 +1867,7 @@ function renderChatMessages({ preserveScroll = false } = {}) {
                 <div class="ch_name"><span class="name_text">${esc(draftName)}</span></div>
                 <div class="mes_text">${renderMessageText(state.streamingText, defaultSpeaker.name, { streaming: true })}</div>
                 ${isTyping ? '<div class="ccm-typing-dots"><span></span><span></span><span></span></div>' : ''}
-                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span>0s…</span></span></div>
+                <div class="mes-trace-row"><span class="mes-trace rt-stream-trace">${getProviderIconSvg(state.settings?.api_provider, state.settings?.model)}<span data-rt-elapsed>0s…</span></span></div>
             </div>
         `;
         frag.appendChild(draft);
@@ -6889,6 +6894,7 @@ async function bootstrap() {
         setSettings: (next) => { state.settings = next; },
         getFormatting: () => state.formatting,
         setFormatting: (next) => { state.formatting = next; },
+        isGenerating: () => state.isGenerating,
         getPreviewCharacterFile: () => state.activeChar?.file_name || state.activeGroup?.members?.[0] || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
         getActiveGroupId: () => state.activeGroup?.id || null,
         getActiveChatFile: () => state.activeChatFile,

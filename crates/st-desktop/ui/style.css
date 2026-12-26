@@ -1068,8 +1068,6 @@ body.ccm-sidebar-right:not(.ccm-sidebar-autohide) #sheld { left: 0 !important; r
     overflow-x: hidden;
     display: flex;
     flex-direction: column;
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 calc(100% - 14px), transparent 100%);
-    mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 calc(100% - 14px), transparent 100%);
 }
 
 #form_sheld {
@@ -2667,9 +2665,7 @@ body.ccm-clean-ui #chat .mes .mes_block {
     max-width: calc(100% - 72px);
     height: auto;
     overflow: visible;
-    background: rgba(var(--ccm-bubble-rgb), 0.88);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: rgba(var(--ccm-bubble-rgb), 0.94);
     border: 1px solid rgba(var(--ccm-ink-rgb), 0.11);
     border-radius: 4px 18px 18px 18px;
     padding: 13px 18px;
@@ -2681,15 +2677,13 @@ body.ccm-clean-ui #chat .mes:hover .mes_block {
 }
 body.ccm-clean-ui #chat .mes[is_user="true"] .mes_block {
     width: min(66ch, calc(100% - 76px));
-    background: color-mix(in srgb, var(--ccm-accent) 18%, rgba(var(--ccm-panel-rgb), 0.9));
+    background: color-mix(in srgb, var(--ccm-accent) 18%, rgba(var(--ccm-panel-rgb), 0.95));
     border-color: rgba(110, 140, 255, 0.28);
     border-radius: 18px 4px 18px 18px;
 }
 body.ccm-clean-ui #chat .mes.ccm-generating .mes_block {
     border-color: rgba(110, 140, 255, 0.52) !important;
     background: rgba(var(--ccm-bubble-rgb), 0.94);
-    backdrop-filter: none !important;
-    -webkit-backdrop-filter: none !important;
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(110, 140, 255, 0.2);
 }
 @keyframes ccmGenPulse {
@@ -3586,6 +3580,7 @@ body.rt-hide-imggen #btn-imagine-img { display: none !important; }
    and rides on the svg as an inline colour, so neutral use (the token pill, an unknown model) stays
    currentColor. */
 .rt-prov-svg { flex-shrink: 0; opacity: 0.92; }
+.rt-ic { flex-shrink: 0; }
 
 /* Group Chat Cards & Member Picker */
 .ccm-group-stack {

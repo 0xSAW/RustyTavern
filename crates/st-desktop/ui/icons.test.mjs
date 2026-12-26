@@ -114,7 +114,10 @@ ok(getProviderIconSvg('', '') === genericSvg, 'empty pair → generic chip');
 /* ── 5. the token pill has its own glyph ─────────────────────────── */
 ok(typeof UI_ICONS.tokenEstimate === 'string' && UI_ICONS.tokenEstimate.startsWith('<svg'), 'token estimate icon exists');
 ok(UI_ICONS.tokenEstimate !== genericSvg, 'token estimate icon is not the generic chip');
-ok(/path d="M9.5 4L7.5 20M16.5 4l-2 16/.test(UI_ICONS.tokenEstimate), 'token estimate glyph is the hash mark');
+{
+    const sprite = readFileSync(`${UI}/index.html`, 'utf8');
+    ok(/<symbol id="rt-ic-tokenEstimate"[^>]*>.*path d="M9.5 4L7.5 20M16.5 4l-2 16/.test(sprite), 'token estimate glyph is the hash mark in the sprite');
+}
 {
     const app = readFileSync(`${UI}/app.js`, 'utf8');
     ok(app.includes('title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span>'), 'the estimate trace row renders the token glyph');
@@ -128,7 +131,7 @@ for (const svg of allSvgs) {
     ok(!/https?:\/\//i.test(svg), 'no http URL inside an icon');
     ok(!/data:/i.test(svg), 'no data: URL inside an icon');
     ok(!/<image\b/i.test(svg), 'no embedded image element');
-    ok(!/xlink:href|href="/i.test(svg), 'no external href inside an icon');
+    ok(!/xlink:href|href="(?!#)/i.test(svg), 'no external href inside an icon');
     ok(svg.length <= 2600, `icon stays near the 2 KB budget (${svg.length})`);
 }
 ok(new Set(MODEL_ICON_KEYS).size === MODEL_ICON_KEYS.length, 'icon keys are unique');

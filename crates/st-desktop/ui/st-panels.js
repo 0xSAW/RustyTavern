@@ -376,7 +376,28 @@ export function updateLastTokenUsage(usage) {
     refreshTokenCounter();
 }
 
-export async function refreshTokenCounter() {
+let tokenRefreshTimer = 0;
+let tokenRefreshResolvers = [];
+
+export function refreshTokenCounter() {
+    if (deps.isGenerating?.()) return Promise.resolve();
+    return new Promise((resolve) => {
+        tokenRefreshResolvers.push(resolve);
+        if (tokenRefreshTimer) clearTimeout(tokenRefreshTimer);
+        tokenRefreshTimer = setTimeout(async () => {
+            tokenRefreshTimer = 0;
+            const resolvers = tokenRefreshResolvers;
+            tokenRefreshResolvers = [];
+            try {
+                if (!deps.isGenerating?.()) await refreshTokenCounterNow();
+            } finally {
+                resolvers.forEach((r) => r());
+            }
+        }, 120);
+    });
+}
+
+async function refreshTokenCounterNow() {
     const charFile = deps.getPreviewCharacterFile?.() || null;
     const groupId = deps.getActiveGroupId?.() || null;
     const chatFile = deps.getActiveChatFile?.() || null;
