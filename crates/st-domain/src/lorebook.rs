@@ -305,7 +305,8 @@ pub fn scan_lorebooks_detailed(
             }
 
             let title = lore_entry_title(entry);
-            let repeat = shorten_repeats && !title.is_empty()
+            let repeat = shorten_repeats
+                && !title.is_empty()
                 && recent_titles.contains(&normalize_lore_title(&title));
             let (text, shortened) = if repeat {
                 let short = shorten_lore_text(&entry.content);
@@ -319,9 +320,10 @@ pub fn scan_lorebooks_detailed(
             };
             let cost = estimate_tokens(&text);
             if budget > 0 && used_tokens + cost > budget {
-                if !dropped.iter().any(|d| {
-                    d.book_index == (unique_id >> 20) && d.title == title
-                }) {
+                if !dropped
+                    .iter()
+                    .any(|d| d.book_index == (unique_id >> 20) && d.title == title)
+                {
                     dropped.push(DroppedLoreEntry {
                         book_index: unique_id >> 20,
                         title,

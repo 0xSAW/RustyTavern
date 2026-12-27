@@ -11,7 +11,14 @@ fn main() {
     println!("cargo:rerun-if-changed=presets");
 
     let mut entries = Vec::new();
-    for category in ["context", "instruct", "sysprompt", "reasoning", "textgen", "openai"] {
+    for category in [
+        "context",
+        "instruct",
+        "sysprompt",
+        "reasoning",
+        "textgen",
+        "openai",
+    ] {
         let cat_dir = presets_dir.join(category);
         if !cat_dir.exists() {
             continue;

@@ -63,7 +63,8 @@ impl ServerConfig {
             let indent = line.len() - line.trim_start().len();
             let trimmed = line.trim();
 
-            if indent > 0 && section == Some("whitelist")
+            if indent > 0
+                && section == Some("whitelist")
                 && let Some(item) = trimmed.strip_prefix("- ")
             {
                 let cleaned = unquote(item.trim());
@@ -72,7 +73,8 @@ impl ServerConfig {
                 }
                 continue;
             }
-            if indent > 0 && section == Some("browserLaunch")
+            if indent > 0
+                && section == Some("browserLaunch")
                 && let Some((k, v)) = trimmed.split_once(':')
                 && k.trim() == "enabled"
             {

@@ -1,5 +1,7 @@
 # RustyTavern
 
+Local development version 0.1.1 · [Changes](CHANGELOG.md) · [Roleplay evaluation](RP-EVALUATION.md)
+
 > A fast, single-binary Rust roleplay desktop & local server application built with **Tauri v2**, **Axum**, and **Vanilla ES Modules** — engineered for low memory footprint, zero Node.js runtime dependencies, instant UI navigation, and modern aesthetics.
 
 ![Status](https://img.shields.io/badge/status-Phase%205%20%E2%80%94%20Desktop%20%26%20Browser%20Server-blue)

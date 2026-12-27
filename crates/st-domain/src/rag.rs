@@ -35,13 +35,13 @@ pub struct RagIndex {
     docs: Vec<MemoryDocument>,
     doc_terms: Vec<BTreeMap<String, f32>>,
     df: HashMap<String, usize>,
-    doc_count: f32,
+    doc_norms: Vec<f32>,
 }
 
 impl RagIndex {
     /// Tokenizes `docs` and computes their term/document frequencies.
     pub fn build(docs: &[MemoryDocument]) -> Self {
-        let doc_terms: Vec<BTreeMap<String, f32>> =
+        let mut doc_terms: Vec<BTreeMap<String, f32>> =
             docs.iter().map(|d| extract_tf(&d.text)).collect();
         let mut df: HashMap<String, usize> = HashMap::new();
         for map in &doc_terms {
@@ -49,12 +49,16 @@ impl RagIndex {
                 *df.entry(term.clone()).or_insert(0) += 1;
             }
         }
+        let doc_norms = doc_terms
+            .iter_mut()
+            .map(|terms| weight_terms(terms, docs.len(), &df))
+            .collect();
         Self {
             fingerprint: corpus_fingerprint(docs),
             docs: docs.to_vec(),
             doc_terms,
             df,
-            doc_count: docs.len() as f32,
+            doc_norms,
         }
     }
 
@@ -76,51 +80,49 @@ impl RagIndex {
         if self.docs.is_empty() || top_k == 0 || query.trim().is_empty() {
             return Vec::new();
         }
-        let query_tf = extract_tf(query);
-        if query_tf.is_empty() {
-            return Vec::new();
-        }
-
-        let n = self.doc_count;
-        let df = &self.df;
-        let idf = |term: &str| -> f32 {
-            let count = df.get(term).copied().unwrap_or(0) as f32;
-            ((n + 1.0) / (count + 1.0)).ln() + 1.0
-        };
-
-        let q_vec = weight_tfidf(&query_tf, &idf);
-        let q_norm = l2_norm(&q_vec);
+        let mut q_vec = extract_tf(query);
+        let q_norm = weight_terms(&mut q_vec, self.docs.len(), &self.df);
         if q_norm <= f32::EPSILON {
             return Vec::new();
         }
 
-        let mut scored: Vec<MemoryMatch> = self
-            .docs
+        // Keep references until ranking is complete. Cloning all matching text is expensive.
+        let mut scores: Vec<_> = self
+            .doc_terms
             .iter()
-            .zip(self.doc_terms.iter())
-            .filter_map(|(doc, tf)| {
-                let d_vec = weight_tfidf(tf, &idf);
-                let d_norm = l2_norm(&d_vec);
-                if d_norm <= f32::EPSILON {
+            .zip(&self.doc_norms)
+            .enumerate()
+            .filter_map(|(index, (terms, &norm))| {
+                if norm <= f32::EPSILON {
                     return None;
                 }
-                let dot: f32 = q_vec
+                let (small, large) = if terms.len() < q_vec.len() {
+                    (terms, &q_vec)
+                } else {
+                    (&q_vec, terms)
+                };
+                let dot: f32 = small
                     .iter()
-                    .filter_map(|(term, qw)| d_vec.get(term).map(|dw| qw * dw))
+                    .filter_map(|(k, v)| large.get(k).map(|w| v * w))
                     .sum();
-                let score = dot / (q_norm * d_norm);
-                (score >= min_score).then(|| MemoryMatch {
+                let score = dot / (q_norm * norm);
+                (score >= min_score).then_some((index, score))
+            })
+            .collect();
+        scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+        scores
+            .into_iter()
+            .take(top_k)
+            .map(|(index, score)| {
+                let doc = &self.docs[index];
+                MemoryMatch {
                     id: doc.id.clone(),
                     label: doc.label.clone(),
                     text: doc.text.clone(),
                     score,
-                })
+                }
             })
-            .collect();
-
-        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
-        scored.truncate(top_k);
-        scored
+            .collect()
     }
 }
 
@@ -150,14 +152,11 @@ pub fn retrieve_relevant_memories_cached(
         return Vec::new();
     }
     let fingerprint = corpus_fingerprint(docs);
-    let cached = RAG_INDEX_CACHE
-        .lock()
-        .ok()
-        .and_then(|slot| {
-            slot.as_ref()
-                .filter(|index| index.fingerprint == fingerprint)
-                .map(Arc::clone)
-        });
+    let cached = RAG_INDEX_CACHE.lock().ok().and_then(|slot| {
+        slot.as_ref()
+            .filter(|index| index.fingerprint == fingerprint)
+            .map(Arc::clone)
+    });
     let index = match cached {
         Some(index) => index,
         None => {
@@ -219,25 +218,50 @@ fn extract_tf(text: &str) -> BTreeMap<String, f32> {
     counts
 }
 
-fn weight_tfidf<'a>(
-    tf: &'a BTreeMap<String, f32>,
-    idf: &dyn Fn(&str) -> f32,
-) -> BTreeMap<&'a str, f32> {
-    tf.iter()
-        .map(|(k, v)| (k.as_str(), *v * idf(k.as_str())))
-        .collect()
-}
-
-fn l2_norm(vec: &BTreeMap<&str, f32>) -> f32 {
-    vec.values().map(|v| v * v).sum::<f32>().sqrt()
+fn weight_terms(terms: &mut BTreeMap<String, f32>, n: usize, df: &HashMap<String, usize>) -> f32 {
+    terms
+        .iter_mut()
+        .map(|(term, weight)| {
+            let count = df.get(term).copied().unwrap_or(0) as f32;
+            *weight *= ((n as f32 + 1.0) / (count + 1.0)).ln() + 1.0;
+            *weight * *weight
+        })
+        .sum::<f32>()
+        .sqrt()
 }
 
 fn is_stopword(w: &str) -> bool {
     matches!(
         w,
-        "the" | "and" | "for" | "that" | "with" | "this" | "from" | "are" | "was" | "were"
-            | "have" | "has" | "had" | "not" | "but" | "you" | "your" | "she" | "her" | "his"
-            | "him" | "they" | "them" | "its" | "into" | "out" | "about" | "what" | "when"
+        "the"
+            | "and"
+            | "for"
+            | "that"
+            | "with"
+            | "this"
+            | "from"
+            | "are"
+            | "was"
+            | "were"
+            | "have"
+            | "has"
+            | "had"
+            | "not"
+            | "but"
+            | "you"
+            | "your"
+            | "she"
+            | "her"
+            | "his"
+            | "him"
+            | "they"
+            | "them"
+            | "its"
+            | "into"
+            | "out"
+            | "about"
+            | "what"
+            | "when"
     )
 }
 
@@ -265,7 +289,12 @@ mod tests {
             },
         ];
 
-        let hits = retrieve_relevant_memories(&docs, "Where did we put the astrolabe and star charts?", 2, 0.05);
+        let hits = retrieve_relevant_memories(
+            &docs,
+            "Where did we put the astrolabe and star charts?",
+            2,
+            0.05,
+        );
         assert!(!hits.is_empty());
         assert_eq!(hits[0].id, "m2");
         assert!(hits[0].score > 0.1);
@@ -308,7 +337,10 @@ mod tests {
                 "ranking differs for {query:?}"
             );
             for (a, b) in direct.iter().zip(cached.iter()) {
-                assert!((a.score - b.score).abs() < 1e-6, "score differs for {query:?}");
+                assert!(
+                    (a.score - b.score).abs() < 1e-6,
+                    "score differs for {query:?}"
+                );
                 assert_eq!(a.label, b.label);
                 assert_eq!(a.text, b.text);
             }
@@ -325,7 +357,9 @@ mod tests {
         docs[1].text = "A plain wooden spoon rests beside the kettle.".into();
         let after_edit = retrieve_relevant_memories_cached(&docs, "astrolabe", 2, 0.05);
         assert!(
-            after_edit.iter().all(|h| h.id != "m2" || h.text != docs[1].text),
+            after_edit
+                .iter()
+                .all(|h| h.id != "m2" || h.text != docs[1].text),
             "stale text served after the corpus changed"
         );
         assert_ne!(first, after_edit);
@@ -345,7 +379,9 @@ mod tests {
         let index = RagIndex::build(&sample_docs());
         assert_eq!(index.len(), 3);
         assert!(!index.is_empty());
-        assert_eq!(index.fingerprint(), RagIndex::build(&sample_docs()).fingerprint());
+        assert_eq!(
+            index.fingerprint(),
+            RagIndex::build(&sample_docs()).fingerprint()
+        );
     }
-
 }

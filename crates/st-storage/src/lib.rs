@@ -6,11 +6,11 @@
 //! and path-traversal guards.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::Ordering;
-use std::sync::{LazyLock, Mutex};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{LazyLock, Mutex};
 use std::time::UNIX_EPOCH;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
@@ -698,7 +698,11 @@ impl UserStore {
         Ok(names)
     }
 
-    fn preset_file_path(&self, category: &str, name: &str) -> Result<(PathBuf, String), StorageError> {
+    fn preset_file_path(
+        &self,
+        category: &str,
+        name: &str,
+    ) -> Result<(PathBuf, String), StorageError> {
         let dir = self.preset_category_dir(category)?;
         let safe_name = sanitize_segment(name)?;
         let file = if safe_name.ends_with(".json") {
@@ -740,7 +744,11 @@ impl UserStore {
     }
 
     /// Restores a bundled default preset if it exists in `BUNDLED_PRESETS`.
-    pub fn restore_preset(&self, category: &str, name: &str) -> Result<Option<Value>, StorageError> {
+    pub fn restore_preset(
+        &self,
+        category: &str,
+        name: &str,
+    ) -> Result<Option<Value>, StorageError> {
         let (dir, file) = self.preset_file_path(category, name)?;
         for (cat, bundled_file, contents) in BUNDLED_PRESETS {
             if *cat == category && *bundled_file == file {
@@ -816,7 +824,10 @@ impl UserStore {
         let mut secrets = self.load_machine_secrets()?;
 
         let mut cleaned = key.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-        if let Some(rest) = cleaned.strip_prefix("Bearer ").or_else(|| cleaned.strip_prefix("bearer ")) {
+        if let Some(rest) = cleaned
+            .strip_prefix("Bearer ")
+            .or_else(|| cleaned.strip_prefix("bearer "))
+        {
             cleaned = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
         }
 
@@ -955,10 +966,10 @@ impl UserStore {
         }
         let thumb_name = format!("{safe_stem}.{}.jpg", png_bytes.len());
         let thumb_path = self.character_thumb_dir().join(&thumb_name);
-        if let Ok(cached) = fs::read(&thumb_path) {
-            if !cached.is_empty() {
-                return format!("data:image/jpeg;base64,{}", BASE64.encode(&cached));
-            }
+        if let Ok(cached) = fs::read(&thumb_path)
+            && !cached.is_empty()
+        {
+            return format!("data:image/jpeg;base64,{}", BASE64.encode(&cached));
         }
         match build_character_thumb(png_bytes) {
             Some(thumb) => {
@@ -1168,7 +1179,10 @@ impl UserStore {
     }
 
     /// Loads specific standalone lorebooks from `worlds/` by filename along with their display names.
-    pub fn load_worlds_named(&self, file_names: &[String]) -> Result<Vec<(String, CharacterBook)>, StorageError> {
+    pub fn load_worlds_named(
+        &self,
+        file_names: &[String],
+    ) -> Result<Vec<(String, CharacterBook)>, StorageError> {
         let mut out = Vec::new();
         for raw_name in file_names {
             let Ok(safe) = sanitize_segment(raw_name) else {
@@ -1204,7 +1218,10 @@ impl UserStore {
         Ok(out)
     }
 
-    fn load_worlds_filtered(&self, enabled_only: Option<&[String]>) -> Result<Vec<CharacterBook>, StorageError> {
+    fn load_worlds_filtered(
+        &self,
+        enabled_only: Option<&[String]>,
+    ) -> Result<Vec<CharacterBook>, StorageError> {
         let mut books = Vec::new();
         for entry in fs::read_dir(self.worlds_dir())? {
             let entry = entry?;
@@ -1312,7 +1329,10 @@ impl UserStore {
         json_str: &str,
     ) -> Result<WorldSummary, StorageError> {
         let mut book: WorldInfoBook = serde_json::from_str(json_str)?;
-        let stem = file_name.trim().strip_suffix(".json").unwrap_or(file_name.trim());
+        let stem = file_name
+            .trim()
+            .strip_suffix(".json")
+            .unwrap_or(file_name.trim());
         if book.name.as_deref().is_none_or(|n| n.trim().is_empty()) && !stem.is_empty() {
             book.name = Some(stem.to_string());
         }
@@ -1389,7 +1409,11 @@ impl UserStore {
                                 uid,
                                 key: e.keys.clone(),
                                 keysecondary: e.secondary_keys.clone().unwrap_or_default(),
-                                comment: e.comment.clone().or_else(|| e.name.clone()).unwrap_or_default(),
+                                comment: e
+                                    .comment
+                                    .clone()
+                                    .or_else(|| e.name.clone())
+                                    .unwrap_or_default(),
                                 content: e.content.clone(),
                                 constant: e.constant.unwrap_or(false),
                                 selective: e.selective.unwrap_or(false),
@@ -1540,11 +1564,8 @@ impl UserStore {
         let mut messages = Vec::new();
         if !card.data.first_mes.trim().is_empty() {
             let expanded_first = substitute_macros(&card.data.first_mes, &macro_ctx);
-            let mut first = ChatMessage::new(
-                MessageRole::Assistant,
-                &card.data.name,
-                expanded_first,
-            );
+            let mut first =
+                ChatMessage::new(MessageRole::Assistant, &card.data.name, expanded_first);
             for alt in &card.data.alternate_greetings {
                 if !alt.trim().is_empty() {
                     first.swipes.push(substitute_macros(alt, &macro_ctx));
@@ -1576,7 +1597,10 @@ impl UserStore {
     ) -> Result<String, StorageError> {
         let dir = self.character_chat_dir(character_file)?;
         let safe_old = sanitize_segment(old_file)?;
-        let clean_stem = new_name.trim().strip_suffix(".jsonl").unwrap_or(new_name.trim());
+        let clean_stem = new_name
+            .trim()
+            .strip_suffix(".jsonl")
+            .unwrap_or(new_name.trim());
         let safe_new = sanitize_segment(&format!("{}.jsonl", sanitize_stem(clean_stem)))?;
         let old_path = dir.join(safe_old);
         let new_path = dir.join(&safe_new);
@@ -1587,11 +1611,7 @@ impl UserStore {
     }
 
     /// Deletes a single `.jsonl` chat file for a character.
-    pub fn delete_chat(
-        &self,
-        character_file: &str,
-        chat_file: &str,
-    ) -> Result<(), StorageError> {
+    pub fn delete_chat(&self, character_file: &str, chat_file: &str) -> Result<(), StorageError> {
         let dir = self.character_chat_dir(character_file)?;
         let path = dir.join(sanitize_segment(chat_file)?);
         if path.exists() {
@@ -1631,7 +1651,10 @@ impl UserStore {
     }
 
     /// Lists image gallery items for a character from `images/<char_name>/` and V3 `data.assets`.
-    pub fn list_character_gallery(&self, file_name: &str) -> Result<Vec<GalleryItem>, StorageError> {
+    pub fn list_character_gallery(
+        &self,
+        file_name: &str,
+    ) -> Result<Vec<GalleryItem>, StorageError> {
         let card = self.get_character(file_name)?;
         let mut items = Vec::new();
         let safe_folder = sanitize_stem(&card.data.name);
@@ -1654,7 +1677,12 @@ impl UserStore {
                 }
             }
         }
-        if let Some(assets) = card.data.extensions.get("assets").and_then(|v| v.as_array()) {
+        if let Some(assets) = card
+            .data
+            .extensions
+            .get("assets")
+            .and_then(|v| v.as_array())
+        {
             for asset in assets {
                 if let Some(uri) = asset.get("uri").and_then(|v| v.as_str())
                     && (uri.starts_with("http://")
@@ -1789,7 +1817,10 @@ impl UserStore {
     }
 
     /// Lists personas, seeding a default persona from `settings.json` if none exist yet.
-    pub fn list_personas(&self, fallback_avatar_png: &[u8]) -> Result<Vec<PersonaSummary>, StorageError> {
+    pub fn list_personas(
+        &self,
+        fallback_avatar_png: &[u8],
+    ) -> Result<Vec<PersonaSummary>, StorageError> {
         let mut ui = self.load_ui_state()?;
         if ui.personas.is_empty() {
             let settings = self.load_settings()?;
@@ -1816,7 +1847,10 @@ impl UserStore {
             let avatar_data_url = self
                 .read_persona_avatar_data_url(&p.avatar_id)
                 .unwrap_or_else(|| {
-                    format!("data:image/png;base64,{}", BASE64.encode(fallback_avatar_png))
+                    format!(
+                        "data:image/png;base64,{}",
+                        BASE64.encode(fallback_avatar_png)
+                    )
                 });
             out.push(PersonaSummary {
                 avatar_id: p.avatar_id.clone(),
@@ -2177,10 +2211,8 @@ fn build_character_thumb(png_bytes: &[u8]) -> Option<Vec<u8>> {
     let rgb = resized.to_rgb8();
     let mut out = Vec::new();
     let mut cursor = std::io::Cursor::new(&mut out);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(
-        &mut cursor,
-        CHARACTER_THUMB_QUALITY,
-    );
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, CHARACTER_THUMB_QUALITY);
     encoder.encode_image(&rgb).ok()?;
     Some(out)
 }
@@ -2314,11 +2346,12 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
             continue;
         }
         if !saw_header {
-            let header = serde_json::from_str::<ChatHeader>(trimmed)
-                .map_err(|e| StorageError::Domain(DomainError::InvalidChatLine {
+            let header = serde_json::from_str::<ChatHeader>(trimmed).map_err(|e| {
+                StorageError::Domain(DomainError::InvalidChatLine {
                     line: 1,
                     message: e.to_string(),
-                }))?;
+                })
+            })?;
             title = header
                 .chat_metadata
                 .get("chat_title")
@@ -2368,10 +2401,7 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
 /// coarse: two writes inside the same millisecond with the same length looked unchanged.
 fn file_stamp(path: &Path) -> (std::time::SystemTime, u64) {
     match fs::metadata(path) {
-        Ok(meta) => (
-            meta.modified().unwrap_or(UNIX_EPOCH),
-            meta.len(),
-        ),
+        Ok(meta) => (meta.modified().unwrap_or(UNIX_EPOCH), meta.len()),
         Err(_) => (UNIX_EPOCH, 0),
     }
 }
@@ -2568,7 +2598,13 @@ fn current_machine_id() -> String {
     let user = std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .unwrap_or_default();
-    machine_id_from_parts(&host, &domain, &user, std::env::consts::OS, std::env::consts::ARCH)
+    machine_id_from_parts(
+        &host,
+        &domain,
+        &user,
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    )
 }
 
 fn machine_id_from_parts(host: &str, domain: &str, user: &str, os: &str, arch: &str) -> String {
@@ -2664,9 +2700,12 @@ mod tests {
         let loaded: AppSettings = serde_json::from_value(raw).unwrap();
         assert_eq!(loaded.theme, "midnight");
 
-        let mut picked = AppSettings::default();
-        picked.theme = "daylight".to_string();
-        let round: AppSettings = serde_json::from_str(&serde_json::to_string(&picked).unwrap()).unwrap();
+        let picked = AppSettings {
+            theme: "daylight".to_string(),
+            ..Default::default()
+        };
+        let round: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&picked).unwrap()).unwrap();
         assert_eq!(round.theme, "daylight");
     }
 
@@ -2685,7 +2724,9 @@ mod tests {
         let updated = store.save_character(&summary.file_name, &card).unwrap();
         assert_eq!(updated.name, "Nova");
 
-        let fav_updated = store.set_character_favorite(&summary.file_name, true).unwrap();
+        let fav_updated = store
+            .set_character_favorite(&summary.file_name, true)
+            .unwrap();
         assert!(fav_updated.fav);
 
         let dup = store.duplicate_character(&summary.file_name).unwrap();
@@ -2699,8 +2740,12 @@ mod tests {
 
         let mut loaded = store.load_chat(&summary.file_name, &chat_file).unwrap();
         assert_eq!(loaded.messages[0].mes, "Hello!");
-        loaded.messages.push(ChatMessage::new(MessageRole::User, "User", "Second line"));
-        store.save_chat(&summary.file_name, &chat_file, &loaded).unwrap();
+        loaded
+            .messages
+            .push(ChatMessage::new(MessageRole::User, "User", "Second line"));
+        store
+            .save_chat(&summary.file_name, &chat_file, &loaded)
+            .unwrap();
 
         let recent = store.list_all_recent_chats().unwrap();
         assert_eq!(recent.len(), 1);
@@ -2715,8 +2760,11 @@ mod tests {
         store.delete_chat(&summary.file_name, &renamed).unwrap();
         assert!(store.list_chats(&summary.file_name).unwrap().is_empty());
 
-        let world_json = r#"{"entries":{"0":{"uid":0,"key":["tavern"],"content":"A warm hearth."}}}"#;
-        let w = store.import_world_json("TestWorld.json", world_json).unwrap();
+        let world_json =
+            r#"{"entries":{"0":{"uid":0,"key":["tavern"],"content":"A warm hearth."}}}"#;
+        let w = store
+            .import_world_json("TestWorld.json", world_json)
+            .unwrap();
         assert!(!w.enabled);
         assert!(store.load_active_worlds().unwrap().is_empty());
         store.toggle_world_global(&w.file_name, true).unwrap();
@@ -2751,7 +2799,9 @@ mod tests {
         store.set_active_persona(&saved.avatar_id).unwrap();
         assert_eq!(store.load_settings().unwrap().user_name, "Sir Roland");
 
-        let bg = store.upload_background("tavern.png", &minimal_png()).unwrap();
+        let bg = store
+            .upload_background("tavern.png", &minimal_png())
+            .unwrap();
         assert_eq!(bg.file_name, "tavern.png");
         assert_eq!(store.list_backgrounds().unwrap().len(), 1);
         store.delete_background(&bg.file_name).unwrap();
@@ -2821,7 +2871,8 @@ mod tests {
         ));
         let store = UserStore::open(&temp_root, "default-user").unwrap();
 
-        let mut card = CharacterCard::new("Nova", "Keeper of the archive.", "Hello!", CardSpec::V3).unwrap();
+        let mut card =
+            CharacterCard::new("Nova", "Keeper of the archive.", "Hello!", CardSpec::V3).unwrap();
         card.data
             .extensions
             .insert("world".to_string(), serde_json::json!("Nova Lore"));
@@ -2871,13 +2922,19 @@ mod tests {
         assert_eq!(updated.linked_world, "Nova Lore");
 
         let reread = store.get_character(&summary.file_name).unwrap();
-        let book = reread.data.character_book.expect("embedded lorebook survives save");
+        let book = reread
+            .data
+            .character_book
+            .expect("embedded lorebook survives save");
         assert_eq!(book.name.as_deref(), Some("Nova Lore v2"));
         assert_eq!(book.description.as_deref(), Some("House lore"));
         assert_eq!(book.scan_depth, Some(4));
         assert_eq!(book.entries.len(), 2);
         assert_eq!(book.entries[0].content, "The vault now holds two keys.");
-        assert_eq!(book.entries[0].keys, vec!["vault".to_string(), "keys".to_string()]);
+        assert_eq!(
+            book.entries[0].keys,
+            vec!["vault".to_string(), "keys".to_string()]
+        );
         assert!(!book.entries[0].enabled);
         assert_eq!(book.entries[0].insertion_order, 42);
         assert_eq!(book.entries[0].comment.as_deref(), Some("Vault"));
@@ -2893,7 +2950,11 @@ mod tests {
             Some("Nova Lore")
         );
         assert_eq!(
-            reread.data.extensions.get("custom_flag").and_then(|v| v.as_bool()),
+            reread
+                .data
+                .extensions
+                .get("custom_flag")
+                .and_then(|v| v.as_bool()),
             Some(true)
         );
         assert_eq!(reread.data.name, "Nova");
@@ -2902,7 +2963,6 @@ mod tests {
 
         let _ = fs::remove_dir_all(temp_root);
     }
-
 
     #[test]
     fn preserves_unknown_card_and_world_fields_through_disk_roundtrip() {
@@ -2945,14 +3005,22 @@ mod tests {
         let summary = store.create_character_png(&minimal_png(), &card).unwrap();
 
         // Saving a favorite rewrites the whole PNG card — the path that used to drop fields.
-        store.set_character_favorite(&summary.file_name, true).unwrap();
+        store
+            .set_character_favorite(&summary.file_name, true)
+            .unwrap();
         let after_fav = store.get_character(&summary.file_name).unwrap();
-        assert_eq!(after_fav.data.extra.get("nickname"), Some(&serde_json::json!("Kae")));
+        assert_eq!(
+            after_fav.data.extra.get("nickname"),
+            Some(&serde_json::json!("Kae"))
+        );
         assert_eq!(
             after_fav.data.extra.get("group_only_greetings"),
             Some(&serde_json::json!(["Hello travellers."]))
         );
-        assert_eq!(after_fav.extra.get("creation_date"), Some(&serde_json::json!(1600000000)));
+        assert_eq!(
+            after_fav.extra.get("creation_date"),
+            Some(&serde_json::json!(1600000000))
+        );
         assert_eq!(
             after_fav.data.extensions.get("talkativeness"),
             Some(&serde_json::json!("0.5"))
@@ -2967,15 +3035,30 @@ mod tests {
         let reloaded = store.get_character(&summary.file_name).unwrap();
         let book = reloaded.data.character_book.as_ref().unwrap();
         assert_eq!(book.entries[0].content, "Maps, maps, maps.");
-        assert_eq!(book.extra.get("unknown_book_key"), Some(&serde_json::json!({"nested": [1, 2]})));
+        assert_eq!(
+            book.extra.get("unknown_book_key"),
+            Some(&serde_json::json!({"nested": [1, 2]}))
+        );
         let entry = &book.entries[0];
         assert_eq!(entry.extra.get("use_regex"), Some(&serde_json::json!(true)));
-        assert_eq!(entry.extra.get("match_whole_words"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            entry.extra.get("match_whole_words"),
+            Some(&serde_json::json!(true))
+        );
         assert_eq!(entry.extra.get("group"), Some(&serde_json::json!("geo")));
         assert_eq!(entry.extra.get("probability"), Some(&serde_json::json!(90)));
-        assert_eq!(entry.extensions.get("entry_meta"), Some(&serde_json::json!({"keep": true})));
-        assert_eq!(reloaded.data.extra.get("nickname"), Some(&serde_json::json!("Kae")));
-        assert_eq!(reloaded.extra.get("creation_date"), Some(&serde_json::json!(1600000000)));
+        assert_eq!(
+            entry.extensions.get("entry_meta"),
+            Some(&serde_json::json!({"keep": true}))
+        );
+        assert_eq!(
+            reloaded.data.extra.get("nickname"),
+            Some(&serde_json::json!("Kae"))
+        );
+        assert_eq!(
+            reloaded.extra.get("creation_date"),
+            Some(&serde_json::json!(1600000000))
+        );
 
         // Worlds keep unknown book and entry keys through save_world → get_world.
         let world = st_domain::WorldInfoBook {
@@ -2999,14 +3082,19 @@ mod tests {
             )]
             .into_iter()
             .collect(),
-            extensions: [("x".to_string(), serde_json::json!(1))].into_iter().collect(),
+            extensions: [("x".to_string(), serde_json::json!(1))]
+                .into_iter()
+                .collect(),
             extra: [("wacky_book_key".to_string(), serde_json::json!("keep"))]
                 .into_iter()
                 .collect(),
         };
         let saved_world = store.save_world("Kaja Lore.json", &world).unwrap();
         let world_back = store.get_world(&saved_world.file_name).unwrap();
-        assert_eq!(world_back.extra.get("wacky_book_key"), Some(&serde_json::json!("keep")));
+        assert_eq!(
+            world_back.extra.get("wacky_book_key"),
+            Some(&serde_json::json!("keep"))
+        );
         assert_eq!(
             world_back.entries["0"].extra.get("selectiveLogic"),
             Some(&serde_json::json!(1))
@@ -3029,7 +3117,6 @@ mod tests {
         let _ = fs::remove_dir_all(temp_root);
     }
 
-
     #[test]
     fn atomic_write_overwrites_without_losing_the_target_and_cleans_up() {
         let temp_root = std::env::temp_dir().join(format!(
@@ -3045,14 +3132,20 @@ mod tests {
 
         // Overwrites in place and leaves no temp file behind.
         atomic_write(&target, b"second, longer payload").unwrap();
-        assert_eq!(fs::read_to_string(&target).unwrap(), "second, longer payload");
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "second, longer payload"
+        );
         let leftovers: Vec<String> = fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.ends_with(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "temp files left behind: {leftovers:?}"
+        );
 
         // Same stem, different extensions must not share a temp file.
         let png = dir.join("album.png");
@@ -3066,13 +3159,15 @@ mod tests {
         let blocked = dir.join("blocked");
         fs::create_dir_all(&blocked).unwrap();
         assert!(atomic_write(&blocked, b"nope").is_err());
-        assert!(fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).all(|e| {
-            !e.file_name().to_string_lossy().ends_with(".tmp")
-        }));
+        assert!(
+            fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .all(|e| { !e.file_name().to_string_lossy().ends_with(".tmp") })
+        );
 
         let _ = fs::remove_dir_all(temp_root);
     }
-
 
     #[test]
     fn saves_embedded_images_into_a_subfolder_and_refuses_traversal() {
@@ -3092,19 +3187,24 @@ mod tests {
             .join("chat-attachments")
             .join("ann.png")
             .join(&item.title);
-        assert!(saved.is_file(), "image written under images/chat-attachments/<char>/");
+        assert!(
+            saved.is_file(),
+            "image written under images/chat-attachments/<char>/"
+        );
         assert_eq!(fs::read(&saved).unwrap(), b"PNG-BYTES");
 
         // Backslashes are accepted as separators too (Windows-style input).
         let item2 = store
             .save_embedded_image("chat-attachments\\bob.png", "pic.png", b"X")
             .expect("backslash separators are normalised");
-        assert!(store
-            .images_dir()
-            .join("chat-attachments")
-            .join("bob.png")
-            .join(&item2.title)
-            .is_file());
+        assert!(
+            store
+                .images_dir()
+                .join("chat-attachments")
+                .join("bob.png")
+                .join(&item2.title)
+                .is_file()
+        );
 
         // Traversal and absolute paths stay refused.
         for bad in [
@@ -3125,7 +3225,6 @@ mod tests {
         let _ = fs::remove_dir_all(temp_root);
     }
 
-
     #[test]
     fn chat_listing_reuses_cached_metadata_and_notices_external_edits() {
         let temp_root = std::env::temp_dir().join(format!(
@@ -3136,9 +3235,19 @@ mod tests {
         let card = CharacterCard::new("Cass", "Archivist.", "Hello!", CardSpec::V3).unwrap();
         let summary = store.create_character_png(&minimal_png(), &card).unwrap();
         let (chat_file, mut transcript) = store.create_chat(&summary.file_name, "User").unwrap();
-        transcript.messages.push(ChatMessage::new(MessageRole::User, "User", "First question"));
-        transcript.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "First answer"));
-        store.save_chat(&summary.file_name, &chat_file, &transcript).unwrap();
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "User",
+            "First question",
+        ));
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::Assistant,
+            "Cass",
+            "First answer",
+        ));
+        store
+            .save_chat(&summary.file_name, &chat_file, &transcript)
+            .unwrap();
 
         let first = store.list_chats(&summary.file_name).unwrap();
         assert_eq!(first.len(), 1);
@@ -3156,9 +3265,19 @@ mod tests {
         let mut same_len = transcript.clone();
         same_len.messages.pop();
         same_len.messages.pop();
-        same_len.messages.push(ChatMessage::new(MessageRole::User, "User", "First question"));
-        same_len.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "Second answe"));
-        store.save_chat(&summary.file_name, &chat_file, &same_len).unwrap();
+        same_len.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "User",
+            "First question",
+        ));
+        same_len.messages.push(ChatMessage::new(
+            MessageRole::Assistant,
+            "Cass",
+            "Second answe",
+        ));
+        store
+            .save_chat(&summary.file_name, &chat_file, &same_len)
+            .unwrap();
         let same_len_listing = store.list_chats(&summary.file_name).unwrap();
         assert_eq!(
             same_len_listing[0].preview, "Second answe",
@@ -3166,10 +3285,21 @@ mod tests {
         );
 
         // An external rewrite (different size + mtime) must invalidate the entry.
-        let path = store.character_chat_dir(&summary.file_name).unwrap().join(&chat_file);
+        let path = store
+            .character_chat_dir(&summary.file_name)
+            .unwrap()
+            .join(&chat_file);
         let mut grown = transcript.clone();
-        grown.messages.push(ChatMessage::new(MessageRole::User, "User", "A much longer external edit"));
-        grown.messages.push(ChatMessage::new(MessageRole::Assistant, "Cass", "Edited from outside the store"));
+        grown.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "User",
+            "A much longer external edit",
+        ));
+        grown.messages.push(ChatMessage::new(
+            MessageRole::Assistant,
+            "Cass",
+            "Edited from outside the store",
+        ));
         fs::write(&path, grown.to_jsonl().unwrap()).unwrap();
 
         let third = store.list_chats(&summary.file_name).unwrap();
@@ -3183,7 +3313,6 @@ mod tests {
         let _ = fs::remove_dir_all(temp_root);
     }
 
-
     #[test]
     fn caches_character_summaries_and_invalidates_on_change() {
         let temp_root = std::env::temp_dir().join(format!(
@@ -3194,7 +3323,10 @@ mod tests {
         let card = CharacterCard::new("Wren", "Scout.", "Hello!", CardSpec::V3).unwrap();
         let created = store.create_character_png(&minimal_png(), &card).unwrap();
         let card_path = store.characters_dir().join(&created.file_name);
-        assert!(!character_summary_is_cached(&card_path), "cache starts empty for a new card");
+        assert!(
+            !character_summary_is_cached(&card_path),
+            "cache starts empty for a new card"
+        );
 
         let listed = store.list_characters().unwrap();
         assert_eq!(listed.len(), 1);
@@ -3223,7 +3355,8 @@ mod tests {
         assert_eq!(after_save[0].description, "Lookout.");
 
         // A rewrite from outside the store (different bytes/size) also refreshes it.
-        let renamed = CharacterCard::new("Wren II", "Changed outside.", "Hi!", CardSpec::V3).unwrap();
+        let renamed =
+            CharacterCard::new("Wren II", "Changed outside.", "Hi!", CardSpec::V3).unwrap();
         let png_path = store.characters_dir().join(&created.file_name);
         let external_png = write_card_to_png(&minimal_png(), &renamed).unwrap();
         fs::write(&png_path, external_png).unwrap();
@@ -3233,7 +3366,6 @@ mod tests {
 
         let _ = fs::remove_dir_all(temp_root);
     }
-
 
     #[test]
     fn character_thumbnail_is_small_and_reused_from_disk() {
@@ -3255,9 +3387,17 @@ mod tests {
             .unwrap();
         let card = CharacterCard::new("Iris", "Pilot.", "Hi!", CardSpec::V3).unwrap();
         let created = store.create_character_png(&png, &card).unwrap();
-        assert!(created.avatar_data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(
+            created
+                .avatar_data_url
+                .starts_with("data:image/jpeg;base64,")
+        );
         let thumb_bytes = BASE64
-            .decode(created.avatar_data_url.trim_start_matches("data:image/jpeg;base64,"))
+            .decode(
+                created
+                    .avatar_data_url
+                    .trim_start_matches("data:image/jpeg;base64,"),
+            )
             .unwrap();
         let decoded = image::load_from_memory(&thumb_bytes).unwrap();
         assert!(decoded.width() <= 384);
@@ -3275,5 +3415,4 @@ mod tests {
         assert!(store.character_thumb_dir().exists());
         let _ = fs::remove_dir_all(temp_root);
     }
-
 }

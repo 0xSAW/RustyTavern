@@ -11,22 +11,22 @@
     --ccm-bg:         #101118;
     --ccm-bg2:        #171824;
     --ccm-bg3:        #1e2030;
-    --ccm-page:       var(--ccm-page);
+    --ccm-page: #0f1017;
     --ccm-text:       #e2e2ec;
     --ccm-strong:     #ffffff;
-    --ccm-soft:       var(--ccm-soft);
+    --ccm-soft: #ccd0df;
     --ccm-muted:      #9a9aa8;
     --ccm-faint:      rgba(154, 154, 168, 0.65);
     --ccm-border:     rgba(var(--ccm-ink-rgb), 0.1);
     --ccm-accent:     #7c8ef5;
     --ccm-accent-s:   rgba(124, 142, 245, 0.18);
-    --ccm-accent-text:var(--ccm-accent-text);
+    --ccm-accent-text: #aab7ff;
     --ccm-green:      #6bcf8e;
-    --ccm-green-text: var(--ccm-green-text);
-    --ccm-gold:       var(--ccm-gold);
+    --ccm-green-text: #80db9d;
+    --ccm-gold: #f3c777;
     --ccm-red:        #e86c7a;
-    --ccm-rose-text:  var(--ccm-rose-text);
-    --ccm-purple-text:var(--ccm-purple-text);
+    --ccm-rose-text: #f69cb4;
+    --ccm-purple-text: #c6adff;
     --ccm-bubble:     #14161f;
     --ccm-bubble-rgb: 13, 15, 24;
     --ccm-panel-rgb:  15, 17, 28;
@@ -62,8 +62,8 @@
     --ccm-green-text: #7fe0a6;
     --ccm-gold:       #f0c05a;
     --ccm-red:        #ec7a84;
-    --ccm-rose-text:  var(--ccm-rose-text);
-    --ccm-purple-text:var(--ccm-purple-text);
+    --ccm-rose-text: #f69cb4;
+    --ccm-purple-text: #c6adff;
     --ccm-bubble:     #0a0b0d;
     --ccm-bubble-rgb: 7, 8, 10;
     --ccm-panel-rgb:  10, 11, 14;
@@ -1234,6 +1234,12 @@ body.ccm-sidebar-right .drawer-content.openDrawer { animation-name: rtDrawerInRi
     flex-shrink: 0;
 }
 .rt-drawer-head h3 { margin: 0; font-size: 1rem; font-weight: 700; }
+#rt-app-version {
+    color: var(--ccm-muted);
+    font-size: 0.8rem;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
 .rt-drawer-head .rt-drawer-close { margin-left: auto; }
 .rt-drawer-body {
     flex: 1;
@@ -4496,3 +4502,22 @@ body:not(.rt-ctx-advanced) #wi-dry-run-section { display: none; }
     body.ccm-clean-ui #chat .mes.ccm-generating .mes_block::after { animation: none !important; opacity: 0.35; }
     body.ccm-clean-ui #chat .mes.ccm-generating .mes_text::after { animation: none !important; opacity: 1; }
 }
+
+/* Reading controls share the selected palette. */
+#rt-commands { width:min(36rem,90vw); padding:12px; color:var(--ccm-text); background:var(--ccm-bg2); border:1px solid var(--ccm-border); border-radius:16px; box-shadow:0 22px 80px #0006; }
+#rt-commands::backdrop { background:#090b1677; }
+#rt-commands header { display:flex; gap:8px; padding:4px; border-bottom:1px solid var(--ccm-border); }
+#rt-commands input { flex:1; min-width:0; background:transparent; color:inherit; border:0; padding:10px; font:inherit; }
+#rt-commands section { display:grid; gap:3px; margin-top:8px; max-height:55vh; overflow:auto; }
+#rt-commands button { color:inherit; background:none; border:none; padding:10px 12px; text-align:left; border-radius:8px; cursor:pointer; font:inherit; overflow-wrap:anywhere; }
+#rt-commands button:is(:hover,:focus-visible) { background:var(--ccm-accent-s); color:var(--ccm-strong); }
+#rt-base-info { overflow-wrap:anywhere; }
+#rt-base-family { max-width:10rem; }
+#rt-custom-style[hidden] { display:none; }
+#chat .rt-earlier { margin:12px auto; display:block; }
+#chat .rt-found, :is(button,select,a):focus-visible { outline:2px solid var(--ccm-accent); outline-offset:2px; }
+[data-reading="immersive"] #chat .mes { max-width:76ch; margin-inline:auto; width:100%; }
+[data-reading="immersive"] #chat .mes_text { line-height:1.8; font-family:Georgia,serif; font-size:1.1rem; }
+[data-reading="immersive"] #chat .mes:not(:hover,:focus-within) :is(.mes_buttons,.mes-trace-row) { opacity:0; }
+[data-reading="advanced"] #chat :is(.mes_buttons,.mes-trace-row) { opacity:1; visibility:visible; }
+[data-reading="advanced"] #chat .mes-trace { font-variant-numeric:tabular-nums; }

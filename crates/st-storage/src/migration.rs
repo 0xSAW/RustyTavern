@@ -270,7 +270,11 @@ fn copy_image_dir(src_dir: &Path, dst_dir: &Path, overwrite: bool) -> Result<usi
         if !path.is_file() || !is_image_file(&path) {
             continue;
         }
-        let Some(fname) = path.file_name().and_then(|s| s.to_str()).map(ToOwned::to_owned) else {
+        let Some(fname) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(ToOwned::to_owned)
+        else {
             continue;
         };
         let Ok(bytes) = fs::read(&path) else {
@@ -291,7 +295,11 @@ fn copy_image_dir(src_dir: &Path, dst_dir: &Path, overwrite: bool) -> Result<usi
         }
         atomic_write(&target, &bytes)?;
         img_idx.by_lower_name.insert(lower, target_name.clone());
-        img_idx.by_hash.entry(h).or_default().push((target_name, bytes));
+        img_idx
+            .by_hash
+            .entry(h)
+            .or_default()
+            .push((target_name, bytes));
         copied += 1;
     }
     Ok(copied)
@@ -308,12 +316,16 @@ impl UserStore {
         let u = &resolved.user_dir;
 
         let backgrounds = count_matching_files(&u.join("backgrounds"), is_image_file);
-        let characters = count_matching_files(&u.join("characters"), |p| {
-            is_png_file(p) || is_json_file(p)
-        });
+        let characters =
+            count_matching_files(&u.join("characters"), |p| is_png_file(p) || is_json_file(p));
         let avatars_count = count_matching_files(&u.join("User Avatars"), is_image_file);
         let settings_personas = read_st_settings(&u.join("settings.json"))
-            .and_then(|v| v.get("power_user")?.get("personas")?.as_object().map(|m| m.len()))
+            .and_then(|v| {
+                v.get("power_user")?
+                    .get("personas")?
+                    .as_object()
+                    .map(|m| m.len())
+            })
             .unwrap_or(0);
         let personas = avatars_count.max(settings_personas);
         let lorebooks = count_matching_files(&u.join("worlds"), is_json_file);
@@ -353,8 +365,11 @@ impl UserStore {
         let mut report = SillyTavernImportReport::default();
 
         if opts.import_backgrounds {
-            report.backgrounds_copied =
-                copy_image_dir(&u.join("backgrounds"), &self.backgrounds_dir(), opts.overwrite_existing)?;
+            report.backgrounds_copied = copy_image_dir(
+                &u.join("backgrounds"),
+                &self.backgrounds_dir(),
+                opts.overwrite_existing,
+            )?;
         }
 
         if opts.import_characters {
@@ -443,8 +458,14 @@ impl UserStore {
                     atomic_write(&target, &bytes)?;
                     copied += 1;
                 }
-                Ok(_) => warnings.push(format!("Skipped PNG without valid character card chunk: {}", path.display())),
-                Err(err) => warnings.push(format!("Failed to read character {}: {err}", path.display())),
+                Ok(_) => warnings.push(format!(
+                    "Skipped PNG without valid character card chunk: {}",
+                    path.display()
+                )),
+                Err(err) => warnings.push(format!(
+                    "Failed to read character {}: {err}",
+                    path.display()
+                )),
             }
         }
 
@@ -466,10 +487,16 @@ impl UserStore {
                     if self.import_character_json(default_avatar_png, &raw).is_ok() {
                         copied += 1;
                     } else {
-                        warnings.push(format!("Skipped unrecognized JSON in characters/: {}", path.display()));
+                        warnings.push(format!(
+                            "Skipped unrecognized JSON in characters/: {}",
+                            path.display()
+                        ));
                     }
                 }
-                Err(err) => warnings.push(format!("Failed to read JSON card {}: {err}", path.display())),
+                Err(err) => warnings.push(format!(
+                    "Failed to read JSON card {}: {err}",
+                    path.display()
+                )),
             }
         }
 
@@ -505,8 +532,13 @@ impl UserStore {
                     atomic_write(&target, raw.as_bytes())?;
                     copied += 1;
                 }
-                Ok(_) => warnings.push(format!("Skipped invalid World Info JSON: {}", path.display())),
-                Err(err) => warnings.push(format!("Could not read lorebook {}: {err}", path.display())),
+                Ok(_) => warnings.push(format!(
+                    "Skipped invalid World Info JSON: {}",
+                    path.display()
+                )),
+                Err(err) => {
+                    warnings.push(format!("Could not read lorebook {}: {err}", path.display()))
+                }
             }
         }
 
@@ -680,11 +712,21 @@ impl UserStore {
                     if parsed.id.is_empty() || parsed.name.trim().is_empty() {
                         continue;
                     }
-                    if let Some(existing) = ui.tags.iter_mut().find(|t| t.id == parsed.id || t.name.eq_ignore_ascii_case(&parsed.name)) {
+                    if let Some(existing) = ui
+                        .tags
+                        .iter_mut()
+                        .find(|t| t.id == parsed.id || t.name.eq_ignore_ascii_case(&parsed.name))
+                    {
                         if overwrite {
-                            if parsed.color.is_some() { existing.color = parsed.color; }
-                            if parsed.color2.is_some() { existing.color2 = parsed.color2; }
-                            if parsed.border_color.is_some() { existing.border_color = parsed.border_color; }
+                            if parsed.color.is_some() {
+                                existing.color = parsed.color;
+                            }
+                            if parsed.color2.is_some() {
+                                existing.color2 = parsed.color2;
+                            }
+                            if parsed.border_color.is_some() {
+                                existing.border_color = parsed.border_color;
+                            }
                         }
                     } else {
                         ui.tags.push(parsed);
@@ -694,7 +736,9 @@ impl UserStore {
 
             if let Some(map) = settings.get("tag_map").and_then(|v| v.as_object()) {
                 for (char_file, ids_val) in map {
-                    let Some(ids) = ids_val.as_array() else { continue };
+                    let Some(ids) = ids_val.as_array() else {
+                        continue;
+                    };
                     let entry = ui.tag_map.entry(char_file.clone()).or_default();
                     for id_val in ids {
                         if let Some(id) = id_val.as_str()
@@ -715,7 +759,9 @@ impl UserStore {
                     if name.is_empty() {
                         continue;
                     }
-                    let tag_id = if let Some(found) = ui.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name)) {
+                    let tag_id = if let Some(found) =
+                        ui.tags.iter().find(|t| t.name.eq_ignore_ascii_case(name))
+                    {
                         found.id.clone()
                     } else {
                         let id = format!("tag_imp_{}", ui.tags.len() + 1);
@@ -867,7 +913,8 @@ mod tests {
         let img = minimal_png();
         fs::write(st_user.join("backgrounds").join("tavern_night.png"), &img).unwrap();
 
-        let card = CharacterCard::new("Lyra", "Bard of silver strings", "Hello!", CardSpec::V3).unwrap();
+        let card =
+            CharacterCard::new("Lyra", "Bard of silver strings", "Hello!", CardSpec::V3).unwrap();
         let card_png = write_card_to_png(&img, &card).unwrap();
         fs::write(st_user.join("characters").join("Lyra.png"), &card_png).unwrap();
 
@@ -914,7 +961,9 @@ mod tests {
         .unwrap();
 
         let store = UserStore::open(&rt_root, "default-user").unwrap();
-        store.set_api_key("deepseek", "sk-keep-during-soft-purge").unwrap();
+        store
+            .set_api_key("deepseek", "sk-keep-during-soft-purge")
+            .unwrap();
 
         let scan = store
             .scan_sillytavern_dir(&st_root.to_string_lossy(), None)
@@ -956,14 +1005,51 @@ mod tests {
         assert!(st_user.join("worlds").join("Aethelgard.json").exists());
 
         // Verify destination items exist
-        assert!(store.list_characters().unwrap().iter().any(|c| c.name == "Lyra"));
-        assert!(store.list_backgrounds().unwrap().iter().any(|b| b.file_name == "tavern_night.png"));
-        assert!(store.list_worlds().unwrap().iter().any(|w| w.file_name == "Aethelgard.json"));
-        assert!(store.list_presets("instruct").unwrap().contains(&"CustomChatML".to_string()));
-        assert!(store.list_presets("openai").unwrap().contains(&"DeepSeekRP".to_string()));
-        assert!(store.list_presets("textgen").unwrap().contains(&"MidnightCream".to_string()));
+        assert!(
+            store
+                .list_characters()
+                .unwrap()
+                .iter()
+                .any(|c| c.name == "Lyra")
+        );
+        assert!(
+            store
+                .list_backgrounds()
+                .unwrap()
+                .iter()
+                .any(|b| b.file_name == "tavern_night.png")
+        );
+        assert!(
+            store
+                .list_worlds()
+                .unwrap()
+                .iter()
+                .any(|w| w.file_name == "Aethelgard.json")
+        );
+        assert!(
+            store
+                .list_presets("instruct")
+                .unwrap()
+                .contains(&"CustomChatML".to_string())
+        );
+        assert!(
+            store
+                .list_presets("openai")
+                .unwrap()
+                .contains(&"DeepSeekRP".to_string())
+        );
+        assert!(
+            store
+                .list_presets("textgen")
+                .unwrap()
+                .contains(&"MidnightCream".to_string())
+        );
         let personas = store.list_personas(&img).unwrap();
-        assert!(personas.iter().any(|p| p.name == "Aria the Traveler" && p.is_default));
+        assert!(
+            personas
+                .iter()
+                .any(|p| p.name == "Aria the Traveler" && p.is_default)
+        );
 
         // Soft purge keeps secrets, wipes imported data, restores bundled presets
         let purge_soft = store.purge_all_data(false).unwrap();
@@ -971,9 +1057,22 @@ mod tests {
         assert!(store.list_characters().unwrap().is_empty());
         assert!(store.list_worlds().unwrap().is_empty());
         assert!(store.list_backgrounds().unwrap().is_empty());
-        assert!(store.list_presets("openai").unwrap().contains(&"Default".to_string()));
-        assert!(!store.list_presets("openai").unwrap().contains(&"DeepSeekRP".to_string()));
-        assert_eq!(store.get_api_key("deepseek").unwrap(), "sk-keep-during-soft-purge");
+        assert!(
+            store
+                .list_presets("openai")
+                .unwrap()
+                .contains(&"Default".to_string())
+        );
+        assert!(
+            !store
+                .list_presets("openai")
+                .unwrap()
+                .contains(&"DeepSeekRP".to_string())
+        );
+        assert_eq!(
+            store.get_api_key("deepseek").unwrap(),
+            "sk-keep-during-soft-purge"
+        );
 
         // Full purge clears secrets too
         let purge_full = store.purge_all_data(true).unwrap();

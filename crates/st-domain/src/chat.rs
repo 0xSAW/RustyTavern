@@ -30,6 +30,17 @@ pub struct QuickMemoryItem {
     pub lock_from_compact: bool,
 }
 
+impl QuickMemoryItem {
+    /// Optional narrative visibility marker, preserved verbatim in existing JSONL.
+    pub fn private_to(&self) -> Option<&str> {
+        self.text
+            .trim()
+            .strip_prefix("[private:")?
+            .split_once(']')
+            .map(|(name, _)| name.trim())
+    }
+}
+
 /// Metadata header on line 0 of a `.jsonl` chat file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ChatHeader {
@@ -79,7 +90,11 @@ impl ChatMessage {
             } else {
                 Vec::new()
             },
-            swipe_id: if !is_user && !is_system { Some(0) } else { None },
+            swipe_id: if !is_user && !is_system {
+                Some(0)
+            } else {
+                None
+            },
             mes,
             extra: BTreeMap::new(),
         }
@@ -276,7 +291,11 @@ impl ChatTranscript {
                         });
                     }
                     let obj = val.as_object()?;
-                    let text = obj.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let text = obj
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
                     if text.is_empty() {
                         return None;
                     }

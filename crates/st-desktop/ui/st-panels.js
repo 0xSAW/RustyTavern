@@ -414,6 +414,7 @@ async function refreshTokenCounterNow() {
         const modelIconEl = document.getElementById('rt-model-icon');
         const modelNameEl = document.getElementById('rt-model-name-slide');
         const modelPill = document.getElementById('rt-model-pill');
+        deps.warmModelLineageIcons?.();
         if (modelIconEl) modelIconEl.innerHTML = getProviderIconSvg(stats.provider, stats.model);
         if (modelNameEl) modelNameEl.textContent = stats.model || 'No model';
         if (modelPill) {
@@ -876,7 +877,7 @@ function updateGuidanceDescription(mode) {
     } else {
         box.innerHTML = `
             <strong>Rusty-Tavern-AI-Guidance</strong> · Deep Roleplay &amp; Narrative Core.<br />
-            <span class="ccm-muted">Enforces strict Character Card voice fidelity, anti-godmodding user agency, Show-Don't-Tell sensory grounding, spatial/memory continuity, anti-repetition, and a Post-History response anchor.</span>
+            <span class="ccm-muted">V2 emphasizes individual voice, private knowledge, agency and continuity. A narrative style is optional.</span>
         `;
     }
 }
@@ -893,6 +894,7 @@ export function syncPanelsFromState() {
         setVal('gen-ctx', String(s.max_context_tokens || 4096));
         setVal('gen-max', String(s.max_tokens || 512));
         setChk('rt-opt-hf-lineage', Boolean(s.hf_lineage_lookup));
+        deps.warmModelLineageIcons?.();
         setVal('rt-opt-theme', s.theme || 'midnight');
     }
 
@@ -1036,6 +1038,9 @@ export function syncPanelsFromState() {
 
         const gMode = fmt.prompt_guidance_mode === 'sillytavern-legacy' ? 'sillytavern-legacy' : 'rusty-guidance';
         setVal('rt-opt-guidance-mode', gMode);
+        setVal('rt-style', fmt.narrative_style || '');
+        setVal('rt-custom-style', fmt.custom_style || '');
+        document.getElementById('rt-custom-style').hidden = fmt.narrative_style !== 'custom';
         updateGuidanceDescription(gMode);
     }
 
@@ -1264,6 +1269,8 @@ function readFormattingFromDom() {
     fmt.lorebook_scan_depth = Math.max(1, intOr(document.getElementById('wi-scan-depth')?.value, 6));
     fmt.lorebook_budget_tokens = Math.max(64, intOr(document.getElementById('wi-token-budget')?.value, 800));
     fmt.lorebook_recursive = document.getElementById('wi-recursive')?.checked !== false;
+    fmt.narrative_style = document.getElementById('rt-style').value;
+    fmt.custom_style = document.getElementById('rt-custom-style').value;
     fmt.rag_enabled = Boolean(document.getElementById('wi-rag-enabled')?.checked);
     fmt.rag_top_k = Math.max(1, Math.min(12, intOr(document.getElementById('wi-rag-topk')?.value, 3)));
     fmt.rag_min_score = Math.max(0.01, Math.min(0.95, numOr(document.getElementById('wi-rag-minscore')?.value, 0.15)));
@@ -1622,7 +1629,10 @@ export function initStPanels(depObj) {
         }
     });
 
-    ['wi-scan-depth', 'wi-token-budget', 'wi-recursive', 'wi-rag-enabled', 'wi-rag-topk', 'wi-rag-minscore'].forEach(id => {
+    document.getElementById('rt-style').addEventListener('change', e => {
+        document.getElementById('rt-custom-style').hidden = e.target.value !== 'custom';
+    });
+    ['rt-style', 'rt-custom-style', 'wi-scan-depth', 'wi-token-budget', 'wi-recursive', 'wi-rag-enabled', 'wi-rag-topk', 'wi-rag-minscore'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', async () => {
             await persistFormatting();
             await refreshTokenCounter();
@@ -2268,7 +2278,21 @@ export function initStPanels(depObj) {
 
     document.getElementById('rt-opt-open-gen-cfg')?.addEventListener('click', () => toggleDrawer('left-nav-panel'));
     document.getElementById('rt-opt-open-af')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));
+    document.getElementById('rt-use-v2').onclick = async () => {
+        try {
+            const res = await invoke('set_prompt_guidance_mode', { mode: 'rusty-guidance', force: false, upgrade: true });
+            deps.setSettings(res.settings);
+            deps.setFormatting(res.formatting);
+            syncPanelsFromState();
+            await refreshTokenCounter();
+            deps.showToast('V2 applied to stock prompts. Custom text preserved.');
+        } catch (err) { deps.showToast(String(err), true); }
+    };
     document.getElementById('rt-opt-guidance-mode')?.addEventListener('change', async (e) => {
+        if (!window.confirm('Replace the active base prompts with this profile? To keep custom prompts, cancel and use Apply V2 to built-in prompts.')) {
+            syncPanelsFromState();
+            return;
+        }
         const mode = e.target.value === 'sillytavern-legacy' ? 'sillytavern-legacy' : 'rusty-guidance';
         try {
             const res = await invoke('set_prompt_guidance_mode', { mode, force: true });
@@ -2311,6 +2335,7 @@ export function initStPanels(depObj) {
         settings.hf_lineage_lookup = Boolean(e.target.checked);
         try {
             await invoke('save_settings', { settings });
+            deps.warmModelLineageIcons?.(true);
             deps.showToast(e.target.checked
                 ? 'Model lineage lookup on — model names go to huggingface.co'
                 : 'Model lineage lookup off — local metadata only');

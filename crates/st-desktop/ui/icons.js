@@ -152,16 +152,13 @@ const FAMILY_RULES = [
     [/\bcommand(?:[-_ ]?[ra])?\b|cohere|\baya\b/, 'cohere'],
     [/\bphi[-_ ]?\d|\bphi\b|microsoft/, 'phi'],
     [/nemotron|nvidia/, 'nemotron'],
-    [/hermes/, 'llama'],
-    [/dolphin/, 'llama'],
-    [/wizard(?:lm)?/, 'mistral'],
     [/\byi(?:[-_ ]?\d|[-_ ]|\.|$)/, 'yi'],
     [/internlm|intern[-_ ]?lm/, 'internlm'],
     [/hunyuan|tencent/, 'hunyuan'],
     [/granite|\bibm\b/, 'granite'],
     [/\bolmo\b|allen-?ai|\bai2\b/, 'olmo'],
     [/falcon|\btii\b/, 'falcon'],
-    [/anubis|thedrummer/, 'llama'],
+    [/anubis/, 'llama'],
     [/rocinante/, 'mistral'],
     [/mistral|mixtral|codestral|magistral|devstral|pixtral|ministral/, 'mistral'],
     [/qwen|qwq/, 'qwen'],
@@ -208,101 +205,76 @@ function matchRules(rules, text) {
     return null;
 }
 
-/**
- * Resolves a crisp inline SVG brand icon for a message's stored `provider` and `model`.
- * Order: model family → provider → generic chip. Results are cached per (provider, model).
- */
-export function getProviderIconSvg(provider = '', model = '') {
-    const cacheKey = `${provider}\u0000${model}`;
-    const cached = iconCache.get(cacheKey);
-    if (cached) return cached;
-
-    const p = String(provider || '').toLowerCase();
-    const m = String(model || '').toLowerCase();
-    const lineage = lineageByModel.get(model === '' ? '' : String(model));
-    const key = (lineage && lineage.family)
-        || matchRules(FAMILY_RULES, m)
-        || (lineage && (matchRules(FAMILY_RULES, lineage.base) || matchRules(FAMILY_RULES, lineage.org)))
-        || matchRules(PROVIDER_RULES, p)
-        || 'generic';
-    const svg = BRAND_SVGS[key] || BRAND_SVGS.generic;
-    iconCache.set(cacheKey, svg);
+const records = new Map();
+const inflight = new Map();
+let scope = '';
+const keyFor = id => JSON.stringify([scope, id]);
+const valid = key => Object.hasOwn(BRAND_SVGS, key) ? key : null;
+function remember(map, id, value) {
+    if (map.size >= 256) map.delete(map.keys().next().value);
+    map.set(id, value);
+}
+export function useModelEndpoint(settings) {
+    let endpoint = '';
+    try {
+        const url = new URL(settings?.api_endpoint);
+        endpoint = url.origin + url.pathname;
+    } catch { /* missing endpoint */ }
+    const next = JSON.stringify([settings?.api_provider, endpoint]);
+    if (next !== scope) { scope = next; iconCache.clear(); }
+    return keyFor(settings?.model);
+}
+function namedFamily(id) {
+    const name = String(id || '').toLowerCase().split('/').pop();
+    const core = name.split(/[-_]distill(?:ed)?[-_]/).pop();
+    return matchRules(FAMILY_RULES, core)
+        || (core === 'wizardlm-2-7b' ? 'mistral' : null);
+}
+export function modelDetails(id) {
+    const key = keyFor(id);
+    let manual = null;
+    try { if (typeof window !== 'undefined') manual = valid(window.localStorage.getItem('rt-base:'+key)); } catch { /* storage disabled */ }
+    const record = records.get(key);
+    if (manual) return { family: manual, source: 'manual' };
+    if (record?.family) return record;
+    return { family: namedFamily(id), source: 'name' };
+}
+export function overrideFamily(id, family) {
+    const key = 'rt-base:'+keyFor(id);
+    if (valid(family)) localStorage.setItem(key, family);
+    else localStorage.removeItem(key);
+    iconCache.clear();
+}
+export function getProviderIconSvg(provider = '', model = '', snapshot = null) {
+    const saved = valid(snapshot);
+    const key = JSON.stringify([provider, model, saved, snapshot === 'history']);
+    if (iconCache.has(key)) return iconCache.get(key);
+    const family = saved || (snapshot === 'history' ? namedFamily(model) : modelDetails(model).family);
+    const fallback = model && /openai/i.test(provider) ? null : matchRules(PROVIDER_RULES, String(provider).toLowerCase());
+    const svg = BRAND_SVGS[family || fallback] || BRAND_SVGS.generic;
+    remember(iconCache, key, svg);
     return svg;
 }
-
-/* ── Lineage ──────────────────────────────────────────────────────────────────────────────────
- * HOME-4's `resolve_model_lineage` command reports the base model a finetune declares. The lookup
- * is async, so the first paint uses the family rules and `primeModelLineage` fills a per-model
- * cache; once it lands the icon cache for that model is dropped and the next render picks up the
- * base model's mark. Nothing here runs on every render: one lookup per model id, ever.
- * ------------------------------------------------------------------------------------------- */
-
-const lineageByModel = new Map();   // model id → { family, base, org, architecture, source } | null
-const lineageInflight = new Map();  // model id → Promise
-
-function familyFromLineage(res) {
-    if (!res || typeof res !== 'object') return null;
-    const base = String(res.base_model || '').toLowerCase();
-    const org = String(res.base_org || '').toLowerCase();
-    const arch = String(res.architecture || '').toLowerCase();
-    return matchRules(FAMILY_RULES, base)
-        || matchRules(FAMILY_RULES, org)
-        || matchRules(FAMILY_RULES, arch)
-        || null;
+export function getModelLineageFamily(id) {
+    return records.get(keyFor(id))?.family || null;
 }
-
-function recordLineage(model, res) {
-    const record = res && typeof res === 'object'
-        ? {
-            family: familyFromLineage(res),
-            base: String(res.base_model || '').toLowerCase(),
-            org: String(res.base_org || '').toLowerCase(),
-            architecture: String(res.architecture || '').toLowerCase(),
-            source: res.source || 'none',
-        }
-        : null;
-    lineageByModel.set(model, record);
-    lineageInflight.delete(model);
-    for (const key of [...iconCache.keys()]) {
-        if (key.endsWith(`\u0000${model}`)) iconCache.delete(key);
-    }
-    return record ? record.family : null;
-}
-
-/** The cached lineage family for a model id, or null when unknown / not looked up yet. */
-export function getModelLineageFamily(model) {
-    const record = lineageByModel.get(String(model || ''));
-    return record ? record.family : null;
-}
-
-/**
- * Asks the backend for a model's base model once per model id and caches the derived family.
- * `invoke` is the Tauri bridge; without one (browser mode, tests) this is a no-op that resolves
- * to null and leaves the name-based rules in charge. A failed lookup caches null and degrades to
- * today's behaviour.
- */
-export function primeModelLineage(model, invoke) {
-    const id = String(model || '');
-    if (!id) return Promise.resolve(null);
-    if (lineageByModel.has(id)) {
-        const record = lineageByModel.get(id);
-        return Promise.resolve(record ? record.family : null);
-    }
-    if (lineageInflight.has(id)) return lineageInflight.get(id);
-    if (typeof invoke !== 'function') {
-        lineageByModel.set(id, null);
-        return Promise.resolve(null);
-    }
-    const pending = Promise.resolve()
-        .then(() => invoke('resolve_model_lineage', { model: id }))
-        .then((res) => recordLineage(id, res))
-        .catch(() => {
-            lineageByModel.set(id, null);
-            lineageInflight.delete(id);
-            return null;
+export function primeModelLineage(model, invoke, refresh = false) {
+    if (!model || typeof invoke !== 'function') return Promise.resolve(null);
+    const key = keyFor(model);
+    const cached = records.get(key);
+    if (!refresh && cached?.until > Date.now()) return Promise.resolve(cached.family);
+    if (inflight.has(key)) return inflight.get(key);
+    const job = Promise.resolve().then(() => invoke('resolve_model_lineage', { model, refresh }))
+        .catch(() => null).then(res => {
+            const family = res?.architecture === 'merge' ? 'generic' : namedFamily(res?.base_model) || namedFamily(res?.architecture) || namedFamily(res?.base_org);
+            remember(records, key, { family, base: res?.base_model, architecture: res?.architecture,
+                source: res?.source, until: Date.now() + (family ? 3600000 : 30000) });
+            inflight.delete(key);
+            iconCache.clear();
+            return family;
         });
-    lineageInflight.set(id, pending);
-    return pending;
+    inflight.set(key, job);
+    return job;
 }
 
 /** Exposed for the icon test harness: family keys with a dedicated glyph. */
