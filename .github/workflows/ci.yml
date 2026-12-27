@@ -8,11 +8,15 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# st-domain and st-storage are still rustfmt-dirty (the data-layer feature pass landed without a
-# formatting sweep), so the fmt and clippy jobs check the crates this repository keeps clean
-# today: st-llm, st-server and st-desktop. Widen both to `--workspace` / `--all` once those two
-# crates get their formatting pass.
 jobs:
+  ui:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test crates/st-desktop/tests/*.test.mjs
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
@@ -21,7 +25,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - run: cargo fmt -p st-llm -p st-server -p st-desktop --check
+      - run: cargo fmt --all --check
 
   clippy:
     name: clippy
@@ -46,7 +50,7 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
-      - run: cargo clippy -p st-llm -p st-server -p st-desktop --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     name: cargo test
@@ -69,4 +73,4 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
-      - run: cargo test --workspace
+      - run: cargo test --workspace --locked

@@ -788,10 +788,12 @@ fn build_trace_value(
 }
 
 fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
+    extra.remove("model_family");
     if let Some(obj) = trace.as_object() {
         for key in [
             "model",
             "provider",
+            "model_family",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
@@ -834,6 +836,7 @@ fn sync_active_swipe_trace(msg: &mut ChatMessage, swipe_idx: usize) {
         for key in [
             "model",
             "provider",
+            "model_family",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",
@@ -1104,12 +1107,43 @@ fn set_prompt_guidance_mode(
     state: State<AppState>,
     mode: String,
     force: bool,
+    upgrade: Option<bool>,
 ) -> Result<PromptGuidanceState, String> {
     let store = state.store.lock().map_err(map_err)?;
     let mut settings = store.load_settings().map_err(map_err)?;
     let mut formatting = store.load_formatting().map_err(map_err)?;
 
     let target_legacy = mode.trim().eq_ignore_ascii_case(PROMPT_GUIDANCE_LEGACY);
+    if upgrade == Some(true) {
+        let old_main = include_str!("guidance-v1.txt").replace("\r\n", "\n");
+        let old_anchor = include_str!("anchor-v1.txt").replace("\r\n", "\n");
+        let short_anchor = old_anchor.split("\nBegin now").next().unwrap_or_default();
+        for text in [
+            &mut settings.system_prompt,
+            &mut formatting.sysprompt.content,
+            &mut formatting.sysprompt.post_history,
+        ]
+        .into_iter()
+        .chain(
+            formatting
+                .chat_prompts
+                .iter_mut()
+                .filter(|p| matches!(p.identifier.as_str(), "main" | "jailbreak"))
+                .map(|p| &mut p.content),
+        ) {
+            if text.trim() == old_main.trim() {
+                *text = RUSTY_GUIDANCE_MAIN_PROMPT.to_string();
+            } else if text.trim() == old_anchor.trim() || text.trim() == short_anchor {
+                *text = RUSTY_GUIDANCE_POST_HISTORY.to_string();
+            }
+        }
+        store.save_settings(&settings).map_err(map_err)?;
+        store.save_formatting(&formatting).map_err(map_err)?;
+        return Ok(PromptGuidanceState {
+            settings,
+            formatting,
+        });
+    }
     if !force && formatting.prompt_guidance_mode == PROMPT_GUIDANCE_LEGACY {
         return Ok(PromptGuidanceState {
             settings,
@@ -1443,6 +1477,28 @@ struct StreamUsageEvent {
     elapsed_ms: u64,
 }
 
+fn prompt_config(
+    settings: &AppSettings,
+    formatting: &AdvancedFormattingConfig,
+) -> PromptAssemblyConfig {
+    PromptAssemblyConfig {
+        system_prompt: settings.system_prompt.clone(),
+        user_name: settings.user_name.clone(),
+        persona_description: settings.persona_description.clone(),
+        model_name: settings.model.clone(),
+        max_context_tokens: settings.max_context_tokens,
+        max_response_tokens: settings.max_tokens as usize,
+        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
+        lorebook_scan_depth: formatting.lorebook_scan_depth,
+        lorebook_recursive: formatting.lorebook_recursive,
+        formatting: Some(formatting.clone()),
+        lore_mode: formatting.lore_mode,
+        semantic_cap: formatting.semantic_cap,
+        semantic_min_score: formatting.semantic_min_score,
+        shorten_repeats: formatting.shorten_repeats,
+    }
+}
+
 #[tauri::command]
 async fn count_prompt_tokens(
     state: State<'_, AppState>,
@@ -1534,7 +1590,7 @@ async fn count_prompt_tokens(
                 embedded_book_name = Some(bname.to_ascii_lowercase());
                 active_lorebooks.insert(0, format!("Card: {bname}"));
             }
-            for name in append_per_chat_worlds(&store, &tr, &mut worlds) {
+            for name in append_per_chat_worlds(store, &tr, &mut worlds) {
                 if embedded_book_name.as_deref() == Some(&name.to_ascii_lowercase()) {
                     continue;
                 }
@@ -1587,22 +1643,7 @@ async fn count_prompt_tokens(
         let hidden_msg_count = transcript.messages.len().saturating_sub(active_msg_count);
         let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
         let tokenizer_code = formatting.tokenizer;
-        let prompt_cfg = PromptAssemblyConfig {
-            system_prompt: settings.system_prompt.clone(),
-            user_name: settings.user_name.clone(),
-            persona_description: settings.persona_description.clone(),
-            model_name: settings.model.clone(),
-            max_context_tokens: settings.max_context_tokens,
-            max_response_tokens: settings.max_tokens as usize,
-            lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-            lorebook_scan_depth: formatting.lorebook_scan_depth,
-            lorebook_recursive: formatting.lorebook_recursive,
-            lore_mode: formatting.lore_mode,
-            semantic_cap: formatting.semantic_cap,
-            semantic_min_score: formatting.semantic_min_score,
-            shorten_repeats: formatting.shorten_repeats,
-            formatting: Some(formatting),
-        };
+        let prompt_cfg = prompt_config(&settings, &formatting);
         let (messages, entry_tokens) =
             assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
         let mut system_tokens = 0usize;
@@ -1705,22 +1746,7 @@ fn preview_prompt(
     let _ = append_per_chat_worlds(&store, &transcript, &mut worlds);
 
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let prompt_cfg = PromptAssemblyConfig {
-        system_prompt: settings.system_prompt.clone(),
-        user_name: settings.user_name.clone(),
-        persona_description: settings.persona_description.clone(),
-        model_name: settings.model.clone(),
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: formatting.lorebook_scan_depth,
-        lorebook_recursive: formatting.lorebook_recursive,
-        formatting: Some(formatting.clone()),
-        lore_mode: formatting.lore_mode,
-        semantic_cap: formatting.semantic_cap,
-        semantic_min_score: formatting.semantic_min_score,
-        shorten_repeats: formatting.shorten_repeats,
-    };
+    let prompt_cfg = prompt_config(&settings, &formatting);
     let messages = assemble_prompt(&card, &extra_refs, &transcript, &prompt_cfg);
     let macro_ctx =
         MacroContext::from_card(&card, &settings.user_name, &settings.persona_description);
@@ -1774,22 +1800,7 @@ fn simulate_lorebook_context(
     }
 
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let prompt_cfg = PromptAssemblyConfig {
-        system_prompt: settings.system_prompt.clone(),
-        user_name: settings.user_name.clone(),
-        persona_description: settings.persona_description.clone(),
-        model_name: settings.model.clone(),
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: formatting.lorebook_scan_depth,
-        lorebook_recursive: formatting.lorebook_recursive,
-        lore_mode: formatting.lore_mode,
-        semantic_cap: formatting.semantic_cap,
-        semantic_min_score: formatting.semantic_min_score,
-        shorten_repeats: formatting.shorten_repeats,
-        formatting: Some(formatting.clone()),
-    };
+    let prompt_cfg = prompt_config(&settings, &formatting);
 
     let (messages, _entry_tokens, trace) =
         assemble_prompt_with_trace(&card, &extra_refs, &transcript, &prompt_cfg);
@@ -1857,9 +1868,12 @@ async fn fetch_hf_lineage_facts(model: &str) -> Option<st_domain::HfModelFacts> 
 /// Local engine metadata (llama.cpp `/props`): base model and architecture of the loaded GGUF.
 async fn probe_local_gguf_lineage(endpoint: &str) -> Option<st_domain::GgufLineage> {
     let base = endpoint.trim().trim_end_matches('/');
-    let is_local =
-        base.contains("127.0.0.1") || base.contains("localhost") || base.contains("0.0.0.0");
-    if !is_local || !base.starts_with("http://") && !base.starts_with("https://") {
+    let url = reqwest::Url::parse(base).ok()?;
+    if !matches!(
+        url.host_str(),
+        Some("127.0.0.1" | "localhost" | "[::1]" | "0.0.0.0")
+    ) || !matches!(url.scheme(), "http" | "https")
+    {
         return None;
     }
     let url = if let Some(stripped) = base.strip_suffix("/v1") {
@@ -1868,6 +1882,7 @@ async fn probe_local_gguf_lineage(endpoint: &str) -> Option<st_domain::GgufLinea
         format!("{base}/props")
     };
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(2))
         .build()
         .ok()?;
@@ -1885,6 +1900,7 @@ async fn probe_local_gguf_lineage(endpoint: &str) -> Option<st_domain::GgufLinea
 async fn resolve_model_lineage(
     state: State<'_, AppState>,
     model: String,
+    refresh: Option<bool>,
 ) -> Result<st_domain::LineageInfo, String> {
     let model = model.trim().to_string();
     if model.is_empty() {
@@ -1904,15 +1920,25 @@ async fn resolve_model_lineage(
         (settings, cache_path, cache)
     };
 
-    let gguf = probe_local_gguf_lineage(&settings.api_endpoint).await;
+    // /props describes only the model currently served. Never borrow it for history.
+    let gguf = if model == settings.model.trim() {
+        probe_local_gguf_lineage(&settings.api_endpoint).await
+    } else {
+        None
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    let empty_cache = st_domain::LineageCache::default();
     let (mut info, wants_lookup) = st_domain::resolve_lineage_local(
         &model,
         gguf.as_ref(),
-        &cache,
+        if refresh == Some(true) {
+            &empty_cache
+        } else {
+            &cache
+        },
         now,
         settings.hf_lineage_lookup,
     );
@@ -1920,7 +1946,28 @@ async fn resolve_model_lineage(
         return Ok(info);
     }
 
-    if let Some(facts) = fetch_hf_lineage_facts(&model).await {
+    if let Some(mut facts) = fetch_hf_lineage_facts(&model).await {
+        // Follow a bounded chain of declared parents, only after HF opt-in.
+        let mut seen = vec![model.clone()];
+        for _ in 0..2 {
+            let Some(parent) = facts.base_model.as_deref().and_then(st_domain::hf_model_id) else {
+                break;
+            };
+            if seen.contains(&parent) {
+                break;
+            }
+            let Some(next) = fetch_hf_lineage_facts(&parent).await else {
+                break;
+            };
+            seen.push(parent);
+            if next.architecture.is_some() {
+                facts.architecture = next.architecture;
+            }
+            match next.base_model {
+                Some(id) if !seen.contains(&id) => facts.base_model = Some(id),
+                _ => break,
+            }
+        }
         st_domain::apply_hf_facts(&mut info, &facts);
         if info.source == "hf" {
             cache.insert(
@@ -2082,25 +2129,20 @@ async fn execute_llm_generation(
     as_swipe: bool,
 ) -> Result<(String, Value, ContextTrace), String> {
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let prompt_cfg = PromptAssemblyConfig {
-        system_prompt: settings.system_prompt.clone(),
-        user_name: settings.user_name.clone(),
-        persona_description: settings.persona_description.clone(),
-        model_name: settings.model.clone(),
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: formatting.lorebook_scan_depth,
-        lorebook_recursive: formatting.lorebook_recursive,
-        formatting: Some(formatting.clone()),
-        lore_mode: formatting.lore_mode,
-        semantic_cap: formatting.semantic_cap,
-        semantic_min_score: formatting.semantic_min_score,
-        shorten_repeats: formatting.shorten_repeats,
-    };
+    let prompt_cfg = prompt_config(settings, formatting);
 
     let (messages, entry_tokens, context_trace) =
         assemble_prompt_with_trace(card, &extra_refs, transcript, &prompt_cfg);
+    let budget = settings
+        .max_context_tokens
+        .saturating_sub(settings.max_tokens as usize)
+        .saturating_sub(formatting.token_padding.max(0) as usize);
+    if context_trace.prompt_tokens > budget {
+        return Err(format!(
+            "Context needs ~{} tokens, only {budget} available. Shorten the last message, pinned memories or prompt, or increase context.",
+            context_trace.prompt_tokens
+        ));
+    }
     let macro_ctx =
         MacroContext::from_card(card, &settings.user_name, &settings.persona_description);
     let provider = ProviderKind::from_setting(&settings.api_provider);
@@ -2312,7 +2354,7 @@ fn record_assistant_reply(
         if last.swipes.is_empty() {
             last.swipes.push(last.mes.clone());
         }
-        let prev_trace = build_trace_value(
+        let mut prev_trace = build_trace_value(
             last.extra
                 .get("model")
                 .and_then(|v| v.as_str())
@@ -2346,6 +2388,9 @@ fn record_assistant_reply(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
         );
+        if let Some(family) = last.extra.get("model_family") {
+            prev_trace["model_family"] = family.clone();
+        }
         let has_prev_model = prev_trace
             .get("model")
             .and_then(|v| v.as_str())
@@ -2420,6 +2465,7 @@ async fn generate_reply(
     character_file: String,
     chat_file: String,
     as_swipe: bool,
+    model_family: Option<String>,
 ) -> Result<ChatTranscript, String> {
     let (card, settings, formatting, api_key, worlds, transcript) = {
         let store = state.store.lock().map_err(map_err)?;
@@ -2445,7 +2491,7 @@ async fn generate_reply(
         (card, settings, formatting, api_key, worlds, transcript)
     };
 
-    let (reply_text, trace_val, context_trace) = execute_llm_generation(
+    let (reply_text, mut trace_val, context_trace) = execute_llm_generation(
         &app,
         &state,
         &card,
@@ -2465,6 +2511,9 @@ async fn generate_reply(
         .load_chat(&character_file, &chat_file)
         .map_err(map_err)?;
 
+    if let Some(family) = model_family {
+        trace_val["model_family"] = json!(family);
+    }
     record_assistant_reply(
         &mut full_transcript,
         &card.data.name,
@@ -2709,6 +2758,7 @@ async fn wipe_and_continue_chat(
         STRICT RULES:\n\
         - DO NOT output roleplay rules, guidelines, bulleted instructions, XML tags, or meta-commentary.\n\
         - DO NOT write dialogue turns or imitate a prompt template.\n\
+        - Attribute private discoveries to their witnesses. Keep beliefs separate from confirmed facts.\n\
         - Write ONLY the factual Story Summary in clear third-person narrative prose.\n\n\
         MUST PRESERVE IN DETAIL:\n\
         1. Story Progression & Key Events: All major plot beats, revelations, decisions, promises, conflicts, and plans in chronological order.\n\
@@ -2841,6 +2891,23 @@ async fn wipe_and_continue_chat(
     })
 }
 
+async fn edit_transcript(
+    state: &AppState,
+    character: Option<String>,
+    group: Option<String>,
+    file: String,
+    edit: impl FnOnce(&mut ChatTranscript) -> Result<(), String> + Send + 'static,
+) -> Result<ChatTranscript, String> {
+    run_store(&state.store, move |store| {
+        let mut chat =
+            load_transcript_target(store, character.as_deref(), group.as_deref(), &file)?;
+        edit(&mut chat)?;
+        save_transcript_target(store, character.as_deref(), group.as_deref(), &file, &chat)?;
+        Ok(chat)
+    })
+    .await
+}
+
 #[tauri::command]
 async fn toggle_message_hidden(
     state: State<'_, AppState>,
@@ -2849,28 +2916,21 @@ async fn toggle_message_hidden(
     chat_file: String,
     index: usize,
 ) -> Result<ChatTranscript, String> {
-    run_store(&state.store, move |store| {
-        let mut transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        let msg = transcript
-            .messages
-            .get_mut(index)
-            .ok_or_else(|| "message index out of range".to_string())?;
-        let next = !msg.is_hidden();
-        msg.set_hidden(next);
-        save_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-            &transcript,
-        )?;
-        Ok(transcript)
-    })
+    edit_transcript(
+        &state,
+        character_file,
+        group_id,
+        chat_file,
+        move |transcript| {
+            let msg = transcript
+                .messages
+                .get_mut(index)
+                .ok_or_else(|| "message index out of range".to_string())?;
+            let next = !msg.is_hidden();
+            msg.set_hidden(next);
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -2882,50 +2942,38 @@ async fn update_chat_summary(
     chat_file: String,
     summary: String,
 ) -> Result<ChatTranscript, String> {
-    run_store(&state.store, move |store| {
-        let mut transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        transcript.set_summary(&summary);
-        save_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-            &transcript,
-        )?;
-        Ok(transcript)
-    })
+    edit_transcript(
+        &state,
+        character_file,
+        group_id,
+        chat_file,
+        move |transcript| {
+            transcript.set_summary(&summary);
+            Ok(())
+        },
+    )
     .await
 }
 
 #[tauri::command]
-fn update_pinned_memories(
-    state: State<AppState>,
+async fn update_pinned_memories(
+    state: State<'_, AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     memories: Vec<String>,
 ) -> Result<ChatTranscript, String> {
-    let store = state.store.lock().map_err(map_err)?;
-    let mut transcript = load_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-    )?;
-    transcript.set_pinned_memories(memories);
-    save_transcript_target(
-        &store,
-        character_file.as_deref(),
-        group_id.as_deref(),
-        &chat_file,
-        &transcript,
-    )?;
-    Ok(transcript)
+    edit_transcript(
+        &state,
+        character_file,
+        group_id,
+        chat_file,
+        move |transcript| {
+            transcript.set_pinned_memories(memories);
+            Ok(())
+        },
+    )
+    .await
 }
 
 #[tauri::command]
@@ -2936,23 +2984,16 @@ async fn update_quick_memories(
     chat_file: String,
     memories: Vec<QuickMemoryItem>,
 ) -> Result<ChatTranscript, String> {
-    run_store(&state.store, move |store| {
-        let mut transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        transcript.set_quick_memories(memories);
-        save_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-            &transcript,
-        )?;
-        Ok(transcript)
-    })
+    edit_transcript(
+        &state,
+        character_file,
+        group_id,
+        chat_file,
+        move |transcript| {
+            transcript.set_quick_memories(memories);
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -2965,33 +3006,61 @@ async fn update_message_highlights(
     index: usize,
     highlights: Vec<Value>,
 ) -> Result<ChatTranscript, String> {
-    run_store(&state.store, move |store| {
-        let mut transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        let msg = transcript
-            .messages
-            .get_mut(index)
-            .ok_or_else(|| "message index out of range".to_string())?;
-        if highlights.is_empty() {
-            msg.extra.remove("highlights");
-        } else {
-            msg.extra
-                .insert("highlights".to_string(), Value::Array(highlights));
-        }
-        save_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-            &transcript,
-        )?;
-        Ok(transcript)
-    })
+    edit_transcript(
+        &state,
+        character_file,
+        group_id,
+        chat_file,
+        move |transcript| {
+            let msg = transcript
+                .messages
+                .get_mut(index)
+                .ok_or_else(|| "message index out of range".to_string())?;
+            if highlights.is_empty() {
+                msg.extra.remove("highlights");
+            } else {
+                msg.extra
+                    .insert("highlights".to_string(), Value::Array(highlights));
+            }
+            Ok(())
+        },
+    )
     .await
+}
+
+type SummaryInput = (
+    AppSettings,
+    AdvancedFormattingConfig,
+    String,
+    ChatTranscript,
+    String,
+);
+
+fn summary_input(
+    state: &AppState,
+    character_file: Option<&str>,
+    group_id: Option<&str>,
+    chat_file: &str,
+) -> Result<SummaryInput, String> {
+    let store = state.store.lock().map_err(map_err)?;
+    let settings = store.load_settings().map_err(map_err)?;
+    let formatting = store.load_formatting().map_err(map_err)?;
+    let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
+    let transcript = load_transcript_target(&store, character_file, group_id, chat_file)?;
+    let cname = if let Some(gid) = group_id.filter(|s| !s.trim().is_empty()) {
+        store
+            .get_group(gid)
+            .map(|g| g.name)
+            .unwrap_or_else(|_| "Group".to_string())
+    } else if let Some(cf) = character_file.filter(|s| !s.trim().is_empty()) {
+        store
+            .get_character(cf)
+            .map(|c| c.data.name)
+            .unwrap_or_else(|_| "Character".to_string())
+    } else {
+        "Character".to_string()
+    };
+    Ok((settings, formatting, api_key, transcript, cname))
 }
 
 #[tauri::command]
@@ -3001,46 +3070,21 @@ async fn summarize_quick_memories(
     group_id: Option<String>,
     chat_file: String,
 ) -> Result<ChatTranscript, String> {
-    let (settings, formatting, api_key, transcript, char_name) = {
-        let store = state.store.lock().map_err(map_err)?;
-        let settings = store.load_settings().map_err(map_err)?;
-        let formatting = store.load_formatting().map_err(map_err)?;
-        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
-        let transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        let cname = if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            store
-                .get_group(gid)
-                .map(|g| g.name)
-                .unwrap_or_else(|_| "Group".to_string())
-        } else if let Some(cf) = character_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            store
-                .get_character(cf)
-                .map(|c| c.data.name)
-                .unwrap_or_else(|_| "Character".to_string())
-        } else {
-            "Character".to_string()
-        };
-        (settings, formatting, api_key, transcript, cname)
-    };
+    let (settings, formatting, api_key, transcript, char_name) = summary_input(
+        &state,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &chat_file,
+    )?;
 
-    let all_items = transcript.quick_memories();
-    let unlocked: Vec<QuickMemoryItem> = all_items
-        .iter()
-        .filter(|m| !m.lock_from_compact && !m.text.trim().is_empty())
-        .cloned()
-        .collect();
-    if unlocked.is_empty() {
-        return Err("No unlocked Quick-Memory panels to compact.".to_string());
-    }
-    let locked: Vec<QuickMemoryItem> = all_items
+    let (locked, unlocked): (Vec<_>, Vec<_>) = transcript
+        .quick_memories()
         .into_iter()
-        .filter(|m| m.lock_from_compact && !m.text.trim().is_empty())
-        .collect();
+        .filter(|m| !m.text.trim().is_empty())
+        .partition(|m| m.lock_from_compact || m.private_to().is_some());
+    if unlocked.is_empty() {
+        return Err("No public, unlocked memories to compact.".to_string());
+    }
 
     let notes_list: String = unlocked
         .iter()
@@ -3050,7 +3094,7 @@ async fn summarize_quick_memories(
         .join("\n");
 
     let sys_inst = format!(
-        "You are a concise narrative memory editor for a roleplay between {} and {}. Rewrite and condense the following Quick-Memory notes into crisp, clear, AI-friendly factual lines. Preserve every critical detail (names, items, relationships, promises, locations, physical state) while eliminating verbosity or redundancy. Output 1 to 4 standalone concise facts, one per line, in plain text without bullet symbols, numbering, or meta-commentary.",
+        "You are a concise narrative memory editor for a roleplay between {} and {}. Rewrite and condense the following Quick-Memory notes into crisp, clear, AI-friendly factual lines. Preserve who knows each secret, distinguish beliefs from facts, keep the latest state of items, relationships, promises and locations while eliminating verbosity or redundancy. Output 1 to 4 standalone concise facts, one per line, in plain text without bullet symbols, numbering, or meta-commentary.",
         settings.user_name, char_name
     );
 
@@ -3189,32 +3233,12 @@ async fn summarize_chat(
     keep_last_n: Option<usize>,
     custom_prompt: Option<String>,
 ) -> Result<ChatTranscript, String> {
-    let (settings, formatting, api_key, transcript, char_name) = {
-        let store = state.store.lock().map_err(map_err)?;
-        let settings = store.load_settings().map_err(map_err)?;
-        let formatting = store.load_formatting().map_err(map_err)?;
-        let api_key = store.get_api_key(&settings.api_provider).map_err(map_err)?;
-        let transcript = load_transcript_target(
-            &store,
-            character_file.as_deref(),
-            group_id.as_deref(),
-            &chat_file,
-        )?;
-        let cname = if let Some(gid) = group_id.as_deref().filter(|s| !s.trim().is_empty()) {
-            store
-                .get_group(gid)
-                .map(|g| g.name)
-                .unwrap_or_else(|_| "Group".to_string())
-        } else if let Some(cf) = character_file.as_deref().filter(|s| !s.trim().is_empty()) {
-            store
-                .get_character(cf)
-                .map(|c| c.data.name)
-                .unwrap_or_else(|_| "Character".to_string())
-        } else {
-            "Character".to_string()
-        };
-        (settings, formatting, api_key, transcript, cname)
-    };
+    let (settings, formatting, api_key, transcript, char_name) = summary_input(
+        &state,
+        character_file.as_deref(),
+        group_id.as_deref(),
+        &chat_file,
+    )?;
 
     let keep_n = keep_last_n.unwrap_or(0);
     let cutoff = transcript.messages.len().saturating_sub(keep_n);
@@ -3242,7 +3266,7 @@ async fn summarize_chat(
 
     let prev_summary = transcript.summary().trim().to_string();
     let default_inst = format!(
-        "Summarize the following roleplay conversation between {} and {} clearly and concisely in third-person past tense. Preserve key plot events, locations, character relationships, emotional shifts, promises, inventory/items, and important facts so the story can continue seamlessly without losing continuity. Output ONLY the summary text, without meta-commentary.",
+        "Update the continuity record for {} and {} using established events only. Write in the language of the scene. Preserve causes and consequences, relationship changes, commitments, unresolved conflicts and meaningful discoveries. Track private knowledge by witness. Attribute beliefs and suspicions instead of treating them as facts. Replace outdated temporary states. End with the latest location, time, participants, possessions, injuries and unfinished action. Omit discarded possibilities and repetition. Return only the concise updated record.",
         settings.user_name, char_name
     );
     let sys_inst = custom_prompt
@@ -3419,22 +3443,14 @@ async fn impersonate_user(
         .retain(|p| p.identifier != "jailbreak");
 
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let prompt_cfg = PromptAssemblyConfig {
-        system_prompt: settings.system_prompt.clone(),
-        user_name: settings.user_name.clone(),
-        persona_description: settings.persona_description.clone(),
-        model_name: settings.model.clone(),
-        max_context_tokens: settings.max_context_tokens,
-        max_response_tokens: settings.max_tokens as usize,
-        lorebook_budget_tokens: imp_formatting.lorebook_budget_tokens,
-        lorebook_scan_depth: imp_formatting.lorebook_scan_depth,
-        lorebook_recursive: imp_formatting.lorebook_recursive,
-        lore_mode: imp_formatting.lore_mode,
-        semantic_cap: imp_formatting.semantic_cap,
-        semantic_min_score: imp_formatting.semantic_min_score,
-        shorten_repeats: imp_formatting.shorten_repeats,
-        formatting: Some(imp_formatting.clone()),
-    };
+    // The persona cannot read the active character's private notes.
+    let shared = transcript
+        .quick_memories()
+        .into_iter()
+        .filter(|m| m.private_to().is_none())
+        .collect();
+    transcript.set_quick_memories(shared);
+    let prompt_cfg = prompt_config(&settings, &imp_formatting);
 
     let (mut messages, _) =
         assemble_prompt_with_stats(&imp_card, &extra_refs, &transcript, &prompt_cfg);
@@ -3926,6 +3942,7 @@ async fn generate_group_reply(
     chat_file: String,
     speaker_file: Option<String>,
     as_swipe: bool,
+    model_family: Option<String>,
 ) -> Result<ChatTranscript, String> {
     let (
         group,
@@ -4016,7 +4033,7 @@ async fn generate_group_reply(
         }
     }
 
-    let (mut reply_text, trace_val, context_trace) = execute_llm_generation(
+    let (mut reply_text, mut trace_val, context_trace) = execute_llm_generation(
         &app,
         &state,
         &speaker_card,
@@ -4040,6 +4057,9 @@ async fn generate_group_reply(
     let mut full_transcript = store
         .load_group_chat(&group_id, &chat_file)
         .map_err(map_err)?;
+    if let Some(family) = model_family {
+        trace_val["model_family"] = json!(family);
+    }
     record_assistant_reply(
         &mut full_transcript,
         &speaker_card.data.name,
@@ -4537,7 +4557,15 @@ fn main() {
     maybe_fix_dev_cwd();
 
     let args: Vec<String> = std::env::args().collect();
-    let data_root = resolve_data_root();
+    let data_root = if args.iter().any(|arg| arg == "--check-ui") {
+        std::env::temp_dir().join(format!(
+            "rustytavern-check-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_millis()
+        ))
+    } else {
+        resolve_data_root()
+    };
     let config_path = data_root.join("config.yaml");
     let mut server_cfg = ServerConfig::load_or_create(&config_path).unwrap_or_default();
 
@@ -4589,8 +4617,30 @@ fn main() {
         );
     }
 
+    let mut context = tauri::generate_context!();
+    // Keep validation independent of the user's usual WebView profile.
+    let smoke = args.iter().any(|arg| arg == "--check-ui");
+    if smoke {
+        context.config_mut().app.windows[0].create = false;
+    }
     tauri::Builder::default()
-        .setup(|app| {
+        .setup(move |app| {
+            if smoke {
+                use tauri::Listener;
+                let handle = app.handle().clone();
+                app.once("rt-ui-ready", move |_| {
+                    eprintln!("[RustyTavern] UI ready");
+                    handle.exit(0);
+                });
+                let folder = app.state::<AppState>().data_root.join("ui-check");
+                tauri::WebviewWindowBuilder::from_config(
+                    app.handle(),
+                    &app.config().app.windows[0],
+                )?
+                .data_directory(folder)
+                .visible(false)
+                .build()?;
+            }
             if let Some(win) = app.get_webview_window("main")
                 && let Some(icon) = app.default_window_icon().cloned()
             {
@@ -4727,7 +4777,7 @@ fn main() {
             create_user_profile,
             launch_browser_server,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running RustyTavern desktop");
 }
 
@@ -4990,6 +5040,15 @@ mod context_trace_tests {
     }
 
     #[test]
+    fn model_family_is_scoped_to_one_trace() {
+        let mut extra = BTreeMap::new();
+        apply_trace_to_extra(&mut extra, &json!({"model":"x","model_family":"qwen"}));
+        assert_eq!(extra["model_family"], "qwen");
+        apply_trace_to_extra(&mut extra, &json!({"model":"legacy"}));
+        assert!(!extra.contains_key("model_family"));
+    }
+
+    #[test]
     fn swipe_sync_restores_the_provenance_of_the_active_swipe() {
         let mut msg = ChatMessage::new(MessageRole::Assistant, "Mira", "hi");
         msg.extra.insert(
@@ -5015,8 +5074,8 @@ mod context_trace_tests {
         vec![
             137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
             8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 218, 99, 252, 207,
-            192, 80, 15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174,
-            66, 96, 130,
+            192, 80, 15, 0, 4, 133, 1, 128, 132, 169, 140, 33, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,
+            96, 130,
         ]
     }
 

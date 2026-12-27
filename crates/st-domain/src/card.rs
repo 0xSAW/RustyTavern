@@ -193,10 +193,7 @@ impl CharacterCard {
         if let Ok(envelope) = serde_json::from_str::<TavernCardEnvelope>(json_str) {
             let card = match envelope {
                 TavernCardEnvelope::V2OrV3 {
-                    spec,
-                    data,
-                    extra,
-                    ..
+                    spec, data, extra, ..
                 } => {
                     let parsed_spec = if spec == "chara_card_v3" {
                         CardSpec::V3
@@ -277,14 +274,17 @@ impl CharacterCard {
 
         let creator_notes = val_opt_str(data_val.get("creator_notes")).unwrap_or_default();
         let system_prompt = val_opt_str(data_val.get("system_prompt")).unwrap_or_default();
-        let post_history_instructions = val_opt_str(data_val.get("post_history_instructions")).unwrap_or_default();
+        let post_history_instructions =
+            val_opt_str(data_val.get("post_history_instructions")).unwrap_or_default();
         let alternate_greetings = val_vec_str(data_val.get("alternate_greetings"));
         let tags = val_vec_str(data_val.get("tags"));
         let creator = val_opt_str(data_val.get("creator")).unwrap_or_default();
         let character_version = val_opt_str(data_val.get("character_version")).unwrap_or_default();
         let extensions = val_extensions(data_val.get("extensions"));
 
-        let book_val = data_val.get("character_book").or_else(|| val.get("character_book"));
+        let book_val = data_val
+            .get("character_book")
+            .or_else(|| val.get("character_book"));
         let character_book = book_val.and_then(parse_character_book_permissive);
 
         let data_extra = val_extra(Some(data_val), CARD_DATA_KEYS);
@@ -496,9 +496,10 @@ fn parse_character_book_permissive(v: &Value) -> Option<CharacterBook> {
                             .map(|n| n as i32)
                             .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
                     });
-                    let id = entry_obj
-                        .get("id")
-                        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
+                    let id = entry_obj.get("id").and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                    });
                     let comment = entry_obj.get("comment").and_then(val_str);
                     let selective = entry_obj.get("selective").and_then(|v| v.as_bool());
                     let secondary_keys = entry_obj
@@ -684,7 +685,8 @@ mod tests {
 
     #[test]
     fn preserves_unknown_card_fields_through_json_roundtrip() {
-        let card = CharacterCard::from_card_json(KITCHEN_SINK_V3).expect("kitchen sink card parses");
+        let card =
+            CharacterCard::from_card_json(KITCHEN_SINK_V3).expect("kitchen sink card parses");
 
         assert_eq!(card.data.extra.get("nickname"), Some(&json!("Kae")));
         assert_eq!(
@@ -697,7 +699,10 @@ mod tests {
             "envelope-level keys survive"
         );
         let book = card.data.character_book.as_ref().expect("book parsed");
-        assert_eq!(book.extra.get("unknown_book_key"), Some(&json!({"nested": [1, 2]})));
+        assert_eq!(
+            book.extra.get("unknown_book_key"),
+            Some(&json!({"nested": [1, 2]}))
+        );
         let entry = &book.entries[0];
         assert_eq!(entry.extra.get("use_regex"), Some(&json!(true)));
         assert_eq!(entry.extra.get("group"), Some(&json!("geo")));
@@ -713,7 +718,11 @@ mod tests {
         assert_eq!(reloaded.extra, card.extra);
         assert_eq!(reloaded.data.extra, card.data.extra);
         assert_eq!(reloaded.data.extensions, card.data.extensions);
-        let reloaded_book = reloaded.data.character_book.as_ref().expect("book survives");
+        let reloaded_book = reloaded
+            .data
+            .character_book
+            .as_ref()
+            .expect("book survives");
         assert_eq!(reloaded_book.extra, book.extra);
         assert_eq!(reloaded_book.entries[0].extra, entry.extra);
         assert_eq!(reloaded_book.entries[0].extensions, entry.extensions);
@@ -742,5 +751,4 @@ mod tests {
         assert_eq!(book.entries[0].extra.get("role"), Some(&json!(2)));
         assert_eq!(book.entries[0].extra.get("probability"), Some(&json!("80")));
     }
-
 }

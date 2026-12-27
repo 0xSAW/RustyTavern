@@ -858,6 +858,7 @@
         <div class="rt-drag-title">
           <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
           <h3>⚙️ Settings</h3>
+          <span id="rt-app-version" hidden></span>
         </div>
         <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
@@ -879,10 +880,21 @@
               <div class="rt-section-title">Prompt Guidance Engine</div>
               <label class="ccm-form-label">Base Roleplay Guidance Profile
                 <select id="rt-opt-guidance-mode" class="ccm-field-input" style="margin-top:4px">
-                  <option value="rusty-guidance">Rusty-Tavern-AI-Guidance (Recommended)</option>
+                  <option value="rusty-guidance">Rusty Guidance V2 (recommended)</option>
                   <option value="sillytavern-legacy">SillyTavern-Legacy (Classic Base Prompts)</option>
                 </select>
               </label>
+              <label class="ccm-form-label">Narrative style
+                <select id="rt-style" class="ccm-field-input">
+                  <option value="">Use preset unchanged</option>
+                  <option value="natural">Natural</option><option value="literary">Literary</option>
+                  <option value="cinematic">Cinematic</option><option value="psychological">Psychological</option>
+                  <option value="dialogue">Dialogue</option><option value="slow">Slow burn</option>
+                  <option value="director">Director</option><option value="custom">Custom</option>
+                </select>
+              </label>
+              <textarea id="rt-custom-style" class="ccm-field-input" aria-label="Custom narrative style" rows="3" hidden></textarea>
+              <button type="button" id="rt-use-v2" class="ccm-btn-secondary">Apply V2 to built-in prompts</button>
               <div id="rt-guidance-desc" class="rt-guidance-box"></div>
               <div class="rt-guidance-actions">
                 <button type="button" id="rt-opt-open-gen-cfg" class="ccm-btn-secondary">🎛️ Open AI Response Config</button>
@@ -913,8 +925,15 @@
                 <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Open Lorebooks</button>
               </div>
               <div class="ccm-ext-row">
+                <label for="rt-base-family">Current model · base family
+                  <small class="rt-set-hint" id="rt-base-info" aria-live="polite">Connect a model to identify its family.</small>
+                </label>
+                <select id="rt-base-family" class="ccm-field-input"><option value="">Automatic</option></select>
+                <button type="button" id="rt-refresh-family" class="ccm-btn-secondary">Refresh</button>
+              </div>
+              <div class="ccm-ext-row">
                 <label for="rt-opt-hf-lineage">Look up model lineage on huggingface.co
-                  <small class="rt-set-hint">Opt-in. Sends the model name to huggingface.co to find the base model a finetune is built on; off means only local metadata is used.</small>
+                  <small class="rt-set-hint">Opt-in. Sends the model name to huggingface.co and checks up to two parents. Off keeps lookups local.</small>
                 </label>
                 <label class="rt-switch"><input type="checkbox" id="rt-opt-hf-lineage" /><span class="rt-switch-track"></span></label>
               </div>
@@ -925,6 +944,12 @@
           <div class="rt-set-pane" data-set-pane="ui">
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Appearance</div>
+              <div class="ccm-ext-row">
+                <label for="rt-reading">Reading layout<small class="rt-set-hint">Ctrl+K opens commands and message search.</small></label>
+                <select id="rt-reading" class="ccm-field-input">
+                  <option value="standard">Standard</option><option value="immersive">Immersive</option><option value="advanced">Advanced</option>
+                </select>
+              </div>
               <div class="ccm-ext-row">
                 <label for="rt-opt-theme">Colour Scheme
                   <small class="rt-set-hint">Changes surfaces, text, borders and accents across the whole app.</small>
@@ -1194,6 +1219,11 @@
 
   <!-- Main Viewport Shell (#sheld) -->
   <div id="sheld">
+    <dialog id="rt-commands" aria-label="Quick actions">
+      <header><input type="search" placeholder="Find a command or message in this chat" aria-label="Search commands and messages" />
+        <button type="button" title="Close" aria-label="Close">Esc</button></header>
+      <section></section>
+    </dialog>
     <header id="rt-chat-topbar" class="hidden">
       <div class="rt-chat-left-cluster">
         <!-- Character / Group Avatar + Hover Name -->
@@ -1296,6 +1326,7 @@
               <button type="button" id="rt-qm-compact" class="ccm-btn-xs rt-qm-compact-btn" title="Summarize &amp; condense unlocked panels for the AI (locked panels stay verbatim)">⚡ Compact</button>
             </div>
           </div>
+          <small class="rt-set-hint">Use [private:Aria] before a fact to include this note only on Aria’s turns. Match the card name exactly.</small>
           <div class="rt-qm-add-row">
             <input type="text" id="rt-qm-inp" class="ccm-field-input" placeholder="Add important narrative fact or event to prioritize…" />
             <button type="button" id="rt-qm-add-btn" class="ccm-btn-primary ccm-btn-xs" style="height:32px;white-space:nowrap">＋ Add</button>

@@ -5,7 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 
-const APP = new URL('./app.js', import.meta.url);
+const APP = new URL('../ui/app.js', import.meta.url);
 const src = readFileSync(APP, 'utf8');
 const start = src.indexOf('function esc(s) {');
 const end = src.indexOf('async function fileToPngBytes(');

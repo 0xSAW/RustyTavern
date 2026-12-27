@@ -5,10 +5,10 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { JSDOM } from 'jsdom';
+import { spawnSync } from 'node:child_process';
 
-const UI = fileURLToPath(new URL('.', import.meta.url));
-const { getProviderIconSvg, UI_ICONS, MODEL_ICON_KEYS, getIconCacheSize, BRAND_COLOR_MAP, primeModelLineage, getModelLineageFamily } = await import(pathToFileURL(`${UI}/icons.js`).href);
+const UI = fileURLToPath(new URL('../ui/', import.meta.url));
+const { useModelEndpoint, modelDetails, overrideFamily, getProviderIconSvg, UI_ICONS, MODEL_ICON_KEYS, getIconCacheSize, BRAND_COLOR_MAP, primeModelLineage, getModelLineageFamily } = await import(pathToFileURL(`${UI}/icons.js`).href);
 
 let pass = 0;
 const failures = [];
@@ -17,12 +17,8 @@ const ok = (cond, label) => (cond ? pass++ : failures.push(label));
 const generic = getProviderIconSvg('', '');
 const genericSvg = generic;
 
-const document = new JSDOM('<!doctype html><body></body>').window.document;
-function parse(svg) {
-    const host = document.createElement('div');
-    host.innerHTML = svg;
-    return host;
-}
+// Parse the complete SVG set with the platform XML parser in the Windows CI job.
+const svgSamples = [];
 
 /* ── 1. every family in the brief resolves to a real brand mark ──── */
 const FAMILIES = [
@@ -53,15 +49,23 @@ const FAMILIES = [
     ['Falcon-40B', 'falcon'],
 ];
 
+FAMILIES.push(['TheDrummer/Rocinante-12B','mistral'], ['Dolphin-Qwen-7B-Q4_K_M.gguf','qwen'], ['Hermes-Mistral-7B','mistral'], ['DeepSeek-R1-Distill-Qwen-14B','qwen']);
 const byKey = new Map();
 for (const [model, expectedKey] of FAMILIES) {
     const svg = getProviderIconSvg('openrouter', model);
     ok(svg !== generic, `${model} does not fall back to the generic chip`);
     ok(svg.includes(`rt-prov-${expectedKey}`), `${model} resolves to the ${expectedKey} glyph`);
     ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), `${model} icon is a complete inline svg`);
-    ok(parse(svg).querySelector('svg') !== null, `${model} icon parses as markup`);
+    svgSamples.push(svg);
     if (byKey.has(expectedKey) && byKey.get(expectedKey) !== svg) failures.push(`${expectedKey} renders two different glyphs`);
     byKey.set(expectedKey, svg);
+}
+
+if (process.platform === 'win32') {
+    const parsed = spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
+        '$ErrorActionPreference="Stop"; $xml=[xml][Console]::In.ReadToEnd(); if ($xml.root.svg.Count -ne '+svgSamples.length+') {exit 1}'],
+        { input: '<root>'+svgSamples.join('')+'</root>', encoding: 'utf8' });
+    ok(parsed.status === 0, 'SVG XML parses: '+(parsed.stderr || ''));
 }
 
 /* distinct keys must render distinct glyphs — no two brands sharing a path */
@@ -291,8 +295,8 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
     ok(panels.includes('settings.hf_lineage_lookup = Boolean(e.target.checked)'), 'toggling writes settings.hf_lineage_lookup');
     ok(panels.includes("invoke('save_settings', { settings })"), 'the toggle saves through the existing settings path');
     ok(app.includes("import { UI_ICONS, getProviderIconSvg, primeModelLineage } from './icons.js';"), 'app.js imports the lineage primer');
-    ok(app.includes('primeModelLineage(model, invoke)'), 'the chat render primes the lineage through the Tauri bridge');
-    ok(app.includes('const lineageWarmed = new Set()'), 'lineage is asked for once per model id, not per render');
+    ok(app.includes('primeModelLineage(model, invoke, refresh)'), 'the chat render primes the lineage through the Tauri bridge');
+    ok(app.includes('lastLookup === key') && !app.includes('lineageWarmed'), 'lookups are scoped and throttled');
 }
 
 /* ── 12. colour scheme picker, persistence and pre-paint application ── */
@@ -322,6 +326,34 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
         ok(css.includes(`[data-theme="${theme}"]`), `style.css defines the ${theme} palette`);
     }
     ok(!/linear-gradient|radial-gradient/.test(html.slice(html.indexOf('id="rt-opt-theme"') - 200, html.indexOf('id="rt-opt-theme"') + 600)), 'the appearance picker adds no decoration');
+}
+
+{
+    const map = new Map();
+    const mock = { getItem: k => map.get(k), setItem: (k, v) => map.set(k,v), removeItem: k => map.delete(k) };
+    globalThis.window = { localStorage: mock };
+    Object.defineProperty(globalThis, 'localStorage', { value: mock, configurable: true });
+    const endpoint = port => useModelEndpoint({ api_provider: 'openai', api_endpoint: 'http://localhost:'+port+'/v1', model: 'alias' });
+    endpoint(8000);
+    const ask = async () => ({ architecture:'qwen2', source:'gguf' });
+    await primeModelLineage('alias', ask);
+    ok(modelDetails('alias').family === 'qwen', 'metadata sets family');
+    ok(getProviderIconSvg('openai','alias','history') === generic, 'old messages do not inherit live metadata');
+    overrideFamily('alias','llama');
+    ok(modelDetails('alias').family === 'llama', 'manual correction takes priority');
+    ok(getProviderIconSvg('openai','alias','qwen').includes('rt-prov-qwen'), 'saved family survives manual changes');
+    endpoint(8001);
+    ok(!modelDetails('alias').family, 'alias scoped by endpoint');
+    await primeModelLineage('alias', async () => ({architecture:'merge'}));
+    ok(modelDetails('alias').family === 'generic', 'ambiguous merge stays generic');
+    endpoint(8000);
+    ok(modelDetails('alias').family === 'llama', 'manual override persists');
+    overrideFamily('alias','');
+    ok(modelDetails('alias').family === 'qwen', 'automatic restores metadata');
+    await primeModelLineage('alias', async () => ({architecture:'mistral'}), true);
+    ok(modelDetails('alias').family === 'mistral', 'explicit refresh rechecks metadata');
+    for (let n = 0; n < 400; n++) getProviderIconSvg('openai','unknown-'+n);
+    ok(getIconCacheSize() <= 256, 'icon cache stays bounded');
 }
 
 console.log(`\n${pass} assertions passed, ${failures.length} failed`);

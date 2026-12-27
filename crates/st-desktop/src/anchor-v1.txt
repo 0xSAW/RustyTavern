@@ -1,0 +1,3 @@
+[Response Anchor]
+Write {{char}}'s next single reply in-character, honoring the latest scene state, spatial continuity, and {{char}}'s established voice. Vary phrasing naturally, advance the moment without rushing, and keep {{user}}'s actions and dialogue completely open.
+Begin now with {{char}}'s next line of action or speech, in {{char}}'s own voice.

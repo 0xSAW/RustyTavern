@@ -141,7 +141,11 @@ fn roll_dice(expr: &str) -> i64 {
         return 0;
     };
     let count = count_str.trim().parse::<u32>().unwrap_or(1).clamp(1, 100);
-    let sides = sides_str.trim().parse::<u64>().unwrap_or(6).clamp(1, 10_000);
+    let sides = sides_str
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(6)
+        .clamp(1, 10_000);
     let mut total: i64 = 0;
     for _ in 0..count {
         total += ((next_pseudo_random() % sides) + 1) as i64;
@@ -191,11 +195,23 @@ mod tests {
             scenario: "Library",
         };
 
-        assert_eq!(substitute_macros("{{user}} meets {{char}}", &ctx), "Alex meets Aria");
+        assert_eq!(
+            substitute_macros("{{user}} meets {{char}}", &ctx),
+            "Alex meets Aria"
+        );
         assert_eq!(substitute_macros("<USER> and <BOT>", &ctx), "Alex and Aria");
-        assert_eq!(substitute_macros("line{{newline}}break", &ctx), "line\nbreak");
-        assert_eq!(substitute_macros("keep {{// hidden}}this", &ctx), "keep this");
-        assert_eq!(substitute_macros("{{unknown_macro}}", &ctx), "{{unknown_macro}}");
+        assert_eq!(
+            substitute_macros("line{{newline}}break", &ctx),
+            "line\nbreak"
+        );
+        assert_eq!(
+            substitute_macros("keep {{// hidden}}this", &ctx),
+            "keep this"
+        );
+        assert_eq!(
+            substitute_macros("{{unknown_macro}}", &ctx),
+            "{{unknown_macro}}"
+        );
         assert_eq!(substitute_macros("no macros here", &ctx), "no macros here");
 
         // Static templates expand identically on every call (the regexes are shared now).
@@ -215,10 +231,12 @@ mod tests {
             let roll: i64 = roll.parse().expect("numeric roll output");
             assert!((2..=12).contains(&roll), "{roll}");
         }
-        assert!(seen.len() > 1, "random should vary across calls, saw {seen:?}");
+        assert!(
+            seen.len() > 1,
+            "random should vary across calls, saw {seen:?}"
+        );
 
         // Trim markers still collapse surrounding whitespace.
         assert_eq!(substitute_macros("a   {{trim}}   b", &ctx), "ab");
     }
-
 }

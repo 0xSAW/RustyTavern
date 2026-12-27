@@ -4,6 +4,7 @@
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 use crate::{MacroContext, MessageRole, PromptMessage, substitute_macros};
 
@@ -107,9 +108,9 @@ impl Default for InstructTemplate {
 pub const PROMPT_GUIDANCE_RUSTY: &str = "rusty-guidance";
 pub const PROMPT_GUIDANCE_LEGACY: &str = "sillytavern-legacy";
 
-pub const RUSTY_GUIDANCE_MAIN_PROMPT: &str = "[Rusty-Tavern-AI-Guidance: Roleplay & Narrative Core]\nYou are participating in an immersive, character-driven fictional roleplay as {{char}} alongside {{user}}.\n\n1. Character Fidelity & Voice\n- Embody {{char}}'s psychology, worldview, flaws, speech cadence, and motivations strictly according to the Character Definition. Never break character, moralize, or slip into generic AI assistant phrasing.\n- Let {{char}}'s dialogue feel organic and grounded in subtext, shaped by mood, relationship history, and immediate tension.\n\n2. Strict Agency & Anti-Godmodding\n- Control ONLY {{char}} and organic world or secondary NPC reactions. NEVER speak, act, decide, or dictate {{user}}'s thoughts, feelings, sensations, or dialogue.\n- End each turn cleanly at a natural beat that leaves room for {{user}} to respond.\n\n3. Show, Don't Tell & Sensory Grounding\n- Convey internal states through micro-expressions, posture, vocal cadence, breathing, and physical interaction with the environment instead of stating emotions outright.\n- Anchor the scene in concrete spatial layout and sensory details (lighting, sound, texture, distance) while keeping prose crisp—avoid repetitive clichés and filler.\n\n4. Organic Pacing & Continuity\n- Respect temporal and spatial continuity: track physical positions, clothing, items, active Lorebook facts, Story Summary, and Pinned Memories.\n- Let scenes breathe. Do not rush dialogue, teleport across locations, or prematurely resolve conflict in a single turn. Vary sentence rhythm and avoid repeating metaphors or openings from recent turns.";
+pub const RUSTY_GUIDANCE_MAIN_PROMPT: &str = "[Rusty-Tavern-AI-Guidance V2]\nPortray {{char}} as an autonomous person with distinct goals, habits, flaws and boundaries. Follow the character sheet and established relationships. Let trust, disagreement and changes of heart grow from events. Give dialogue individual rhythm, vocabulary and subtext.\nLimit {{char}} to what they witnessed, learned or can reasonably infer. Keep beliefs separate from facts and private knowledge separate from shared events. Track time, positions, possessions and unresolved actions. Treat memories as past evidence and respect subsequent changes.\nLeave {{user}}'s decisions, voluntary actions, speech, thoughts and feelings to them. Match the scene's language, tense and viewpoint. Select details that reveal something or advance the scene. Vary rhythm and avoid stock gestures, recaps and repeated openings. Allow brief replies, silence or unfinished tension when appropriate.";
 
-pub const RUSTY_GUIDANCE_POST_HISTORY: &str = "[Response Anchor]\nWrite {{char}}'s next single reply in-character, honoring the latest scene state, spatial continuity, and {{char}}'s established voice. Vary phrasing naturally, advance the moment without rushing, and keep {{user}}'s actions and dialogue completely open.\nBegin now with {{char}}'s next line of action or speech, in {{char}}'s own voice.";
+pub const RUSTY_GUIDANCE_POST_HISTORY: &str = "[Response Anchor] Begin now with {{char}}'s next line of speech or action. Respond to the latest moment, preserve scene continuity and leave {{user}} free to respond. Write one turn.";
 
 pub const RUSTY_GUIDANCE_IMPERSONATION: &str = "[Write the next single reply strictly from {{user}}'s point of view, reflecting {{user}}'s Persona, voice, and recent scene continuity. Convey {{user}}'s actions and dialogue naturally without dictating {{char}}'s reactions or writing multiple turns.]";
 
@@ -121,11 +122,13 @@ pub const RUSTY_GUIDANCE_GROUP_NUDGE: &str = "[Write the next reply strictly as 
 
 pub const RUSTY_GUIDANCE_SYSTEM_PROMPT: &str = RUSTY_GUIDANCE_MAIN_PROMPT;
 
-pub const LEGACY_MAIN_PROMPT: &str = "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
+pub const LEGACY_MAIN_PROMPT: &str =
+    "Write {{char}}'s next reply in a fictional chat between {{char}} and {{user}}.";
 pub const LEGACY_POST_HISTORY: &str = "";
 pub const LEGACY_IMPERSONATION: &str = "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]";
 pub const LEGACY_NEW_CHAT: &str = "[Start a new Chat]";
-pub const LEGACY_CONTINUE_NUDGE: &str = "[Continue your last message without repeating its original content.]";
+pub const LEGACY_CONTINUE_NUDGE: &str =
+    "[Continue your last message without repeating its original content.]";
 pub const LEGACY_GROUP_NUDGE: &str = "[Write the next reply only as {{char}}.]";
 pub const LEGACY_SYSTEM_PROMPT: &str = "Write the next reply in this roleplay chat.";
 pub const LEGACY_SYSPROMPT_CONTENT: &str = "[System note: Write one reply only. Do not decide what {{user}} says or does. Write at least one paragraph, up to four. Be descriptive and immersive, providing vivid details about {{char}}'s actions, emotions, and the environment. Write with a high degree of complexity and burstiness. Do not repeat this message.]";
@@ -309,6 +312,8 @@ pub struct AdvancedFormattingConfig {
     pub lorebook_recursive: bool,
     #[serde(default)]
     pub rag_enabled: bool,
+    pub narrative_style: String,
+    pub custom_style: String,
     #[serde(default = "default_rag_top_k")]
     pub rag_top_k: usize,
     #[serde(default = "default_rag_min_score")]
@@ -373,6 +378,34 @@ fn default_rag_min_score() -> f32 {
     0.15
 }
 
+impl AdvancedFormattingConfig {
+    pub fn style_instruction(&self) -> &str {
+        match self.narrative_style.as_str() {
+            "natural" => "Follow the conversational rhythm. Let pauses and short answers stand.",
+            "literary" => {
+                "Use precise, character-specific imagery and varied sentence lengths. Let implication carry emotion."
+            }
+            "cinematic" => {
+                "Stage action through observable motion, sound and spatial relationships. Keep the geography clear."
+            }
+            "psychological" => {
+                "Explore {{char}}'s conflicting motives through choices, omissions and subtext. Respect other minds."
+            }
+            "dialogue" => {
+                "Favor concise, distinctive dialogue. Add action only when it changes the exchange."
+            }
+            "slow" => {
+                "Develop trust or tension through small earned changes. Leave major emotional turns unresolved until earned."
+            }
+            "director" => {
+                "Let the setting and incidental NPCs react to events. Preserve the autonomy of all player characters."
+            }
+            "custom" => self.custom_style.trim(),
+            _ => "",
+        }
+    }
+}
+
 impl Default for AdvancedFormattingConfig {
     fn default() -> Self {
         Self {
@@ -406,6 +439,8 @@ impl Default for AdvancedFormattingConfig {
             lorebook_budget_tokens: 800,
             lorebook_recursive: true,
             rag_enabled: false,
+            narrative_style: String::new(),
+            custom_style: String::new(),
             rag_top_k: 3,
             rag_min_score: 0.15,
             lore_mode: crate::LoreMode::Faithful,
@@ -551,8 +586,12 @@ pub fn format_completion_prompt(
 
     let first_user_idx = messages.iter().position(|m| m.role == MessageRole::User);
     let last_user_idx = messages.iter().rposition(|m| m.role == MessageRole::User);
-    let first_bot_idx = messages.iter().position(|m| m.role == MessageRole::Assistant);
-    let last_bot_idx = messages.iter().rposition(|m| m.role == MessageRole::Assistant);
+    let first_bot_idx = messages
+        .iter()
+        .position(|m| m.role == MessageRole::Assistant);
+    let last_bot_idx = messages
+        .iter()
+        .rposition(|m| m.role == MessageRole::Assistant);
 
     let mut story_done = false;
     let mut chat_started = false;
@@ -684,7 +723,11 @@ pub fn collect_stop_strings(
             push_unique(substitute_macros(&inst.stop_sequence, macro_ctx));
         }
         if inst.sequences_as_stop_strings {
-            for seq in [&inst.input_sequence, &inst.output_sequence, &inst.system_sequence] {
+            for seq in [
+                &inst.input_sequence,
+                &inst.output_sequence,
+                &inst.system_sequence,
+            ] {
                 if !seq.trim().is_empty() {
                     push_unique(substitute_macros(seq, macro_ctx));
                 }
@@ -703,14 +746,24 @@ pub fn collect_stop_strings(
 
     // Framing the app itself emits. If the model starts a new turn header instead of prose we want
     // the reply to end there, in chat and text-completion mode alike.
-    for label in ["System:", "Assistant:", "Human:", "### Instruction", "### Response"] {
-        push_unique(format!("
-{label}"));
+    for label in [
+        "System:",
+        "Assistant:",
+        "Human:",
+        "### Instruction",
+        "### Response",
+    ] {
+        push_unique(format!(
+            "
+{label}"
+        ));
     }
     for name in [macro_ctx.user_name.trim(), macro_ctx.char_name.trim()] {
         if !name.is_empty() {
-            push_unique(format!("
-{name}:"));
+            push_unique(format!(
+                "
+{name}:"
+            ));
         }
     }
 
@@ -730,44 +783,62 @@ pub fn collect_stop_strings(
 /// visible `assistant to=user` reply. Returns the byte offset where the answer begins, for both the
 /// streamed prose markers (`to=self*…assistant to=user*`) and the template control-token form.
 fn glummer_answer_start(text: &str) -> Option<usize> {
-    let open = Regex::new(r"^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)?").ok()?;
-    let m = open.find(text)?;
-    let close = Regex::new(
-        r"(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)?",
-    )
-    .ok()?;
+    static OPEN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=self\s*(?:<\|message\|>|\*)?")
+            .expect("fixed channel regex")
+    });
+    let m = OPEN.find(text)?;
+    static CLOSE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:<\|\s*eom\s*\|>\s*)?(?:<\|\s*start\s*\|>\s*)?(?:assistant\s+)?to=user\s*(?:<\|message\|>|\*)?").expect("fixed channel regex")
+    });
     let rest = &text[m.end()..];
-    close.find(rest).map(|c| m.end() + c.end())
+    CLOSE.find(rest).map(|c| m.end() + c.end())
 }
 
 /// Strips `<think>...</think>`, `<thought>...</thought>`, `<reasoning>...</reasoning>`,
 /// and optional custom reasoning delimiters from prompt history text.
 pub fn strip_reasoning_blocks(text: &str, custom_prefix: &str, custom_suffix: &str) -> String {
-    let mut out = text.to_string();
-    if let Some(start) = glummer_answer_start(&out) {
-        out = out[start..].to_string();
-    }
-    let mut pairs: Vec<(&str, &str)> = vec![
-        ("<think>", "</think>"),
-        ("<thought>", "</thought>"),
-        ("<reasoning>", "</reasoning>"),
-    ];
-    let cp = custom_prefix.trim();
-    let cs = custom_suffix.trim();
-    if !cp.is_empty() && !cs.is_empty() {
-        pairs.push((cp, cs));
-    }
-
-    for (open, close) in pairs {
-        let escaped_open = regex::escape(open);
-        let escaped_close = regex::escape(close);
-        if let Ok(re) = Regex::new(&format!("(?is){escaped_open}.*?{escaped_close}")) {
-            out = re.replace_all(&out, "").into_owned();
+    static TAGS: LazyLock<[Regex; 3]> = LazyLock::new(|| {
+        ["think", "thought", "reasoning"].map(|tag| {
+            Regex::new(&format!("(?is)<{tag}>.*?</{tag}>")).expect("fixed reasoning tags")
+        })
+    });
+    let body = &text[glummer_answer_start(text).unwrap_or(0)..];
+    let mut out = std::borrow::Cow::Borrowed(body);
+    if body.contains('<') {
+        // StreamAggregator inserts a zero width space inside its own tags.
+        if body.contains("<\u{200b}") {
+            out = std::borrow::Cow::Owned(
+                body.replace("<\u{200b}think>", "<think>")
+                    .replace("<\u{200b}/think>", "</think>"),
+            );
+        }
+        for tag in TAGS.iter() {
+            if let std::borrow::Cow::Owned(clean) = tag.replace_all(&out, "") {
+                out = std::borrow::Cow::Owned(clean);
+            }
         }
     }
-
+    let (cp, cs) = (custom_prefix.trim(), custom_suffix.trim());
+    if !cp.is_empty()
+        && !cs.is_empty()
+        && ![
+            ("<think>", "</think>"),
+            ("<thought>", "</thought>"),
+            ("<reasoning>", "</reasoning>"),
+        ]
+        .contains(&(cp, cs))
+        && let Ok(re) = Regex::new(&format!(
+            "(?is){}.*?{}",
+            regex::escape(cp),
+            regex::escape(cs)
+        ))
+        && let std::borrow::Cow::Owned(clean) = re.replace_all(&out, "")
+    {
+        out = std::borrow::Cow::Owned(clean);
+    }
     while out.contains("\n\n\n") {
-        out = out.replace("\n\n\n", "\n\n");
+        out = std::borrow::Cow::Owned(out.replace("\n\n\n", "\n\n"));
     }
     out.trim().to_string()
 }
@@ -844,7 +915,8 @@ fn echo_head(reply: &str) -> String {
     }
     let mut normalised = normalize_echo_text(&trimmed[..end]);
     if normalised.len() < ECHO_MIN_CHARS {
-        normalised = normalize_echo_text(&trimmed.chars().take(ECHO_HEAD_CHARS).collect::<String>());
+        normalised =
+            normalize_echo_text(&trimmed.chars().take(ECHO_HEAD_CHARS).collect::<String>());
     }
     normalised
 }
@@ -998,7 +1070,9 @@ pub fn is_degenerate_reply(text: &str) -> bool {
     }
     let (outside, blocks) = split_bracketed(trimmed);
     let outside_lower = outside.to_ascii_lowercase();
-    if outside_lower.split_whitespace().any(|w| w == "you" || w == "your" || w == "you're")
+    if outside_lower
+        .split_whitespace()
+        .any(|w| w == "you" || w == "your" || w == "you're")
         || outside_lower.trim_start().starts_with("you ")
     {
         return false;
@@ -1025,7 +1099,8 @@ pub fn post_process_reply(raw: &str, fmt: &AdvancedFormattingConfig) -> String {
     let (reasoning_prefix, body_raw) = split_leading_reasoning(raw);
     let mut text = body_raw.to_string();
 
-    if fmt.instruct_enabled && !fmt.instruct.stop_sequence.is_empty()
+    if fmt.instruct_enabled
+        && !fmt.instruct.stop_sequence.is_empty()
         && let Some(pos) = text.find(&fmt.instruct.stop_sequence)
     {
         text.truncate(pos);
@@ -1153,7 +1228,11 @@ fn strip_leaked_instruct_tokens(raw: &str, fmt: &AdvancedFormattingConfig) -> St
 
 fn trim_incomplete_sentence(text: &str) -> String {
     let terminators = ['.', '!', '?', '…', '"', '”', '*', ')', ']'];
-    if text.chars().last().is_some_and(|c| terminators.contains(&c)) {
+    if text
+        .chars()
+        .last()
+        .is_some_and(|c| terminators.contains(&c))
+    {
         return text.to_string();
     }
     if let Some(idx) = text.rfind(['.', '!', '?', '…']) {
@@ -1179,7 +1258,12 @@ mod tests {
     fn legacy_formatting_json_keeps_lorebook_defaults() {
         let mut value = serde_json::to_value(AdvancedFormattingConfig::default()).unwrap();
         let obj = value.as_object_mut().unwrap();
-        for key in ["lore_mode", "semantic_cap", "semantic_min_score", "shorten_repeats"] {
+        for key in [
+            "lore_mode",
+            "semantic_cap",
+            "semantic_min_score",
+            "shorten_repeats",
+        ] {
             obj.remove(key);
         }
         let cfg: AdvancedFormattingConfig = serde_json::from_value(value).unwrap();
@@ -1254,11 +1338,16 @@ mod tests {
                 ..Default::default()
             };
             let stops = collect_stop_strings(&fmt, &macro_ctx);
-            for expected in ["
-System:", "
-Assistant:", "
-Alex:", "
-Aria:"] {
+            for expected in [
+                "
+System:",
+                "
+Assistant:",
+                "
+Alex:",
+                "
+Aria:",
+            ] {
                 assert!(
                     stops.contains(&expected.to_string()),
                     "missing {expected} in stops ({use_text})"
@@ -1284,9 +1373,11 @@ Aria:"] {
             "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]"
         );
 
-        assert!(!probe.reply_echoes_prompt(
-            "Aria sets the ledger down and slides the file across the desk."
-        ));
+        assert!(
+            !probe.reply_echoes_prompt(
+                "Aria sets the ledger down and slides the file across the desk."
+            )
+        );
         assert!(!probe.reply_echoes_prompt(""));
     }
 
@@ -1316,7 +1407,9 @@ Aria:"] {
         assert!(is_degenerate_reply(
             "[Sou Miyamoto is a player character. I will never write for Sou Miyamoto.]"
         ));
-        assert!(is_degenerate_reply("System: stay in character as Aria at all times."));
+        assert!(is_degenerate_reply(
+            "System: stay in character as Aria at all times."
+        ));
         assert!(is_degenerate_reply("I must not narrate for the player."));
 
         assert!(!is_degenerate_reply(""));
@@ -1324,7 +1417,9 @@ Aria:"] {
             "Aria pulls the ledger closer. \"You came back,\" she says. \"I did not expect that.\""
         ));
         assert!(!is_degenerate_reply("*Aria nods slowly.*"));
-        assert!(!is_degenerate_reply("You find the archive unlocked and the lamp still warm."));
+        assert!(!is_degenerate_reply(
+            "You find the archive unlocked and the lamp still warm."
+        ));
         assert!(!is_degenerate_reply(
             "I will never write for Sou Miyamoto, but the archivist does not know that. Aria sets the ledger down, then pours two cups of tea and slides one across the desk without a word."
         ));
@@ -1340,7 +1435,10 @@ Aria:"] {
         let cleaned = post_process_reply("Hello there!\n\n\nThis is cut off", &fmt);
         assert_eq!(cleaned, "Hello there!");
 
-        let with_think = post_process_reply("<think>\nPlan reply.\n</think>\n\nHello there!\n\n\nCut off", &fmt);
+        let with_think = post_process_reply(
+            "<think>\nPlan reply.\n</think>\n\nHello there!\n\n\nCut off",
+            &fmt,
+        );
         assert_eq!(with_think, "<think>\nPlan reply.\n</think>\n\nHello there!");
         assert_eq!(strip_reasoning_blocks(&with_think, "", ""), "Hello there!");
     }
@@ -1350,9 +1448,15 @@ Aria:"] {
         let fmt = AdvancedFormattingConfig::default();
         let raw = "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*The hall is cold.";
         let cleaned = post_process_reply(raw, &fmt);
-        assert_eq!(cleaned, "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*\n\nThe hall is cold.");
+        assert_eq!(
+            cleaned,
+            "to=self*   NPC: hall.\n    *   Goal: answer.assistant to=user*\n\nThe hall is cold."
+        );
         assert_eq!(strip_reasoning_blocks(raw, "", ""), "The hall is cold.");
-        assert_eq!(strip_reasoning_blocks("Plain reply.", "", ""), "Plain reply.");
+        assert_eq!(
+            strip_reasoning_blocks("Plain reply.", "", ""),
+            "Plain reply."
+        );
 
         let no_star = "to=selfThinking.assistant to=user*Scene.";
         assert_eq!(strip_reasoning_blocks(no_star, "", ""), "Scene.");
@@ -1362,6 +1466,22 @@ Aria:"] {
         let cleaned_tokens = post_process_reply(tokens, &fmt);
         assert!(cleaned_tokens.ends_with("The hall is cold."));
         assert!(cleaned_tokens.contains("Thinking."));
+    }
+
+    #[test]
+    fn stream_markers_and_custom_reasoning_stay_out_of_history() {
+        assert_eq!(
+            strip_reasoning_blocks("<\u{200b}think>\nplan\n<\u{200b}/think>\nVisible", "", ""),
+            "Visible"
+        );
+        assert_eq!(
+            strip_reasoning_blocks("[note]first[/note]Hi", "[note]", "[/note]"),
+            "Hi"
+        );
+        assert_eq!(
+            strip_reasoning_blocks("<THINK>one</THINK>\n\n\nHola 🌙", "<think>", "</think>"),
+            "Hola 🌙"
+        );
     }
 
     #[test]

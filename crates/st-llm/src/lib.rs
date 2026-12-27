@@ -716,7 +716,7 @@ where
 /// Accumulates one streaming completion: SSE framing, delta text and token usage.
 #[derive(Default)]
 struct StreamAggregator {
-    buffer: String,
+    buffer: Vec<u8>,
     full_text: String,
     in_thinking: bool,
     usage: TokenUsage,
@@ -732,15 +732,20 @@ impl StreamAggregator {
     where
         F: FnMut(&str),
     {
-        self.buffer.push_str(&String::from_utf8_lossy(bytes));
-
-        while let Some(newline_pos) = self.buffer.find('\n') {
-            let line = self.buffer[..newline_pos]
-                .trim_end_matches('\r')
-                .to_string();
-            self.buffer.drain(..=newline_pos);
-
-            let delta = parse_sse_delta(provider, &line);
+        // HTTP reads can split a UTF-8 scalar. Decode only complete SSE lines.
+        let mut rest = bytes;
+        while let Some(end) = rest.iter().position(|&b| b == b'\n') {
+            let part = &rest[..end];
+            rest = &rest[end + 1..];
+            let bytes = if self.buffer.is_empty() {
+                part
+            } else {
+                self.buffer.extend_from_slice(part);
+                &self.buffer
+            };
+            let line = String::from_utf8_lossy(bytes);
+            let delta = parse_sse_delta(provider, line.trim_end_matches('\r'));
+            self.buffer.clear();
             if delta.usage.prompt_tokens.is_some() {
                 self.usage.prompt_tokens = delta.usage.prompt_tokens;
             }
@@ -769,6 +774,7 @@ impl StreamAggregator {
                 self.emit(&content, on_delta);
             }
         }
+        self.buffer.extend_from_slice(rest);
     }
 
     fn emit<F>(&mut self, chunk: &str, on_delta: &mut F)
@@ -1762,6 +1768,23 @@ mod tests {
             parse_sse_line(ProviderKind::Gemini, gemini_line).as_deref(),
             Some("!")
         );
+    }
+
+    #[test]
+
+    fn unicode_survives_every_split() {
+        let raw = "data: {\"choices\":[{\"delta\":{\"content\":\"Moonlight — 🌙\"}}]}\r\n\r\n";
+        for n in 1..=raw.len() {
+            let mut agg = StreamAggregator::default();
+            let mut observed = String::new();
+            for chunk in raw.as_bytes().chunks(n) {
+                agg.push_bytes(chunk, ProviderKind::OpenaiCompatible, &mut |s| {
+                    observed.push_str(s)
+                });
+            }
+            assert_eq!(observed, "Moonlight — 🌙");
+            assert_eq!(agg.finish().text, observed);
+        }
     }
 
     #[test]

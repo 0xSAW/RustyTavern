@@ -162,9 +162,8 @@ pub fn parse_hf_model_json(body: &str) -> Option<HfModelFacts> {
                         })
                 })
         });
-        architecture = architecture.or_else(|| {
-            card.get("architectures").and_then(first_string_field)
-        });
+        architecture =
+            architecture.or_else(|| card.get("architectures").and_then(first_string_field));
     }
 
     if base_model.is_none()
@@ -204,6 +203,15 @@ pub fn parse_hf_model_json(body: &str) -> Option<HfModelFacts> {
                 .and_then(json_string)
         });
 
+    // Multiple parents do not imply that the first one defines the family.
+    if value
+        .pointer("/cardData/base_model")
+        .and_then(|v| v.as_array())
+        .is_some_and(|v| v.len() > 1)
+    {
+        base_model = None;
+        architecture.get_or_insert_with(|| "merge".to_string());
+    }
     if base_model.is_none() && architecture.is_none() {
         return None;
     }
@@ -220,15 +228,25 @@ pub fn parse_gguf_props_json(body: &str) -> Option<GgufLineage> {
         .get("model_metadata")
         .or_else(|| value.get("metadata"))
         .unwrap_or(&value);
-    let base_model = metadata
+    let mut base_model = metadata
         .get("general.base_model.0.name")
         .or_else(|| metadata.get("general.base_model.name"))
         .or_else(|| metadata.get("general.base_model.0"))
         .and_then(json_string);
-    let architecture = metadata
+    let mut architecture = metadata
         .get("general.architecture")
         .or_else(|| value.get("architecture"))
         .and_then(json_string);
+    if metadata.get("general.base_model.1.name").is_some()
+        || metadata
+            .get("general.base_model.count")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0)
+            > 1
+    {
+        base_model = None;
+        architecture.get_or_insert_with(|| "merge".to_string());
+    }
     if base_model.is_none() && architecture.is_none() {
         return None;
     }
@@ -332,6 +350,16 @@ mod tests {
     }
 
     #[test]
+    fn merges_do_not_inherit_arbitrary_first_parent() {
+        let hf =
+            parse_hf_model_json(r#"{"cardData":{"base_model":["org/Llama","org/Qwen"]}}"#).unwrap();
+        assert!(hf.base_model.is_none());
+        let gguf = parse_gguf_props_json(r#"{"metadata":{"general.base_model.0.name":"A","general.base_model.1.name":"B","general.architecture":"qwen2"}}"#).unwrap();
+        assert!(gguf.base_model.is_none());
+        assert_eq!(gguf.architecture.as_deref(), Some("qwen2"));
+    }
+
+    #[test]
     fn reads_gguf_props_metadata() {
         let facts = parse_gguf_props_json(
             r#"{"model_metadata": {"general.architecture": "llama", "general.base_model.0.name": "meta-llama/Llama-3.1-8B"}}"#,
@@ -375,9 +403,11 @@ mod tests {
         assert_eq!(info.source, "none");
         assert!(!wants_network, "lookup disabled must not reach the network");
 
-        let (_, wants_network) =
-            resolve_lineage_local("llama3.2", None, &cache, 100, true);
-        assert!(!wants_network, "a bare local model name has no HuggingFace page");
+        let (_, wants_network) = resolve_lineage_local("llama3.2", None, &cache, 100, true);
+        assert!(
+            !wants_network,
+            "a bare local model name has no HuggingFace page"
+        );
 
         let (_, wants_network) =
             resolve_lineage_local("anubis/dolphin-llama-8b", None, &cache, 100, true);
@@ -410,8 +440,7 @@ mod tests {
         assert!(wants_network, "an expired entry is a miss");
 
         // a miss is never written back
-        let (info, wants_network) =
-            resolve_lineage_local("other/model", None, &cache, now, true);
+        let (info, wants_network) = resolve_lineage_local("other/model", None, &cache, now, true);
         assert_eq!(info.source, "none");
         assert!(wants_network);
         assert!(!cache.models.contains_key("other/model"));

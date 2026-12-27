@@ -198,11 +198,7 @@ fn truncate_title(title: &str) -> String {
 /// Fast UTF-8 character-based token estimator (~3.5 chars per token, matching common LLM averages).
 pub fn estimate_tokens(text: &str) -> usize {
     let chars = text.chars().count();
-    if chars == 0 {
-        0
-    } else {
-        chars.div_ceil(4) + 2
-    }
+    if chars == 0 { 0 } else { chars.div_ceil(4) + 2 }
 }
 
 /// Normalized lorebook identity: trimmed, case-insensitive, empty names dropped.
@@ -252,7 +248,8 @@ fn card_book_is_active_world(
         if linked.as_deref() == Some(world_name.as_str()) {
             return true;
         }
-        card_name.as_deref() == Some(world_name.as_str()) && books_have_same_entries(card_book, world)
+        card_name.as_deref() == Some(world_name.as_str())
+            && books_have_same_entries(card_book, world)
     })
 }
 
@@ -274,7 +271,8 @@ pub fn assemble_prompt_with_stats(
     transcript: &ChatTranscript,
     cfg: &PromptAssemblyConfig,
 ) -> (Vec<PromptMessage>, BTreeMap<String, usize>) {
-    let (messages, entry_tokens, _trace) = assemble_prompt_inner(card, extra_books, transcript, cfg);
+    let (messages, entry_tokens, _trace) =
+        assemble_prompt_inner(card, extra_books, transcript, cfg);
     (messages, entry_tokens)
 }
 
@@ -356,10 +354,20 @@ fn assemble_prompt_inner(
     );
     let mut recalled: Vec<TraceRecalled> = Vec::new();
     if cfg.lore_mode.is_hybrid() {
-        apply_semantic_recall(&books, &recent_texts, &expand, cfg, &mut lore, &mut recalled);
+        apply_semantic_recall(
+            &books,
+            &recent_texts,
+            &expand,
+            cfg,
+            &mut lore,
+            &mut recalled,
+        );
     }
 
-    let is_text_completion = cfg.formatting.as_ref().is_some_and(|f| f.use_text_completion);
+    let is_text_completion = cfg
+        .formatting
+        .as_ref()
+        .is_some_and(|f| f.use_text_completion);
 
     let wi_before = lore
         .activated
@@ -679,7 +687,24 @@ fn assemble_prompt_inner(
         }
     }
 
-    let quick_memories = transcript.quick_memories();
+    if let Some(fmt) = &cfg.formatting {
+        let style = fmt.style_instruction();
+        if !style.is_empty() {
+            let content = format!("[Narrative style] {}", expand(style));
+            entry_tokens.insert("narrativeStyle".into(), count_tok(&content));
+            pre_history_msgs.push(PromptMessage {
+                role: MessageRole::System,
+                content,
+                images: Vec::new(),
+            });
+        }
+    }
+
+    let mut quick_memories = transcript.quick_memories();
+    quick_memories.retain(|note| {
+        note.private_to()
+            .is_none_or(|speaker| speaker == card.data.name.trim())
+    });
     if !quick_memories.is_empty() {
         let lines: Vec<String> = quick_memories
             .into_iter()
@@ -735,7 +760,9 @@ fn assemble_prompt_inner(
         .saturating_sub(fixed_tokens);
 
     let mut history_msgs: Vec<PromptMessage> = Vec::new();
+    let rag = cfg.formatting.as_ref().filter(|f| f.rag_enabled);
     let mut overflow_docs: Vec<MemoryDocument> = Vec::new();
+    let mut overflow = false;
     let mut used_history_tokens = 0usize;
 
     let include_reasoning = cfg
@@ -758,13 +785,19 @@ fn assemble_prompt_inner(
             if msg.is_hidden() {
                 continue;
             }
+            if overflow && rag.is_none() {
+                break;
+            }
             let mut content = expand(&msg.mes);
             if msg.role() == MessageRole::Assistant && !include_reasoning {
                 content = strip_reasoning_blocks(&content, rsn_pre, rsn_suf);
             }
             let cost = count_tok(&content);
-            if used_history_tokens + cost > available_budget && !history_msgs.is_empty() {
-                if !content.trim().is_empty() {
+            if overflow
+                || (used_history_tokens + cost > available_budget && !history_msgs.is_empty())
+            {
+                overflow = true;
+                if rag.is_some() && !content.trim().is_empty() {
                     overflow_docs.push(MemoryDocument {
                         id: format!("hist_{rev_idx}"),
                         label: msg.name.clone(),
@@ -785,45 +818,58 @@ fn assemble_prompt_inner(
     }
     entry_tokens.insert("chatHistory".to_string(), used_history_tokens);
 
-    if cfg.formatting.as_ref().is_some_and(|f| f.rag_enabled) {
-        let mut rag_corpus = overflow_docs;
-        for book in &books {
-            for (ei, entry) in book.entries.iter().enumerate() {
-                if entry.enabled && !entry.content.trim().is_empty() {
-                    rag_corpus.push(MemoryDocument {
-                        id: format!("lore_{ei}"),
-                        label: entry.comment.clone().unwrap_or_else(|| "Lore".into()),
-                        text: expand(&entry.content),
-                    });
-                }
-            }
-        }
-        let rag_query: String = transcript
-            .messages
+    // Lore is already selected by the scanner and its optional semantic pass.
+    // Query only visible, overflowed dialogue so disabled or gated lore stays out.
+    if let Some(fmt) = rag
+        && !overflow_docs.is_empty()
+    {
+        let query = history_msgs
             .iter()
             .rev()
-            .filter(|m| !m.is_hidden())
-            .take(2)
-            .map(|m| m.mes.as_str())
+            .take(4)
+            .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
             .join(" ");
-        let fmt_ref = cfg.formatting.as_ref();
-        let top_k = fmt_ref.map(|f| f.rag_top_k).unwrap_or(3);
-        let min_score = fmt_ref.map(|f| f.rag_min_score).unwrap_or(0.15);
-        let hits = retrieve_relevant_memories_cached(&rag_corpus, &rag_query, top_k, min_score);
-        if !hits.is_empty() {
-            let recalled = hits
-                .into_iter()
-                .map(|h| format!("- [{}] {}", h.label, h.text))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let rag_msg = PromptMessage {
+        let hits = retrieve_relevant_memories_cached(
+            &overflow_docs,
+            &query,
+            fmt.rag_top_k.min(12),
+            fmt.rag_min_score,
+        );
+        let mut memory = String::from("[Recalled Memory]");
+        let mut cost = 0;
+        let mut remove = 0;
+        let mut kept_cost = used_history_tokens;
+        for hit in hits {
+            let candidate = format!("{memory}\n- {}", hit.text);
+            let tokens = count_tok(&candidate);
+            if tokens > available_budget / 5 {
+                continue;
+            }
+            let mut n = remove;
+            let mut kept = kept_cost;
+            // Never evict the two most recent turns for a memory.
+            while kept + tokens > available_budget && n + 2 < history_msgs.len() {
+                kept = kept.saturating_sub(count_tok(&history_msgs[n].content));
+                n += 1;
+            }
+            if kept + tokens <= available_budget {
+                memory = candidate;
+                cost = tokens;
+                remove = n;
+                kept_cost = kept;
+            }
+        }
+        if cost > 0 {
+            history_msgs.drain(..remove);
+            used_history_tokens = kept_cost;
+            entry_tokens.insert("chatHistory".into(), kept_cost);
+            entry_tokens.insert("ragMemory".into(), cost);
+            pre_history_msgs.push(PromptMessage {
                 role: MessageRole::System,
-                content: format!("[Recalled Memory]\n{recalled}"),
+                content: memory,
                 images: Vec::new(),
-            };
-            entry_tokens.insert("ragMemory".to_string(), count_tok(&rag_msg.content));
-            pre_history_msgs.push(rag_msg);
+            });
         }
     }
 
@@ -832,7 +878,8 @@ fn assemble_prompt_inner(
         history_msgs.insert(insert_idx, msg);
     }
 
-    let mut prompt = Vec::with_capacity(pre_history_msgs.len() + history_msgs.len() + post_history_msgs.len());
+    let mut prompt =
+        Vec::with_capacity(pre_history_msgs.len() + history_msgs.len() + post_history_msgs.len());
     prompt.extend(pre_history_msgs);
     prompt.extend(history_msgs);
     prompt.extend(post_history_msgs);
@@ -985,7 +1032,9 @@ fn apply_semantic_recall(
         if injected >= cfg.semantic_cap {
             continue;
         }
-        let Some(book) = books.get(book_idx) else { continue };
+        let Some(book) = books.get(book_idx) else {
+            continue;
+        };
         let Some(entry) = book.entries.get(entry_idx) else {
             continue;
         };
@@ -1150,8 +1199,16 @@ mod tests {
         let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
         assert_eq!(prompt.len(), 3);
         assert_eq!(prompt[0].role, MessageRole::System);
-        assert!(prompt[0].content.contains("Aria guards the archive for Alex."));
-        assert!(prompt[0].content.contains("The vault contains ancient scrolls."));
+        assert!(
+            prompt[0]
+                .content
+                .contains("Aria guards the archive for Alex.")
+        );
+        assert!(
+            prompt[0]
+                .content
+                .contains("The vault contains ancient scrolls.")
+        );
         assert_eq!(prompt[1].role, MessageRole::User);
         assert_eq!(prompt[1].content, "Open the vault.");
         assert_eq!(prompt[2].content, "Stay in character as Aria.");
@@ -1159,12 +1216,14 @@ mod tests {
 
     #[test]
     fn trace_reports_total_prompt_tokens_above_lore_spend() {
-        let card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
-            .unwrap();
+        let card =
+            CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3).unwrap();
         let mut transcript = ChatTranscript::default();
-        transcript
-            .messages
-            .push(ChatMessage::new(MessageRole::User, "Alex", "Open the vault."));
+        transcript.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Alex",
+            "Open the vault.",
+        ));
         let cfg = PromptAssemblyConfig {
             user_name: "Alex".to_string(),
             formatting: Some(crate::AdvancedFormattingConfig::default()),
@@ -1180,7 +1239,8 @@ mod tests {
             }],
             ..Default::default()
         });
-        let (prompt, _entry_tokens, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let (prompt, _entry_tokens, trace) =
+            assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
         let lore_spend: usize = trace.lore.iter().map(|h| h.tokens).sum();
         assert!(lore_spend > 0, "fixture should inject a lore entry");
         assert!(
@@ -1197,9 +1257,54 @@ mod tests {
     }
 
     #[test]
+    fn private_notes_follow_the_speaker() {
+        let mut chat = ChatTranscript::default();
+        chat.set_pinned_memories(vec!["[private:Aria] blue key".into(), "storm".into()]);
+        for name in ["Aria", "Sol"] {
+            let card = CharacterCard::new(name, "Guard", "Hi", CardSpec::V3).unwrap();
+            let prompt = assemble_prompt(&card, &[], &chat, &PromptAssemblyConfig::default());
+            assert_eq!(
+                prompt.iter().any(|m| m.content.contains("blue key")),
+                name == "Aria"
+            );
+            assert!(prompt.iter().any(|m| m.content.contains("storm")));
+        }
+    }
+
+    #[test]
+    fn memory_and_style_share_budget_with_history() {
+        let card = CharacterCard::new("Aria", "Guard", "Hi", CardSpec::V3).unwrap();
+        let mut chat = ChatTranscript::default();
+        for n in 0..500 {
+            chat.messages.push(ChatMessage::new(
+                MessageRole::User,
+                "Alex",
+                format!("Archive key number {n} is still in the tower."),
+            ));
+        }
+        let fmt = crate::AdvancedFormattingConfig {
+            rag_enabled: true,
+            narrative_style: "custom".into(),
+            custom_style: "Voice of {{char}}".into(),
+            ..Default::default()
+        };
+        let cfg = PromptAssemblyConfig {
+            formatting: Some(fmt),
+            max_context_tokens: 1024,
+            max_response_tokens: 256,
+            ..Default::default()
+        };
+        let (messages, costs, trace) = assemble_prompt_with_trace(&card, &[], &chat, &cfg);
+        assert!(trace.prompt_tokens <= 768);
+        assert!(costs["ragMemory"] > 0);
+        assert!(messages.iter().any(|m| m.content.contains("Voice of Aria")));
+        assert!(messages.iter().any(|m| m.content.contains("number 499")));
+    }
+
+    #[test]
     fn fresh_chat_prompt_ends_with_the_response_anchor() {
-        let card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
-            .unwrap();
+        let card =
+            CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3).unwrap();
         let mut transcript = ChatTranscript::default();
         transcript
             .messages
@@ -1245,8 +1350,8 @@ mod tests {
 
     #[test]
     fn card_post_history_instructions_replace_the_fallback_anchor() {
-        let mut card = CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3)
-            .unwrap();
+        let mut card =
+            CharacterCard::new("Aria", "Aria guards the archive.", "Hi", CardSpec::V3).unwrap();
         card.data.post_history_instructions = "Stay in character as {{char}}.".to_string();
         let mut transcript = ChatTranscript::default();
         transcript
@@ -1276,7 +1381,11 @@ mod tests {
         let cfg = PromptAssemblyConfig::default();
         let prompt = assemble_prompt(&card, &[], &transcript, &cfg);
         assert!(prompt.iter().any(|m| m.content == "Visible reply."));
-        assert!(!prompt.iter().any(|m| m.content.contains("Internal thoughts")));
+        assert!(
+            !prompt
+                .iter()
+                .any(|m| m.content.contains("Internal thoughts"))
+        );
     }
 
     #[test]
@@ -1407,8 +1516,10 @@ mod tests {
             .iter()
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
-            .join("
-")
+            .join(
+                "
+",
+            )
     }
 
     fn count_occurrences(haystack: &str, needle: &str) -> usize {
@@ -1463,7 +1574,10 @@ mod tests {
         };
 
         let joined = lore_prompt(&card, &[&world]);
-        assert_eq!(count_occurrences(&joined, "The vault holds the brass key."), 1);
+        assert_eq!(
+            count_occurrences(&joined, "The vault holds the brass key."),
+            1
+        );
     }
 
     #[test]
@@ -1484,8 +1598,14 @@ mod tests {
         };
 
         let joined = lore_prompt(&card, &[&other_world]);
-        assert_eq!(count_occurrences(&joined, "The card says the vault is old."), 1);
-        assert_eq!(count_occurrences(&joined, "The town says the vault is new."), 1);
+        assert_eq!(
+            count_occurrences(&joined, "The card says the vault is old."),
+            1
+        );
+        assert_eq!(
+            count_occurrences(&joined, "The town says the vault is new."),
+            1
+        );
     }
 
     #[test]
@@ -1503,8 +1623,14 @@ mod tests {
         };
 
         let joined = lore_prompt(&card, &[&world]);
-        assert_eq!(count_occurrences(&joined, "The card keeps the old version."), 1);
-        assert_eq!(count_occurrences(&joined, "The world keeps the new version."), 1);
+        assert_eq!(
+            count_occurrences(&joined, "The card keeps the old version."),
+            1
+        );
+        assert_eq!(
+            count_occurrences(&joined, "The world keeps the new version."),
+            1
+        );
     }
 
     #[test]
@@ -1530,11 +1656,15 @@ mod tests {
             .iter()
             .map(|m| m.content.as_str())
             .collect::<Vec<_>>()
-            .join("
-");
-        assert_eq!(count_occurrences(&joined, "The vault holds the brass key."), 0);
+            .join(
+                "
+",
+            );
+        assert_eq!(
+            count_occurrences(&joined, "The vault holds the brass key."),
+            0
+        );
     }
-
 
     fn hybrid_fixture() -> (CharacterCard, ChatTranscript, PromptAssemblyConfig) {
         let mut card = CharacterCard::new("Aria", "Archivist.", "Welcome.", CardSpec::V3).unwrap();
@@ -1543,8 +1673,9 @@ mod tests {
             entries: vec![
                 CharacterBookEntry {
                     keys: vec!["vault".to_string()],
-                    content: "The vault contains ancient scrolls.\nA second paragraph about its locks."
-                        .to_string(),
+                    content:
+                        "The vault contains ancient scrolls.\nA second paragraph about its locks."
+                            .to_string(),
                     comment: Some("Vault".to_string()),
                     insertion_order: 10,
                     ..Default::default()
@@ -1588,12 +1719,18 @@ mod tests {
         let (traced_prompt, traced_stats, trace) =
             assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
 
-        assert_eq!(prompt, traced_prompt, "faithful prompt must be byte-identical");
+        assert_eq!(
+            prompt, traced_prompt,
+            "faithful prompt must be byte-identical"
+        );
         assert_eq!(stats, traced_stats);
         assert_eq!(assemble_prompt(&card, &[], &transcript, &cfg), prompt);
 
         assert_eq!(trace.mode, "faithful");
-        assert!(trace.recalled.is_empty(), "faithful never runs semantic recall");
+        assert!(
+            trace.recalled.is_empty(),
+            "faithful never runs semantic recall"
+        );
         assert_eq!(trace.lore.len(), 1, "only the keyword entry fires");
         let hit = &trace.lore[0];
         assert_eq!(hit.title, "Vault");
@@ -1604,7 +1741,10 @@ mod tests {
         assert_eq!(trace.used_tokens, hit.tokens);
         assert!(trace.dropped.is_empty());
         assert!(
-            trace.sections.iter().any(|s| s.id == "worldInfoBefore" && s.tokens > 0),
+            trace
+                .sections
+                .iter()
+                .any(|s| s.id == "worldInfoBefore" && s.tokens > 0),
             "worldInfoBefore section is reported"
         );
 
@@ -1626,7 +1766,11 @@ mod tests {
         cfg.semantic_min_score = 0.35;
 
         let (prompt, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
-        let joined = prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        let joined = prompt
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
 
         assert!(trace.recalled.iter().all(|r| r.score >= 0.35));
         assert_eq!(trace.mode, "balanced");
@@ -1634,13 +1778,21 @@ mod tests {
             !trace.recalled.is_empty(),
             "the astrolabe entry should be semantically recalled"
         );
-        let semantic: Vec<_> = trace.lore.iter().filter(|h| h.source == "semantic").collect();
+        let semantic: Vec<_> = trace
+            .lore
+            .iter()
+            .filter(|h| h.source == "semantic")
+            .collect();
         assert!(semantic.len() <= 1, "cap respected, got {}", semantic.len());
         if let Some(hit) = semantic.first() {
             assert!(joined.contains("brass astrolabe"), "semantic text injected");
             assert!(!hit.shortened);
         }
-        let keyword: Vec<_> = trace.lore.iter().filter(|h| h.source == "keyword").collect();
+        let keyword: Vec<_> = trace
+            .lore
+            .iter()
+            .filter(|h| h.source == "keyword")
+            .collect();
         assert_eq!(keyword.len(), 1);
         assert_eq!(keyword[0].title, "Vault");
         assert!(joined.contains("The vault contains ancient scrolls."));
@@ -1660,7 +1812,12 @@ mod tests {
         cfg.lore_mode = LoreMode::Balanced;
 
         let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
-        assert!(trace.used_tokens <= trace.budget_tokens, "used {} > budget {}", trace.used_tokens, trace.budget_tokens);
+        assert!(
+            trace.used_tokens <= trace.budget_tokens,
+            "used {} > budget {}",
+            trace.used_tokens,
+            trace.budget_tokens
+        );
         assert!(
             trace.dropped.iter().all(|d| d.reason == "budget"),
             "every dropped entry explains itself"
@@ -1695,9 +1852,17 @@ mod tests {
         transcript.messages = vec![first_user, prev_reply];
 
         let (prompt, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
-        let joined = prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        let joined = prompt
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
 
-        let hit = trace.lore.iter().find(|h| h.title == "Vault").expect("vault still fires");
+        let hit = trace
+            .lore
+            .iter()
+            .find(|h| h.title == "Vault")
+            .expect("vault still fires");
         assert!(hit.shortened, "second turn marks the entry as shortened");
         assert!(
             joined.contains("The vault contains ancient scrolls.")
@@ -1708,8 +1873,13 @@ mod tests {
 
         // Without opt-in (faithful default) the full text comes back.
         cfg.shorten_repeats = false;
-        let (full_prompt, _, full_trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
-        let full_joined = full_prompt.iter().map(|m| m.content.as_str()).collect::<Vec<_>>().join("\n");
+        let (full_prompt, _, full_trace) =
+            assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        let full_joined = full_prompt
+            .iter()
+            .map(|m| m.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(full_joined.contains("A second paragraph about its locks."));
         assert!(full_trace.lore.iter().all(|h| !h.shortened));
     }
@@ -1738,12 +1908,28 @@ mod tests {
         let (_, _, trace) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
         let value = serde_json::to_value(&trace).unwrap();
 
-        for key in ["mode", "budget_tokens", "used_tokens", "sections", "lore", "dropped", "recalled"] {
+        for key in [
+            "mode",
+            "budget_tokens",
+            "used_tokens",
+            "sections",
+            "lore",
+            "dropped",
+            "recalled",
+        ] {
             assert!(value.get(key).is_some(), "trace must expose {key}");
         }
         let lore = value["lore"].as_array().unwrap();
         assert!(!lore.is_empty());
-        for key in ["book", "entry_uid", "title", "source", "position", "tokens", "shortened"] {
+        for key in [
+            "book",
+            "entry_uid",
+            "title",
+            "source",
+            "position",
+            "tokens",
+            "shortened",
+        ] {
             assert!(lore[0].get(key).is_some(), "lore hit must expose {key}");
         }
         assert_eq!(lore[0]["book"], "Archive Lore");
@@ -1752,5 +1938,4 @@ mod tests {
             trace
         );
     }
-
 }

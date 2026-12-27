@@ -284,7 +284,9 @@ pub(crate) fn index_existing_images(dir: &Path) -> ImageIndex {
                 continue;
             }
             if let (Some(fname), Ok(bytes)) = (
-                p.file_name().and_then(|s| s.to_str()).map(ToOwned::to_owned),
+                p.file_name()
+                    .and_then(|s| s.to_str())
+                    .map(ToOwned::to_owned),
                 fs::read(&p),
             ) {
                 let h = fnv1a_hash(&bytes);
@@ -293,11 +295,16 @@ pub(crate) fn index_existing_images(dir: &Path) -> ImageIndex {
             }
         }
     }
-    ImageIndex { by_hash, by_lower_name }
+    ImageIndex {
+        by_hash,
+        by_lower_name,
+    }
 }
 
 impl UserStore {
-    pub fn inspect_profile_bundle(bundle: &ProfileBundle) -> Result<ProfileBundleSummary, StorageError> {
+    pub fn inspect_profile_bundle(
+        bundle: &ProfileBundle,
+    ) -> Result<ProfileBundleSummary, StorageError> {
         if bundle.format != PROFILE_BUNDLE_FORMAT {
             return Err(StorageError::InvalidPath(format!(
                 "Unsupported profile bundle format: {}",
@@ -417,10 +424,9 @@ impl UserStore {
                 .collect();
             entries.sort();
             for p in entries {
-                if let (Some(fname), Ok(bytes)) = (
-                    p.file_name().and_then(|s| s.to_str()),
-                    fs::read(&p),
-                ) {
+                if let (Some(fname), Ok(bytes)) =
+                    (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
+                {
                     characters.push(ExportedBinaryFile {
                         rel_path: fname.to_string(),
                         data_b64: BASE64.encode(bytes),
@@ -437,10 +443,9 @@ impl UserStore {
                 .collect();
             entries.sort();
             for p in entries {
-                if let (Some(fname), Ok(bytes)) = (
-                    p.file_name().and_then(|s| s.to_str()),
-                    fs::read(&p),
-                ) {
+                if let (Some(fname), Ok(bytes)) =
+                    (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
+                {
                     personas.push(ExportedBinaryFile {
                         rel_path: fname.to_string(),
                         data_b64: BASE64.encode(bytes),
@@ -482,10 +487,9 @@ impl UserStore {
                 .collect();
             entries.sort();
             for p in entries {
-                if let (Some(fname), Ok(bytes)) = (
-                    p.file_name().and_then(|s| s.to_str()),
-                    fs::read(&p),
-                ) {
+                if let (Some(fname), Ok(bytes)) =
+                    (p.file_name().and_then(|s| s.to_str()), fs::read(&p))
+                {
                     backgrounds.push(ExportedBinaryFile {
                         rel_path: fname.to_string(),
                         data_b64: BASE64.encode(bytes),
@@ -584,15 +588,17 @@ impl UserStore {
         if opts.import_presets {
             for item in &bundle.custom_presets {
                 let Ok(cat_dir) = self.preset_category_dir(&item.category) else {
-                    report
-                        .warnings
-                        .push(format!("Skipped unknown preset category: {}", item.category));
+                    report.warnings.push(format!(
+                        "Skipped unknown preset category: {}",
+                        item.category
+                    ));
                     continue;
                 };
                 let Ok(mut fname) = sanitize_segment(&item.file_name) else {
-                    report
-                        .warnings
-                        .push(format!("Skipped invalid preset filename: {}", item.file_name));
+                    report.warnings.push(format!(
+                        "Skipped invalid preset filename: {}",
+                        item.file_name
+                    ));
                     continue;
                 };
                 if !fname.to_ascii_lowercase().ends_with(".json") {
@@ -627,9 +633,10 @@ impl UserStore {
             let mut img_idx = index_existing_images(&self.backgrounds_dir());
             for item in &bundle.backgrounds {
                 let Ok(fname) = sanitize_segment(&item.rel_path) else {
-                    report
-                        .warnings
-                        .push(format!("Skipped invalid background path: {}", item.rel_path));
+                    report.warnings.push(format!(
+                        "Skipped invalid background path: {}",
+                        item.rel_path
+                    ));
                     continue;
                 };
                 let Ok(bytes) = BASE64.decode(item.data_b64.trim()) else {
@@ -649,7 +656,11 @@ impl UserStore {
                     continue;
                 }
                 let lower = fname.to_ascii_lowercase();
-                let target_name = img_idx.by_lower_name.get(&lower).cloned().unwrap_or_else(|| fname.clone());
+                let target_name = img_idx
+                    .by_lower_name
+                    .get(&lower)
+                    .cloned()
+                    .unwrap_or_else(|| fname.clone());
                 let target = self.backgrounds_dir().join(&target_name);
                 if target.exists() && !opts.overwrite_existing {
                     if target_name != fname {
@@ -659,7 +670,11 @@ impl UserStore {
                 }
                 atomic_write(&target, &bytes)?;
                 img_idx.by_lower_name.insert(lower, target_name.clone());
-                img_idx.by_hash.entry(h).or_default().push((target_name.clone(), bytes));
+                img_idx
+                    .by_hash
+                    .entry(h)
+                    .or_default()
+                    .push((target_name.clone(), bytes));
                 if target_name != fname {
                     bg_remap.insert(fname, target_name);
                 }
@@ -718,9 +733,9 @@ impl UserStore {
                     continue;
                 };
                 if read_card_from_png(&bytes).is_err() {
-                    report
-                        .warnings
-                        .push(format!("Skipped PNG without valid character card chunk: {fname}"));
+                    report.warnings.push(format!(
+                        "Skipped PNG without valid character card chunk: {fname}"
+                    ));
                     continue;
                 }
                 let target_name = existing_names
@@ -742,9 +757,10 @@ impl UserStore {
             fs::create_dir_all(self.personas_dir())?;
             for item in &bundle.personas {
                 let Ok(fname) = sanitize_segment(&item.rel_path) else {
-                    report
-                        .warnings
-                        .push(format!("Skipped invalid persona avatar path: {}", item.rel_path));
+                    report.warnings.push(format!(
+                        "Skipped invalid persona avatar path: {}",
+                        item.rel_path
+                    ));
                     continue;
                 };
                 let Ok(bytes) = BASE64.decode(item.data_b64.trim()) else {
@@ -874,7 +890,9 @@ impl UserStore {
                     ui.default_persona = Some(def_p.clone());
                 }
                 for (k, v) in &imp_ui.prefs.persona_dialogue_colors {
-                    ui.prefs.persona_dialogue_colors.insert(k.clone(), v.clone());
+                    ui.prefs
+                        .persona_dialogue_colors
+                        .insert(k.clone(), v.clone());
                 }
             }
 
@@ -883,9 +901,11 @@ impl UserStore {
                     if raw_tag.id.is_empty() || raw_tag.name.trim().is_empty() {
                         continue;
                     }
-                    if let Some(ex) = ui.tags.iter_mut().find(|t| {
-                        t.id == raw_tag.id || t.name.eq_ignore_ascii_case(&raw_tag.name)
-                    }) {
+                    if let Some(ex) = ui
+                        .tags
+                        .iter_mut()
+                        .find(|t| t.id == raw_tag.id || t.name.eq_ignore_ascii_case(&raw_tag.name))
+                    {
                         if opts.overwrite_existing {
                             *ex = raw_tag.clone();
                         }
@@ -1012,10 +1032,15 @@ mod tests {
         let fallback = minimal_png(0);
 
         // Create character, chat with summary + quick_memories, custom preset, custom formatting, lorebook, persona, background
-        let card = CharacterCard::new("Lyra", "Sky navigator", "Anchors aweigh!", CardSpec::V3).unwrap();
+        let card =
+            CharacterCard::new("Lyra", "Sky navigator", "Anchors aweigh!", CardSpec::V3).unwrap();
         let ch = src.create_character_png(&fallback, &card).unwrap();
         let (chat_file, mut tr) = src.create_chat(&ch.file_name, "Captain").unwrap();
-        tr.messages.push(ChatMessage::new(MessageRole::User, "Captain", "Set course north."));
+        tr.messages.push(ChatMessage::new(
+            MessageRole::User,
+            "Captain",
+            "Set course north.",
+        ));
         tr.set_summary("Lyra and Captain set sail from Port Nimbus.");
         tr.set_quick_memories(vec![QuickMemoryItem {
             id: "qm_1".to_string(),
@@ -1036,19 +1061,23 @@ mod tests {
         )
         .unwrap();
         let bg_bytes = minimal_png(42);
-        src.upload_background("airship_deck.png", &bg_bytes).unwrap();
+        src.upload_background("airship_deck.png", &bg_bytes)
+            .unwrap();
         let mut fmt = src.load_formatting().unwrap();
         fmt.prompt_guidance_mode = "sillytavern-legacy".to_string();
         src.save_formatting(&fmt).unwrap();
 
-        let bundle = src.export_profile_bundle(&ProfileExportOptions::default()).unwrap();
+        let bundle = src
+            .export_profile_bundle(&ProfileExportOptions::default())
+            .unwrap();
         // Bundled defaults like Default.json were skipped; only custom preset exported
         assert_eq!(bundle.custom_presets.len(), 1);
         assert_eq!(bundle.custom_presets[0].file_name, "MyCustomPreset.json");
 
         // Import into target store that ALREADY has the same background bytes under another filename
         let dst = UserStore::open(&root_b, "bob").unwrap();
-        dst.upload_background("default_deck.png", &bg_bytes).unwrap();
+        dst.upload_background("default_deck.png", &bg_bytes)
+            .unwrap();
 
         let report = dst
             .import_profile_bundle(&bundle, &ProfileImportOptions::default(), &fallback)
@@ -1066,7 +1095,10 @@ mod tests {
 
         // Verify chat + memories survived intact
         let imported_tr = dst.load_chat(&ch.file_name, &chat_file).unwrap();
-        assert_eq!(imported_tr.summary(), "Lyra and Captain set sail from Port Nimbus.");
+        assert_eq!(
+            imported_tr.summary(),
+            "Lyra and Captain set sail from Port Nimbus."
+        );
         assert_eq!(imported_tr.quick_memories().len(), 1);
         assert!(imported_tr.quick_memories()[0].lock_from_compact);
         assert_eq!(

@@ -165,7 +165,10 @@ mod tests {
             TokenizerKind::resolve(99, "Qwen2.5-72B-Instruct"),
             TokenizerKind::Qwen
         );
-        assert_eq!(TokenizerKind::resolve(1, "deepseek-chat"), TokenizerKind::OpenAi);
+        assert_eq!(
+            TokenizerKind::resolve(1, "deepseek-chat"),
+            TokenizerKind::OpenAi
+        );
     }
 
     #[test]
