@@ -1,3 +1,6 @@
+import {bindSideCharacters} from './side-characters.js';
+import {bindNotebook} from './notebook.js';
+import {popup,ask,glyph} from './actions.js';
 /**
  * ═══════════════════════════════════════════════════════════════════
  *  RustyTavern — Desktop Roleplay Client Shell
@@ -31,6 +34,7 @@ import {
     initStPanels,
     syncPanelsFromState,
     refreshPresetDropdowns,
+    refreshBackgroundsDrawer,
     closeAllDrawers,
     toggleDrawer,
     extractChatPromptsFromPreset,
@@ -51,16 +55,17 @@ import {
     clearCustomNotificationSound,
 } from './notifications.js';
 import { UI_ICONS, getProviderIconSvg, primeModelLineage } from './icons.js';
-import { useModelEndpoint, modelDetails, overrideFamily, MODEL_ICON_KEYS } from './icons.js';
+import { archiveDialog, boxIcon } from './archive.js';
+import { bindModelIcons, useModelEndpoint, modelDetails, overrideFamily, MODEL_ICON_KEYS } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import { renderTracePanel, normalizeSwipeTraces, suspectForExtra } from './context-inspector.js';
 
-const { invoke } = window.__TAURI__.core;
+const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 const { listen } = window.__TAURI__.event;
 
 const VIEW = { GRID: 'grid', DETAIL: 'detail', GROUP_DETAIL: 'group_detail', PERSONA_DETAIL: 'persona_detail' };
 
-const THEMES = ['midnight', 'onyx', 'ember', 'daylight'];
+const THEMES = ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'tide', 'mulberry', 'graphite', 'daylight'];
 
 function applyTheme(theme) {
     const name = THEMES.includes(theme) ? theme : 'midnight';
@@ -628,6 +633,21 @@ async function persistUiState() {
     await invoke('save_ui_state', { uiState: state.uiState });
 }
 
+async function saveCollectionName(file, name) {
+    const prefs = getPrefs();
+    const previous = prefs.chat_collection_names;
+    const names = { ...previous };
+    if (name.trim()) names[file] = name.trim();
+    else delete names[file];
+    prefs.chat_collection_names = names;
+    try {
+        await persistUiState();
+    } catch (error) {
+        prefs.chat_collection_names = previous;
+        throw error;
+    }
+}
+
 function getPrefs() {
     return state.uiState.prefs;
 }
@@ -870,6 +890,7 @@ function applyBackgroundFilters() {
 
 function applyFeatureVisibility() {
     const prefs = getPrefs();
+    document.getElementById('rt-side-characters').hidden = prefs.show_side_characters === false;
     document.body.classList.toggle('rt-hide-tts', prefs.enable_tts === false);
     document.body.classList.toggle('rt-hide-attach', prefs.enable_attach_image === false);
     document.body.classList.toggle('rt-hide-imggen', prefs.enable_image_gen === false);
@@ -1107,22 +1128,23 @@ async function wipeAndContinueCurrentChat() {
     const isGroup = Boolean(state.activeGroup);
     if ((!state.activeChar && !isGroup) || !state.activeChatFile || state.isGenerating) return;
 
+    if (state.isSummarizingPersona || state.isSummarizing) return;
     state.isSummarizingPersona = true;
-    document.body.classList.add('rt-nav-locked');
-    showDialog(`
-        <div class="ccm-dlg-content ccm-dlg-left" style="max-width:440px">
-            <h3 style="margin:0 0 8px">✨ Wipe Chat &amp; Continue with AI Summary</h3>
-            <p class="ccm-muted" id="rt-wipe-status" style="margin:0 0 12px;font-size:0.84rem">
-                Summarizing previous context into Story Summary &amp; keeping last message…
-            </p>
-            <div class="ccm-cp-progress-wrap" style="margin-bottom:6px">
-                <div class="ccm-cp-progress-bar" id="rt-wipe-progress-bar" style="width:6%"></div>
-            </div>
-        </div>
-    `);
-
     let unlisten = null;
     try {
+        document.body.classList.add('rt-nav-locked');
+        showDialog(`
+            <div class="ccm-dlg-content ccm-dlg-left" style="max-width:440px">
+                <h3 style="margin:0 0 8px">✨ Wipe Chat &amp; Continue with AI Summary</h3>
+                <p class="ccm-muted" id="rt-wipe-status" style="margin:0 0 12px;font-size:0.84rem">
+                    Summarizing previous context into Story Summary &amp; keeping last message…
+                </p>
+                <div class="ccm-cp-progress-wrap" style="margin-bottom:6px">
+                    <div class="ccm-cp-progress-bar" id="rt-wipe-progress-bar" style="width:6%"></div>
+                </div>
+                <button type="button" id="rt-wipe-stop" class="ccm-btn-secondary" disabled>Stop</button>
+            </div>
+        `);
         unlisten = await listen('wipe-continue-progress', (ev) => {
             const p = ev.payload || {};
             const bar = document.getElementById('rt-wipe-progress-bar');
@@ -1130,6 +1152,9 @@ async function wipeAndContinueCurrentChat() {
             if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(p.percent) || 0))}%`;
             if (st && p.stage) st.textContent = p.stage;
         });
+        const stop = document.getElementById('rt-wipe-stop');
+        stop.disabled = false;
+        stop.onclick = () => invoke('abort_generation').catch(err => showToast(String(err), true));
         const res = await invoke('wipe_and_continue_chat', {
             characterFile: isGroup ? null : state.activeChar.file_name,
             groupId: isGroup ? state.activeGroup.id : null,
@@ -1263,7 +1288,7 @@ function chatShouldAutoFollow() {
 }
 
 function scrollChatToBottom(el = document.getElementById('chat')) {
-    if (!el) return;
+    if (!el || el.querySelector('#ccm-main-menu')) return;
     chatScrollProgrammatic = true;
     el.scrollTop = el.scrollHeight;
     requestAnimationFrame(() => { chatScrollProgrammatic = false; });
@@ -1334,7 +1359,9 @@ async function openChatSession(characterFile, chatFile) {
         char = state.characters.find(c => c.file_name === characterFile);
     }
     if (!char || ticket !== navigationId) return;
-    const transcript = await invoke("load_chat", { characterFile, chatFile });
+    let transcript;
+    try { transcript = await invoke("load_chat", { characterFile, chatFile }); }
+    catch (err) { showToast(String(err),true); return; }
     if (ticket !== navigationId) return;
     pushNavHistory();
 
@@ -1366,18 +1393,57 @@ async function openChatSession(characterFile, chatFile) {
     await finishOpeningChat();
 }
 
-async function openGroupSession(group) {
+function archiveBusy() {
+    return state.isGenerating || state.isSummarizingPersona || state.isSummarizing;
+}
+function onArchived(sessions) {
+    const group = Boolean(state.activeGroup);
+    const owner = group ? state.activeGroup.id : state.activeChar?.file_name;
+    if (sessions.some(s => s.group === group && s.owner === owner && s.file === state.activeChatFile)) {
+        closeManager();
+        closeActiveChat({recordHistory:false});
+    }
+}
+function archiveSessions(sessions) {
+    archiveDialog({showDialog, closeDialog, showToast, archiveBusy, onArchived}, sessions, async () => {
+        state.detailSelectedChats.clear();
+        state.detailChatSelectMode=false;
+        const char = state.selectedChar;
+        if (char && document.getElementById('ccm-fs')?.classList.contains('ccm-open')) {
+            const rows = await invoke('list_chats',{characterFile:char.file_name});
+            if (state.selectedChar === char) {
+                state.charChats = rows;
+                renderDetailTabs();
+                renderDetailTabPanel();
+            }
+        }
+        if (!state.activeChatFile && !document.querySelector('.arc-view,.arc-reader')) await renderMainMenu();
+    });
+}
+
+async function openGroupSession(group, requested = null) {
     if (!group) return;
     const ticket = ++navigationId;
+    let groups;
+    try { groups = await invoke('list_group_sessions'); }
+    catch (err) { showToast(String(err), true); return; }
+    if (ticket !== navigationId) return;
+    const available = groups.find(g => g.id === group.id)?.chats;
+    if (!available) return showToast('This group is no longer available.', true);
+    const preferred = requested || group.chat_file;
+    let chatFile = available.find(c=>c.file_name===preferred)?.file_name || available[0]?.file_name;
+    if (requested && requested !== chatFile) return showToast('Restore this session before opening it.',true);
     pushNavHistory();
-    let chatFile = group.chat_file;
     let transcript;
     if (chatFile) {
         try {
             transcript = await invoke('load_group_chat', { groupId: group.id, chatFile });
-        } catch {
-            chatFile = '';
-        }
+            if (ticket !== navigationId) return;
+            if (group.chat_file !== chatFile) {
+                await invoke('save_group',{group:{...group,chat_file:chatFile}});
+                group.chat_file=chatFile;
+            }
+        } catch (err) { showToast(String(err),true); return; }
     }
     if (!chatFile) {
         const res = await invoke('create_group_chat', { groupId: group.id });
@@ -1455,6 +1521,7 @@ function updateLiveGenerationStatus() {
 function setGenerating(active, statusText = '') {
     state.isGenerating = active;
     document.body.classList.toggle('rt-is-generating', active);
+    if (!active) document.getElementById('streaming-bubble')?.remove();
     if (!active && streamRenderRaf) {
         cancelAnimationFrame(streamRenderRaf);
         streamRenderRaf = 0;
@@ -1514,19 +1581,19 @@ function renderMessageTraceHtml(msg) {
     return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span></span></div>`;
 }
 
-function resolveAssistantMsgSpeaker(msg) {
-    if (state.activeChar) return state.activeChar;
+function resolveAssistantMsgSpeaker(msg, character = state.activeChar, group = state.activeGroup) {
+    if (character) return character;
     const cf = msg?.extra?.character_file;
     if (cf) {
         const byFile = state.characters.find(c => c.file_name === cf);
         if (byFile) return byFile;
     }
     if (msg?.name) {
-        const byName = state.characters.find(c => c.name.toLowerCase() === msg.name.toLowerCase());
+        const byName = state.characters.find(c => (!group || group.members?.includes(c.file_name)) && c.name.toLowerCase() === msg.name.toLowerCase());
         if (byName) return byName;
     }
-    const firstFile = state.activeGroup?.members?.[0];
-    return state.characters.find(c => c.file_name === firstFile) || state.characters[0] || { name: msg?.name || 'Character', file_name: '', avatar_data_url: '' };
+    const firstFile = group?.members?.[0];
+    return state.characters.find(c => c.file_name === firstFile) || { name: msg?.name || 'Character', file_name: '', avatar_data_url: '' };
 }
 
 function stripThinkingTags(raw) {
@@ -1540,7 +1607,7 @@ function stripThinkingTags(raw) {
     return s.trimStart();
 }
 
-function resolveUserMsgPersona(msg) {
+function resolveUserMsgPersona(msg, useActive = true) {
     const pid = msg?.extra?.persona_id;
     if (pid) {
         const byId = state.personas.find(p => p.avatar_id === pid);
@@ -1551,7 +1618,7 @@ function resolveUserMsgPersona(msg) {
         const byName = state.personas.find(p => (p.name || '').toLowerCase() === lower);
         if (byName) return byName;
     }
-    return getActivePersona();
+    return useActive ? getActivePersona() : null;
 }
 
 // ── Swipe deletion ───────────────────────────────────────────────────
@@ -1712,6 +1779,97 @@ let generationOwner = null;
 function generationHere() {
     return state.isGenerating && (!generationOwner || generationOwner === currentChatKey());
 }
+function messagePresentation(msg, defaultSpeaker, userAvatar, character, group, reading = false) {
+    const isUser = Boolean(msg.is_user);
+    const persona = isUser ? resolveUserMsgPersona(msg, !reading) : null;
+    const speaker = isUser ? null : resolveAssistantMsgSpeaker(msg, character, group);
+    return {
+        isUser,
+        msgAvatar: isUser ? (persona?.avatar_data_url || userAvatar)
+            : (speaker?.avatar_data_url || defaultSpeaker.avatar_data_url),
+        macroCharName: isUser ? defaultSpeaker.name : (speaker?.name || msg.name || ''),
+        authorUid: isUser
+            ? (persona ? `${AUTHOR_TYPE.PERSONA}|${persona.avatar_id}` : '')
+            : (speaker?.file_name ? `${AUTHOR_TYPE.CHAR}|${speaker.file_name}` : ''),
+    };
+}
+
+function archiveText(msg) {
+    const index = msg.swipe_id;
+    if (!msg.is_user && !msg.is_system && Array.isArray(msg.swipes) &&
+        Number.isSafeInteger(index) && index >= 0 && index < msg.swipes.length &&
+        typeof msg.swipes[index] === 'string' && (msg.swipes.length > 1 || !msg.mes)) {
+        return msg.swipes[index];
+    }
+    return msg.mes || '';
+}
+
+// Only accept object URLs created by our avatar cache for this author.
+function archiveAvatar(src, uid) {
+    if (src?.startsWith('data:image/')) return src;
+    if (src?.startsWith('blob:') && uid && avatarBlobPool.get(uid.replace('|', ':'))?.blobUrl === src) return src;
+    return 'icon.png';
+}
+
+function messageBody(msg, macroCharName, reading = false) {
+    const attachments = Array.isArray(msg.extra?.attachments) ? msg.extra.attachments : [];
+    const media = attachments.length
+        ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
+        : '';
+    const text = reading ? stripThinkingTags(archiveText(msg)) : msg.mes;
+    return `<div class="mes_text">${media}${renderMessageText(text, macroCharName)}</div>`;
+}
+
+function decorateHighlights(row, msg) {
+    const textEl = row.querySelector('.mes_text');
+    if (textEl && Array.isArray(msg.extra?.highlights) && msg.extra.highlights.length) {
+        applyMessageHighlights(textEl, msg.extra.highlights, msg.swipe_id ?? null);
+    }
+}
+
+function appendArchiveMessages(anchor, batch, session) {
+    if (!batch.length) return;
+    const group = session.group ? state.groups.find(g => g.id === session.owner) : null;
+    const character = session.group ? null : state.characters.find(c => c.file_name === session.owner);
+    const fallback = character || state.characters.find(c => c.file_name === group?.members?.[0])
+        || {name: group?.name || 'Character', avatar_data_url: 'icon.png'};
+    const fragment = document.createDocumentFragment();
+    const template = document.createElement('template');
+    for (const msg of batch) {
+        const {isUser, msgAvatar, macroCharName, authorUid} =
+            messagePresentation(msg, fallback, 'icon.png', character || null, group || null, true);
+        const row = document.createElement('div');
+        row.className = 'mes';
+        row.setAttribute('is_user', String(isUser));
+        row.setAttribute('is_system', String(Boolean(msg.is_system)));
+        if (authorUid) row.setAttribute('data-ccm-author', authorUid);
+        const name = esc(msg.name || (isUser ? 'You' : macroCharName));
+        template.innerHTML = `
+            <div class="mesAvatarWrapper">
+                <div class="avatar"><img alt="${name}" loading="lazy" decoding="async"></div>
+            </div>
+            <div class="mes_block">
+                <div class="ch_name"><span class="name_text">${name}</span></div>
+                ${messageBody(msg, macroCharName, true)}
+            </div>`;
+        // Reading a chapter should not contact external image or video hosts.
+        for (const media of template.content.querySelectorAll('.mes_text img, .mes_text video')) {
+            const src = media.getAttribute('src') || '';
+            media.removeAttribute('autoplay');
+            if (src !== 'icon.png' && !/^data:(image|video)\//i.test(src)) {
+                media.replaceWith(document.createTextNode(media.alt || 'Media'));
+            }
+        }
+        template.content.querySelector('.mesAvatarWrapper img').src = archiveAvatar(msgAvatar, authorUid);
+        row.append(template.content);
+        decorateHighlights(row, msg);
+
+        fragment.append(row);
+    }
+    anchor.before(fragment);
+    updateDialogueStyles();
+}
+
 function renderChatMessages({ preserveScroll = false, only = null } = {}) {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !state.transcript || (!state.activeChar && !state.activeGroup)) return;
@@ -1748,19 +1906,9 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
     const rows = previous ? [state.transcript.messages[only]] : state.transcript.messages.slice(start);
     rows.forEach((msg, offset) => {
         const index = previous ? only : start + offset;
-        const isUser = Boolean(msg.is_user);
-        const msgPersona = isUser ? resolveUserMsgPersona(msg) : null;
-        const speaker = isUser ? null : resolveAssistantMsgSpeaker(msg);
-        const msgAvatar = isUser
-            ? (msgPersona?.avatar_data_url || userAvatar)
-            : (speaker?.avatar_data_url || defaultSpeaker.avatar_data_url);
-        const macroCharName = isUser ? (defaultSpeaker.name || '') : (speaker?.name || msg.name || '');
+        const {isUser, msgAvatar, macroCharName, authorUid} = messagePresentation(msg, defaultSpeaker, userAvatar, state.activeChar, state.activeGroup);
         const isLastAssistant = !isUser && index === msgTotal - 1;
         const isInPlaceRegen = isLastAssistant && generationHere() && state.generatingAsSwipe;
-        const authorUid = isUser
-            ? (msgPersona ? `${AUTHOR_TYPE.PERSONA}|${msgPersona.avatar_id}` : '')
-            : (speaker?.file_name ? `${AUTHOR_TYPE.CHAR}|${speaker.file_name}` : '');
-
         const swipes = msg.swipes || [];
         const swipeId = msg.swipe_id ?? 0;
 
@@ -1810,10 +1958,6 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
         const ctxBtn = !isUser && !msg.is_system && isContextAdvanced()
             ? `<button class="mes_btn rt-ctx-btn" data-action="context" title="Inspect the context this reply used">${UI_ICONS.lorebook}<span class="rt-ctx-btn-label">ctx</span></button>`
             : '';
-        const attachments = Array.isArray(msg.extra?.attachments) ? msg.extra.attachments : [];
-        const attachmentsHtml = attachments.length
-            ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
-            : '';
         const isHidden = Boolean(msg.extra?.is_hidden);
         const ghostBtn = `<button class="mes_btn ${isHidden ? 'rt-ghost-active' : ''}" data-action="ghost" title="${isHidden ? 'Out of AI context (summarized / hidden) — Click to restore' : 'Exclude message from AI context'}">${UI_ICONS.ghost}</button>`;
         const forkBtn = !state.isGenerating
@@ -1849,7 +1993,7 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
                         <button class="mes_btn" data-action="delete" title="Delete">${UI_ICONS.del}</button>
                     </div>
                 </div>
-                <div class="mes_text">${attachmentsHtml}${renderMessageText(msg.mes, macroCharName)}</div>
+                ${messageBody(msg, macroCharName)}
                 ${renderMessageTraceHtml(msg)}
             </div>
         `;
@@ -1857,10 +2001,7 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
         if (state.isGenerating || sending) {
             for (const button of row.querySelectorAll('[data-action="edit"],[data-action="delete"],[data-action="ghost"]')) button.disabled = true;
         }
-        const textEl = row.querySelector('.mes_text');
-        if (textEl && Array.isArray(msg.extra?.highlights) && msg.extra.highlights.length) {
-            applyMessageHighlights(textEl, msg.extra.highlights, msg.swipe_id ?? null);
-        }
+        decorateHighlights(row, msg);
 
         row.querySelector('.avatar').addEventListener('click', () => {
             openZoomedAvatar(msgAvatar, substituteCardMacros(msg.name, macroCharName));
@@ -1960,6 +2101,36 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
             refreshTokenCounter();
         });
 
+        row.oncontextmenu=e=>{
+            const body=row.querySelector('.mes_text');
+            if(!body || archiveBusy() || sending || e.target.closest('input,textarea')) return;
+            const point=document.caretRangeFromPoint?.(e.clientX,e.clientY);
+            const hit=walkMessageTextNodes(body).nodes.find(n=>n.node===point?.startContainer);
+            let caret=0;
+            if(hit){
+                const {plain,spans}=buildRawPlainMap(msg.mes,macroCharName);
+                const at=point.startOffset, left=Math.max(0,at-24);
+                const sample=hit.node.nodeValue.slice(left,at+24);
+                const start=findClosestSubstringIdx(plain,sample,hit.start+left);
+                const offset=start<0?hit.start+at:start+at-left;
+                caret=spans[offset]?.rawStart??spans.at(-1)?.rawEnd??0;
+            }
+            const selected=window.getSelection();
+            const selection=body.contains(selected?.anchorNode)?selected.toString():'';
+            popup(e,[
+                ['Edit here','edit',()=>{
+                    row.querySelector('[data-action="edit"]').click();
+                    const editor=row.querySelector('textarea');
+                    editor?.focus();
+                    editor?.setSelectionRange(caret,caret);
+                }],
+                ['Copy','copy',()=>navigator.clipboard.writeText(selection||msg.mes)],
+                [isHidden?'Restore to context':'Ghost · Hide from context','ghost',()=>row.querySelector('[data-action="ghost"]').click()],
+                ['Fork from here','fork',()=>forkCurrentChat(index)],
+                ['Wipe & continue in a new chat','notes',wipeAndContinueCurrentChat],
+                swipeCount>1 && ['Delete current swipe','trash',()=>deleteSwipe(index,swipePos)]
+            ],showToast);
+        };
         row.querySelector('[data-action="edit"]').addEventListener('click', () => {
             const textEl = row.querySelector('.mes_text');
             const textarea = document.createElement('textarea');
@@ -2100,6 +2271,7 @@ function syncSendButtonMode() {
 }
 
 async function runGeneration(asSwipe = false, speakerFile = null) {
+    if(state.modelSwitch) {try{await state.modelSwitch;}catch{return;}}
     if ((!state.activeChar && !state.activeGroup) || !state.activeChatFile || state.isGenerating) return;
     const isGroup = Boolean(state.activeGroup);
     const msgs = state.transcript?.messages || [];
@@ -2112,20 +2284,22 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
     generationOwner = currentChatKey();
     state.generatingAsSwipe = Boolean(asSwipe && lastIsAssistant);
     state.streamingText = '';
-    setGenerating(true, '0.0s');
-    renderChatMessages({ preserveScroll: !state.stickToBottom });
-
+    const requestId = state.replyRequestId = (state.replyRequestId || 0) + 1;
     let succeeded = false;
     try {
+        setGenerating(true, '0.0s');
+        renderChatMessages({ preserveScroll: !state.stickToBottom });
         const modelFamily = currentFamily() || 'generic';
         const result = isGroup
             ? await invoke('generate_group_reply', {
+                requestId,
                 groupId: state.activeGroup.id,
                 chatFile: state.activeChatFile,
                 speakerFile,
                 asSwipe, modelFamily,
             })
             : await invoke('generate_reply', {
+                requestId,
                 characterFile: state.activeChar.file_name,
                 chatFile: state.activeChatFile,
                 asSwipe, modelFamily,
@@ -2151,7 +2325,9 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
         setTimeout(() => lastBot?.classList.remove('ccm-mes-complete'), 260);
         const lastMsg = state.transcript?.messages?.[state.transcript.messages.length - 1];
         if (lastMsg?.extra?.aborted) {
-            showToast('Generation stopped — partial reply kept');
+            showToast(lastMsg.extra.stream_error
+                ? `Partial reply kept: ${lastMsg.extra.stream_error}`
+                : 'Generation stopped - partial reply kept');
             return;
         }
         const prefs = getPrefs();
@@ -2488,11 +2664,13 @@ async function runImpersonate({ intoComposer = true } = {}) {
     state.isImpersonating = true;
     state.impersonateRaw = '';
     state.streamingText = '';
-    setGenerating(true, 'Impersonating…');
-    renderChatMessages();
+    const requestId = state.replyRequestId = (state.replyRequestId || 0) + 1;
     let generated = '';
     try {
+        setGenerating(true, 'Impersonating…');
+        renderChatMessages();
         generated = await invoke('impersonate_user', {
+            requestId,
             characterFile: isGroup ? null : state.activeChar.file_name,
             groupId: isGroup ? state.activeGroup.id : null,
             chatFile: state.activeChatFile,
@@ -2626,23 +2804,25 @@ function renderQuickMemoryWindow() {
     const activeCount = msgs.filter(m => !m.extra?.is_hidden).length;
     const hiddenCount = msgs.length - activeCount;
 
-    if (msgStatsEl) msgStatsEl.textContent = `${activeCount} active · ${hiddenCount} 👻`;
+    if (msgStatsEl) msgStatsEl.textContent = `${activeCount} active · ${hiddenCount} hidden`;
+    const counter = document.getElementById('rt-qm-count');
+    if (counter) counter.textContent = String(items.length);
     if (sumEl && document.activeElement !== sumEl) {
         sumEl.value = String(state.transcript?.header?.chat_metadata?.summary || '');
     }
 
     if (listEl) {
         if (!items.length) {
-            listEl.innerHTML = `<div class="ccm-muted" style="font-size:0.77rem;padding:6px 4px;text-align:center">No quick memories yet. Add above or highlight text in chat → Memory.</div>`;
+            listEl.innerHTML = `<div class="ccm-muted" style="font-size:0.77rem;padding:6px 4px;text-align:center">Add a memory or select text in the chat.</div>`;
         } else {
             listEl.innerHTML = items.map((m, idx) => `
                 <div class="rt-qm-card ${m.lock_from_compact ? 'rt-qm-locked' : ''}" data-qm-idx="${idx}">
                     <textarea class="rt-qm-card-text" rows="2" data-qm-edit="${idx}" title="Click to edit memory">${esc(m.text)}</textarea>
                     <div class="rt-qm-card-btns">
-                        <button type="button" class="rt-qm-card-btn ${m.lock_from_compact ? 'rt-qm-lock-on' : ''}" data-qm-lock="${idx}" title="${m.lock_from_compact ? 'Protected from ⚡ Compact (click to unlock)' : 'Exclude from ⚡ Compact (preserve verbatim)'}">
+                        <button type="button" class="rt-qm-card-btn ${m.lock_from_compact ? 'rt-qm-lock-on' : ''}" data-qm-lock="${idx}" title="${m.lock_from_compact ? 'Protected from Compact (click to unlock)' : 'Exclude from Compact (preserve verbatim)'}">
                             ${m.lock_from_compact ? UI_ICONS.lock : UI_ICONS.unlock}
                         </button>
-                        <button type="button" class="rt-qm-card-btn rt-qm-del" data-qm-del="${idx}" title="Remove quick memory">✕</button>
+                        <button type="button" class="rt-qm-card-btn rt-qm-del" data-qm-del="${idx}" title="Remove quick memory">${UI_ICONS.trash}</button>
                     </div>
                 </div>
             `).join('');
@@ -2721,29 +2901,35 @@ function initQuickMemoryWindow() {
         win.style.bottom = 'auto';
     };
 
+    const constrain = (left, top) => {
+        const bounds = document.getElementById('sheld')?.getBoundingClientRect();
+        const minX = (bounds?.left || 0) + 10;
+        const maxX = (bounds?.right || window.innerWidth) - win.offsetWidth - 10;
+        const x = Math.max(minX, Math.min(left, maxX));
+        const y = Math.max(10, Math.min(top, window.innerHeight - win.offsetHeight - 10));
+        if (x !== win.offsetLeft || y !== win.offsetTop) applyPos(x, y);
+    };
+    const clampPosition = () => {
+        if (win.offsetWidth && win.offsetHeight) constrain(win.offsetLeft, win.offsetTop);
+    };
     try {
-        const saved = localStorage.getItem('rt_pos_qm_win');
-        if (saved) {
-            const p = JSON.parse(saved);
-            if (typeof p.x === 'number' && typeof p.y === 'number') {
-                applyPos(
-                    Math.min(Math.max(10, p.x), Math.max(10, window.innerWidth - 220)),
-                    Math.min(Math.max(10, p.y), Math.max(10, window.innerHeight - 120)),
-                );
-            }
+        const p = JSON.parse(localStorage.getItem('rt_pos_qm_win'));
+        if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) applyPos(p.x, p.y);
+    } catch { /* Ignore invalid saved positions. */ }
+    new ResizeObserver(clampPosition).observe(win);
+    window.addEventListener('resize', clampPosition);
+    document.getElementById('rt-qm-summary-sec')?.addEventListener('toggle', event => {
+        if (event.target.open) {
+            const body = win.querySelector('.rt-qm-body');
+            body.scrollTop = body.scrollHeight;
         }
-    } catch { /* ignore */ }
+    });
 
     let dragging = false;
     let startX = 0, startY = 0, initL = 0, initT = 0;
     const onMove = (e) => {
         if (!dragging) return;
-        const maxX = Math.max(10, window.innerWidth - Math.min(win.offsetWidth || 420, window.innerWidth - 20) - 10);
-        const maxY = Math.max(10, window.innerHeight - 80);
-        applyPos(
-            Math.min(Math.max(10, initL + (e.clientX - startX)), maxX),
-            Math.min(Math.max(10, initT + (e.clientY - startY)), maxY),
-        );
+        constrain(initL + e.clientX - startX, initT + e.clientY - startY);
     };
     const onUp = () => {
         if (!dragging) return;
@@ -2870,17 +3056,22 @@ function initQuickMemoryWindow() {
             sumTextEl.placeholder = 'Thinking & summarizing…';
         }
         state.summarizeRaw = '';
+        const requestId = state.summaryRequestId = (state.summaryRequestId || 0) + 1;
+        state.summaryOwner = currentChatKey();
         state.isSummarizing = true;
         sumRunBtn.disabled = true;
         sumRunBtn.textContent = 'Summarizing…';
         try {
-            state.transcript = await invoke('summarize_chat', {
+            const updated = await invoke('summarize_chat', {
+                requestId,
                 characterFile: isGroup ? null : state.activeChar.file_name,
                 groupId: isGroup ? state.activeGroup.id : null,
                 chatFile: state.activeChatFile,
                 keepLastN,
                 customPrompt: null,
             });
+            if (state.summaryOwner !== currentChatKey()) return;
+            state.transcript = updated;
             if (sumTextEl) sumTextEl.value = state.transcript?.header?.chat_metadata?.summary || '';
             syncSummaryIndicator();
             renderChatMessages({ preserveScroll: true });
@@ -2889,13 +3080,14 @@ function initQuickMemoryWindow() {
             showToast('Context summarized & older messages hidden 👻');
         } catch (err) {
             showToast(String(err), true);
-            if (sumTextEl && !sumTextEl.value) sumTextEl.value = prevVal;
+            if (sumTextEl && state.summaryOwner === currentChatKey()) sumTextEl.value = prevVal;
         } finally {
+            state.summaryOwner = null;
             state.isSummarizing = false;
             state.summarizeRaw = '';
             if (sumTextEl) sumTextEl.placeholder = 'No story summary yet. Write one manually or click Summarize Context below…';
             sumRunBtn.disabled = false;
-            sumRunBtn.textContent = '✨ Summarize Chat';
+            sumRunBtn.textContent = 'Summarize chat';
         }
     });
 }
@@ -3491,6 +3683,7 @@ function initSelectionQuickMenu() {
 
 let sending = false;
 async function sendMessage() {
+    if(state.modelSwitch) {try{await state.modelSwitch;}catch{return;}}
     if (sending) return;
     const composer = document.getElementById('send_textarea');
     const content = composer.value.trim();
@@ -3546,6 +3739,8 @@ async function sendMessage() {
 //  FULLSCREEN CHARACTER / PERSONA MANAGER (#ccm-fs)
 // ═════════════════════════════════════════════════════════════════
 
+const heartIcon = '<svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 21 3.7 12.7C-2.2 6.4 6.8-1.4 12 5.4c5.2-6.8 14.2 1 8.3 7.3Z"/></svg>';
+
 function buildContainer() {
     if (document.getElementById('ccm-fs')) return;
 
@@ -3555,39 +3750,40 @@ function buildContainer() {
     root.setAttribute('aria-modal', 'true');
     root.innerHTML = `
         <div id="ccm-fs-shell">
-            <div id="ccm-view-grid" class="ccm-view ccm-view-active">
+            <div id="ccm-view-grid" class="ccm-view ccm-view-active rt-characters">
                 <header id="ccm-grid-topbar">
                     <div class="ccm-topbar-left">
                         <div id="ccm-grid-heading" class="ccm-persona-heading">
-                            <span class="ccm-logo-icon" id="ccm-grid-logo">📚</span>
                             <h2 id="ccm-grid-title" class="ccm-heading">Characters</h2>
                             <span id="ccm-grid-count" class="ccm-pill">0</span>
                         </div>
                     </div>
                     <div class="ccm-topbar-right">
-                        <div class="ccm-search-wrap">
-                            <svg class="ccm-si" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
-                                <circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>
-                            </svg>
-                            <input id="ccm-search" type="text" placeholder="Search… (/)" autocomplete="off" spellcheck="false" />
-                            <button id="ccm-search-clear" class="ccm-search-clear" style="display:none">✕</button>
-                        </div>
-                        <button id="ccm-filter-fav" class="ccm-toggle-pill">★ Favorites</button>
-                        <button id="ccm-filter-lore" class="ccm-toggle-pill">📖 Lorebook</button>
-                        <div class="ccm-tag-menu-wrap" id="ccm-tag-menu-wrap">
-                            <button id="ccm-filter-tags-btn" class="ccm-toggle-pill" aria-haspopup="true" aria-expanded="false">🏷️ Tags ▾</button>
-                            <div id="ccm-tag-popover" class="ccm-tag-popover hidden" role="dialog" aria-label="Filter by Tags"></div>
-                        </div>
-                        <select id="ccm-sort">
-                            <option value="az">Name A → Z</option>
-                            <option value="za">Name Z → A</option>
-                            <option value="fav">Favorites First</option>
-                            <option value="recent">Default Order</option>
-                        </select>
-                        <div class="ccm-cols-group" title="Cards per row (2–12)">
-                            <button class="ccm-ibtn" id="ccm-cols-m">−</button>
-                            <span id="ccm-cols-n" class="ccm-cols-lbl"></span>
-                            <button class="ccm-ibtn" id="ccm-cols-p">+</button>
+                        <div class="rt-collection-tools">
+                            <div class="ccm-search-wrap">
+                                <svg class="ccm-si" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
+                                    <circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>
+                                </svg>
+                                <input id="ccm-search" type="text" aria-label="Search collection" placeholder="Search" autocomplete="off" spellcheck="false" />
+                                <button id="ccm-search-clear" class="ccm-search-clear" aria-label="Clear search" style="display:none">×</button>
+                            </div>
+                            <button id="ccm-filter-fav" class="ccm-toggle-pill">${heartIcon} Favorites</button>
+                            <button id="ccm-filter-lore" class="ccm-toggle-pill">${UI_ICONS.lorebook} Lorebook</button>
+                            <div class="ccm-tag-menu-wrap" id="ccm-tag-menu-wrap">
+                                <button id="ccm-filter-tags-btn" class="ccm-toggle-pill" aria-haspopup="true" aria-expanded="false">Tags</button>
+                                <div id="ccm-tag-popover" class="ccm-tag-popover hidden" role="dialog" aria-label="Filter by Tags"></div>
+                            </div>
+                            <select id="ccm-sort" aria-label="Sort collection">
+                                <option value="az">Name A → Z</option>
+                                <option value="za">Name Z → A</option>
+                                <option value="fav">Favorites First</option>
+                                <option value="recent">Default Order</option>
+                            </select>
+                            <div class="ccm-cols-group" title="Cards per row (2–12)">
+                                <button class="ccm-ibtn" aria-label="Fewer columns" id="ccm-cols-m">${glyph("minus")}</button>
+                                <span id="ccm-cols-n" class="ccm-cols-lbl"></span>
+                                <button class="ccm-ibtn" aria-label="More columns" id="ccm-cols-p">${glyph("plus")}</button>
+                            </div>
                         </div>
                         <div class="ccm-action-group" id="ccm-action-group">
                             <button class="ccm-act-btn ccm-act-select" id="ccm-grid-select-btn" title="Select multiple characters">
@@ -3613,8 +3809,8 @@ function buildContainer() {
                         <button id="ccm-bulk-none" class="ccm-btn-xs">Clear</button>
                     </div>
                     <div class="ccm-bulkbar-right">
-                        <button id="ccm-bulk-tag" class="ccm-btn-ghost" disabled>🏷️ Manage Tags</button>
-                        <button id="ccm-bulk-del" class="ccm-btn-ghost ccm-btn-danger-ghost" disabled>🗑️ Delete Selected</button>
+                        <button id="ccm-bulk-tag" class="ccm-btn-ghost" disabled>Manage tags</button>
+                        <button id="ccm-bulk-del" class="ccm-btn-ghost ccm-btn-danger-ghost" disabled>Delete selected</button>
                         <button id="ccm-bulk-done" class="ccm-btn-xs">Done</button>
                     </div>
                 </div>
@@ -3767,6 +3963,10 @@ function wireContainerEvents() {
 
     const stepCols = (delta) => {
         const prefs = getPrefs();
+        if(window.rtBrowserClient && innerWidth<=760){
+            localStorage.setItem('rt-mobile-columns',Math.max(2,Math.min(4,gridColumns()+delta)));
+            applyCols();renderGrid();return;
+        }
         const next = Math.max(2, Math.min(12, (prefs.columns || 4) + delta));
         if (next === prefs.columns) return;
         prefs.columns = next;
@@ -4268,6 +4468,7 @@ function showCommands() {
 }
 
 function onKeyDown(e) {
+    if (document.querySelector('.rt-sheet[open], .rt-actions')) return;
     if (document.getElementById('rt-commands')?.open) return;
     if ((e.ctrlKey || e.metaKey) && e.key?.toLowerCase() === 'k') {
         e.preventDefault();
@@ -4462,6 +4663,7 @@ function closeManager() {
 
 function switchGridMode(mode, rerender = true) {
     state.gridMode = mode;
+    document.getElementById('ccm-view-grid').classList.toggle('rt-characters', mode === MODE.CHARS);
     const isPersona = mode === MODE.PERSONAS;
     const isGroup = mode === MODE.GROUPS;
     const isChars = mode === MODE.CHARS;
@@ -4471,7 +4673,6 @@ function switchGridMode(mode, rerender = true) {
         document.getElementById('ccm-tag-popover')?.classList.add('hidden');
         document.getElementById('ccm-filter-tags-btn')?.setAttribute('aria-expanded', 'false');
     }
-    document.getElementById('ccm-grid-logo').textContent = isPersona ? '🎭' : (isGroup ? '👥' : '📚');
     document.getElementById('ccm-grid-title').textContent = isPersona ? 'Personas' : (isGroup ? 'Groups' : 'Characters');
     document.getElementById('ccm-filter-lore').style.display = isChars ? '' : 'none';
     document.getElementById('ccm-tag-menu-wrap').style.display = isChars ? '' : 'none';
@@ -4552,9 +4753,14 @@ function goToPersonaDetail(avatarId, { skipHistory = false } = {}) {
     renderPersonaDetail();
 }
 
+function gridColumns(prefs=getPrefs()){
+    return window.rtBrowserClient && innerWidth<=760
+        ? Math.min(innerWidth<370?2:innerWidth<540?3:4, Number(localStorage.getItem('rt-mobile-columns'))||3)
+        : prefs.columns || 4;
+}
 function applyCols() {
     const g = document.getElementById('ccm-grid');
-    const cols = getPrefs().columns || 4;
+    const cols = gridColumns();
     if (g) {
         g.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
         g.classList.toggle('ccm-grid-dense', cols >= 7);
@@ -4579,7 +4785,7 @@ function updateGridBulkBar() {
     const delBtn = document.getElementById('ccm-bulk-del');
     const tagBtn = document.getElementById('ccm-bulk-tag');
     delBtn.disabled = count === 0;
-    delBtn.textContent = count > 0 ? `🗑️ Delete (${count})` : '🗑️ Delete Selected';
+    delBtn.textContent = count > 0 ? `Delete (${count})` : 'Delete selected';
     tagBtn.disabled = count === 0;
 }
 
@@ -4611,8 +4817,8 @@ function renderTagbar() {
     toggleBtn.classList.toggle('ccm-toggle-on', hasFilters || isPopOpen);
     toggleBtn.classList.toggle('ccm-toggle-has-exc', excluded.length > 0);
     toggleBtn.textContent = hasFilters
-        ? `🏷️ Tags · ${[selected.length ? `${selected.length} ✓` : '', excluded.length ? `${excluded.length} ✕` : ''].filter(Boolean).join(' · ')} ▾`
-        : `🏷️ Tags (${tags.length}) ▾`;
+        ? `Tags · ${selected.length + excluded.length}`
+        : 'Tags';
 
     // Render compact active-only strip below topbar (hidden when no active filters)
     if (!hasFilters) {
@@ -4754,7 +4960,7 @@ const gridView = {
 
 function charCardContext(char) {
     const prefs = getPrefs();
-    const cols = prefs.columns || 4;
+    const cols = gridColumns(prefs);
     const compactMeta = cols >= 10;
     const tags = compactMeta ? [] : getCharTags(char, gridView.ctx?.tagById || null).slice(0, 3);
     const rawDesc = char.description || char.personality || char.first_mes || '';
@@ -4784,13 +4990,13 @@ function applyCharCardContent(el, char, ctx) {
             <img class="ccm-card-img" src="${char.avatar_data_url}" alt="${esc(char.name)}" loading="lazy" decoding="async" draggable="false" />
             <div class="ccm-card-grad"></div>
             ${ctx.isActive ? '<span class="ccm-badge">Active</span>' : ''}
-            ${(char.has_lorebook || char.linked_world) ? '<span class="ccm-badge-lore" title="Has Lorebook">📖</span>' : ''}
+            ${(char.has_lorebook || char.linked_world) ? `<span class="ccm-badge-lore" title="Has Lorebook">${UI_ICONS.lorebook}</span>` : ''}
             ${state.gridSelectMode
                 ? `<span class="ccm-select-check ${ctx.isSel ? 'ccm-select-checked' : ''}">${ctx.isSel ? '✓' : ''}</span>`
                 : `<div class="ccm-card-actions">
-                       <button class="ccm-card-fav ${char.fav ? 'ccm-fav-on' : ''}" title="${char.fav ? 'Unfavorite' : 'Favorite'}">★</button>
-                       <button class="ccm-card-act ccm-card-quick-edit" title="Edit character">✎</button>
-                       <button class="ccm-card-act ccm-card-act-del ccm-card-quick-del" title="Delete character">🗑️</button>
+                       <button class="ccm-card-fav ${char.fav ? 'ccm-fav-on' : ''}" aria-pressed="${!!char.fav}" title="${char.fav ? 'Unfavorite' : 'Favorite'}">${heartIcon}</button>
+                       <button class="ccm-card-act ccm-card-quick-edit" title="Edit character">${UI_ICONS.edit}</button>
+                       <button class="ccm-card-act ccm-card-act-del ccm-card-quick-del" title="Delete character">${UI_ICONS.trash}</button>
                    </div>`}
         </div>
         <div class="ccm-card-info">
@@ -4991,7 +5197,7 @@ function renderGrid() {
             grid.innerHTML = `<div class="ccm-empty"><p>No personas</p></div>`;
             return;
         }
-        const compact = (prefs.columns || 4) >= 10;
+        const compact = gridColumns(prefs) >= 10;
         const frag = document.createDocumentFragment();
         for (const p of list) {
             const customColor = getPersonaColorOverride(p.avatar_id);
@@ -5037,7 +5243,7 @@ function renderGrid() {
     }
 
     const scroller = document.getElementById('ccm-grid-scroll');
-    const cols = prefs.columns || 4;
+    const cols = gridColumns(prefs);
     if (gridView.rowHCols !== cols) {
         gridView.rowH = 0;
         gridView.rowHCols = cols;
@@ -5380,6 +5586,7 @@ function renderChatsTab(panel) {
                     ${!state.detailChatSelectMode ? `
                     <div class="ccm-chat-actions">
                         <button class="ccm-btn-sm ccm-btn-continue">Continue</button>
+                        <button class="ccm-btn-sm arc-action" title="Archive chat" aria-label="Archive chat">${boxIcon}</button>
                         <button class="ccm-btn-sm ccm-btn-rename" title="Name chat session">✎</button>
                         <button class="ccm-btn-sm ccm-btn-delete" title="Delete">🗑️</button>
                     </div>` : ''}
@@ -5407,6 +5614,7 @@ function renderChatsTab(panel) {
                     <button id="ccm-det-sel-toggle" class="ccm-toggle-pill ${state.detailChatSelectMode ? 'ccm-toggle-on' : ''}">☑️ ${state.detailChatSelectMode ? 'Done' : 'Select'}</button>
                     ${state.detailChatSelectMode ? `
                         <button id="ccm-det-sel-all" class="ccm-btn-ghost">All</button>
+                        <button id="ccm-det-archive" class="ccm-btn-secondary" ${state.detailSelectedChats.size ? '' : 'disabled'}>Archive</button>
                         <button id="ccm-det-del-sel" class="ccm-btn-danger ccm-btn-sm-pad" ${state.detailSelectedChats.size === 0 ? 'disabled' : ''}>🗑️ Delete (${state.detailSelectedChats.size})</button>
                     ` : ''}
                 ` : ''}
@@ -5436,6 +5644,8 @@ function renderChatsTab(panel) {
         state.charChats.forEach(c => state.detailSelectedChats.add(c.file_name));
         renderDetailTabPanel();
     });
+    document.getElementById('ccm-det-archive')?.addEventListener('click', () =>
+        archiveSessions([...state.detailSelectedChats].map(file=>({file,owner:char.file_name,group:false}))));
     document.getElementById('ccm-det-del-sel')?.addEventListener('click', async () => {
         const items = Array.from(state.detailSelectedChats).map(file_name => ({ character_file: char.file_name, file_name }));
         await invoke('delete_multiple_chats', { items });
@@ -5478,6 +5688,7 @@ function renderChatsTab(panel) {
                 const delBtn = document.getElementById('ccm-det-del-sel');
                 delBtn.textContent = `🗑️ Delete (${state.detailSelectedChats.size})`;
                 delBtn.disabled = state.detailSelectedChats.size === 0;
+                document.getElementById('ccm-det-archive').disabled=delBtn.disabled;
             });
             return;
         }
@@ -5485,6 +5696,10 @@ function renderChatsTab(panel) {
             e.stopPropagation();
             openChatSession(char.file_name, fn);
         });
+        row.querySelector('.arc-action').onclick = e => {
+            e.stopPropagation();
+            archiveSessions([{owner:char.file_name,group:false,file:fn}]);
+        };
         row.querySelector('.ccm-btn-rename').addEventListener('click', (e) => {
             e.stopPropagation();
             showRenameChatDialog(fn, char);
@@ -7220,6 +7435,81 @@ async function refreshCharacters() {
     state.characters = internCollectionAvatars(await invoke('list_characters'), 'file_name', 'char');
     await ensureEmbeddedCardTags(false);
 }
+// Refresh shared data in place. Navigation, drafts and open editors belong to this window.
+function watchSharedData(){
+    let pending=false, applying=false;
+    async function refresh(){
+        pending=true;
+        if(applying)return;
+        applying=true;
+        try{
+            while(pending){
+                if(archiveBusy()||state.editMode||document.querySelector('.ccm-field-edit,dialog[open]')){
+                    await new Promise(resolve=>setTimeout(resolve,400));continue;
+                }
+                pending=false;
+                const key=currentChatKey(), groupId=state.activeGroup?.id, characterFile=state.activeChar?.file_name, chatFile=state.activeChatFile;
+                const [characters,people,groups,worlds,ui,settings,formatting]=await Promise.all(
+                    ['list_characters','list_personas','list_groups','list_worlds','get_ui_state','get_settings','get_formatting'].map(cmd=>invoke(cmd)));
+                if(key!==currentChatKey()||archiveBusy()||state.editMode){pending=true;continue;}
+                state.characters=internCollectionAvatars(characters,'file_name','char');
+                state.personas=internCollectionAvatars(people,'avatar_id','persona');
+                Object.assign(state,{groups,worlds,uiState:ui,settings,formatting});
+                clearBackgroundsCache();
+                applyTheme(settings.theme);
+                if(!document.activeElement?.closest('.drawer-content'))syncPanelsFromState();
+                if(document.querySelector('#Backgrounds:not(.closedDrawer)'))await refreshBackgroundsDrawer();
+                applyFeatureVisibility();
+                syncTopbarPersonaSelector();
+                updateSidebarState();
+                if(document.getElementById('ccm-fs')?.classList.contains('ccm-open')){
+                    applyCols();
+                    if(state.currentView===VIEW.GRID){renderTagbar();renderGrid();}
+                    else if(state.currentView===VIEW.DETAIL){
+                        state.selectedChar=state.characters.find(c=>c.file_name===state.selectedChar?.file_name);
+                        if(state.selectedChar)renderDetailView();else goToGrid();
+                    }else if(state.currentView===VIEW.PERSONA_DETAIL){
+                        if(state.personas.some(p=>p.avatar_id===state.selectedPersonaId))renderPersonaDetail();else goToGrid();
+                    }
+                }
+                if(!chatFile){
+                    const archive=document.querySelector('.arc-view');
+                    if(archive)await archive.refreshShared?.();
+                    else if(!document.querySelector('.arc-reader')){
+                        const root=document.getElementById('ccm-main-menu');
+                        const pos=root?.scrollTop;
+                        const groups=[...document.querySelectorAll('.arc-group-list')].map(el=>el.open);
+                        await renderMainMenu();
+                        document.querySelectorAll('.arc-group-list').forEach((el,i)=>{el.open=!!groups[i];});
+                        if(root)root.scrollTop=pos;
+                    }
+                    continue;
+                }
+                const owner=groupId?groups.find(g=>g.id===groupId):state.characters.find(c=>c.file_name===characterFile);
+                if(!owner){closeActiveChat({recordHistory:false});continue;}
+                let transcript;
+                try{transcript=await invoke(groupId?'load_group_chat':'load_chat',{groupId,characterFile,chatFile});}
+                catch(error){
+                    if(key===currentChatKey() && /not found|no such file|os error 2\b|no se puede encontrar/i.test(String(error)))closeActiveChat({recordHistory:false});
+                    else throw error;
+                    continue;
+                }
+                if(key!==currentChatKey()||archiveBusy()||document.querySelector('.ccm-field-edit')){pending=true;continue;}
+                if(groupId)state.activeGroup=owner;
+                else {state.activeChar=owner;document.getElementById('rt-chat-avatar').src=owner.avatar_data_url;}
+                document.getElementById('rt-chat-char-name').textContent=owner.name;
+                state.transcript=transcript;
+                syncChatShellVisibility();
+                renderChatMessages({preserveScroll:true});
+                await applyActiveCharacterBackground();
+                await refreshTokenCounter();
+            }
+        }catch(error){console.warn('Shared update failed',error);setTimeout(refresh,3000);}
+        finally{applying=false;}
+    }
+    if(window.rtBrowserClient)window.watchRusty(refresh);
+    else listen('rt-web-change',refresh);
+}
 async function reloadAllState({ resetChat = false } = {}) {
     if (resetChat && state.activeChatFile) {
         closeActiveChat();
@@ -7390,12 +7680,29 @@ async function bootstrap() {
         esc,
     });
 
+    bindModelIcons(() => getPrefs()?.model_icons);
+    bindSideCharacters(state,invoke,currentChatKey,()=>archiveBusy()||sending||state.modelSwitch,showToast);
+    bindNotebook(state,invoke,currentChatKey,()=>archiveBusy()||sending||state.modelSwitch,showToast);
+    document.addEventListener('contextmenu', e=>{
+        const card=e.target.closest('.ccm-card[data-file]');
+        const heart=card?.querySelector('.ccm-card-fav');
+        if(!heart || state.gridSelectMode) return;
+        popup(e,[
+            [heart.classList.contains('ccm-fav-on')?'Unfavorite':'Favorite','heart',()=>heart.click()],
+            ['Edit character','edit',()=>card.querySelector('.ccm-card-quick-edit').click()],
+            ['Delete character','trash',()=>card.querySelector('.ccm-card-quick-del').click()]
+        ],showToast);
+    });
+    useModelEndpoint(state.settings);
     initStPanels({
         getSettings: () => state.settings,
         setSettings: (next) => { state.settings = next; },
         getFormatting: () => state.formatting,
         setFormatting: (next) => { state.formatting = next; },
         isGenerating: () => state.isGenerating,
+        archiveBusy:()=>archiveBusy()||sending,
+        switching:()=>state.modelSwitch,
+        setSwitch:pending=>{state.modelSwitch=pending;},
         getPreviewCharacterFile: () => state.activeChar?.file_name || state.activeGroup?.members?.[0] || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
         getActiveGroupId: () => state.activeGroup?.id || null,
         getActiveChatFile: () => state.activeChatFile,
@@ -7450,6 +7757,9 @@ async function bootstrap() {
     syncPanelsFromState();
 
     initUiRework({
+        saveUiState:persistUiState,
+        getPersonas:()=>state.personas,
+        openPersona:id=>{openManager(MODE.PERSONAS,{skipGrid:true});goToPersonaDetail(id);},
         getPrefs,
         getCharacters: () => state.characters,
         getGroups: () => state.groups,
@@ -7466,7 +7776,9 @@ async function bootstrap() {
         closeAllDrawers,
         toggleDrawer,
         openCharDetail: (char) => { openManager(MODE.CHARS, { skipGrid: true }); goToDetail(char, { skipHistory: true }); },
-        openNewChatForChar: (char) => onNewChat(char),
+        archiveBusy, onArchived, appendArchiveMessages,
+        getCollectionName: file => getPrefs().chat_collection_names?.[file] || '',
+        setCollectionName: saveCollectionName,
         selectAndOpenChat: openChatSession,
         openGroupSession,
         openGroupEditor: openGroupEditorModal,
@@ -7560,6 +7872,13 @@ async function bootstrap() {
         closeForkPopover();
         forkCurrentChat(null);
     });
+    const archiveCurrent = document.getElementById('rt-archive-current');
+    archiveCurrent.innerHTML = boxIcon + '<strong>Archive chat</strong>';
+    archiveCurrent.onclick = () => {
+        closeForkPopover();
+        if (state.activeChatFile) archiveSessions([{file:state.activeChatFile,group:Boolean(state.activeGroup),
+            owner:state.activeGroup?.id || state.activeChar?.file_name}]);
+    };
     document.getElementById('rt-wipe-continue-btn')?.addEventListener('click', () => {
         closeForkPopover();
         wipeAndContinueCurrentChat();
@@ -7713,13 +8032,13 @@ async function bootstrap() {
     });
 
     await listen('llm-delta', (event) => {
-        if (!generationHere()) return;
+        if (!generationHere() || state.isImpersonating || event.payload.request_id !== state.replyRequestId) return;
         state.streamingText += event.payload.delta;
         scheduleStreamRender();
     });
 
     await listen('impersonate-delta', (event) => {
-        if (!state.isImpersonating || !generationHere()) return;
+        if (!state.isImpersonating || !generationHere() || event.payload.request_id !== state.replyRequestId) return;
         state.impersonateRaw += event.payload.delta;
         const clean = stripThinkingTags(state.impersonateRaw);
         state.streamingText = clean;
@@ -7733,7 +8052,8 @@ async function bootstrap() {
     });
 
     await listen('summarize-delta', (event) => {
-        if (!state.isSummarizing) return;
+        if (!state.isSummarizing || event.payload.request_id !== state.summaryRequestId ||
+            state.summaryOwner !== currentChatKey()) return;
         state.summarizeRaw += event.payload.delta;
         const sumEl = document.getElementById('rt-qm-sum-text');
         if (sumEl) {
@@ -7760,6 +8080,16 @@ async function bootstrap() {
     setInterval(updateChatClock, 1000);
     await applyActiveCharacterBackground();
     await refreshTokenCounter();
+    watchSharedData();
+    if(window.rtBrowserClient){
+        let width=innerWidth;
+        window.addEventListener('resize',()=>{
+            if(width===innerWidth)return;
+            width=innerWidth;
+            applyCols();
+            if(state.currentView===VIEW.GRID && document.querySelector('#ccm-fs.ccm-open'))renderGrid();
+        });
+    }
     setBoot(100, 'Ready');
     window.__TAURI__.event.emit?.('rt-ui-ready').catch(() => {});
     bootEl?.classList.add('rt-boot-done');

@@ -1,3 +1,4 @@
+import {popup,ask,glyph} from './actions.js';
 /**
  * ═══════════════════════════════════════════════════════════════════
  *  UI Layout & Navigation Module
@@ -8,7 +9,10 @@
  * ═══════════════════════════════════════════════════════════════════
  */
 
-const { invoke } = window.__TAURI__.core;
+import { archiveDialog, boxIcon, openArchive } from './archive.js';
+import { UI_ICONS } from './icons.js';
+
+const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 
 let deps = {};
 let sidebarHideTimer = null;
@@ -264,13 +268,58 @@ export function updateSidebarState() {
 
 // ─── Reworked Main Menu (#ccm-main-menu) ─────────────────────────
 
+function renameCollection(entry, refresh) {
+    deps.showDialog(`
+        <form id="rt-collection-form" class="ccm-dlg-content">
+            <h3>Rename collection</h3>
+            <input class="ccm-field-input" aria-label="Collection name" maxlength="100" style="margin:16px 0 6px"
+                placeholder="${deps.esc(entry.character_name)}" value="${deps.esc(deps.getCollectionName(entry.character_file))}" />
+            <p class="ccm-muted">Leave blank to use the character’s name.</p>
+            <div class="ccm-dlg-actions">
+                <button type="button" class="ccm-btn-secondary">Cancel</button>
+                <button type="submit" class="ccm-btn-primary">Save</button>
+            </div>
+        </form>
+    `);
+    const form = document.getElementById('rt-collection-form');
+    const input = form.querySelector('input');
+    const save = form.querySelector('[type=submit]');
+    form.querySelector('[type=button]').onclick = deps.closeDialog;
+    form.onsubmit = async event => {
+        event.preventDefault();
+        if (save.disabled) return;
+        save.disabled = true;
+        try {
+            await deps.setCollectionName(entry.character_file, input.value);
+        } catch {
+            save.disabled = false;
+            deps.showToast('Could not save the collection name.', true);
+            return;
+        }
+        if (form.isConnected) deps.closeDialog();
+        refresh();
+    };
+    input.focus();
+    input.select();
+}
+
 export async function renderMainMenu() {
     const chatEl = document.getElementById('chat');
     if (!chatEl || !deps.isOnWelcomeScreen?.()) return;
 
-    const recentRaw = await invoke('list_all_recent_chats');
-    if (!deps.isOnWelcomeScreen?.()) return;
-
+    const activeView = () => chatEl.querySelector?.('.arc-view, .arc-reader');
+    const initialView = activeView();
+    let recentRaw, groupRows;
+    try {
+        recentRaw = await invoke('list_all_recent_chats');
+        if (!deps.isOnWelcomeScreen?.()) return;
+        groupRows = deps.getGroups?.()?.length ? await invoke('list_group_sessions') : [];
+    } catch (err) {
+        deps.showToast('Could not load recent chats. ' + err, true);
+        return;
+    }
+    if (!deps.isOnWelcomeScreen?.() || activeView() !== initialView) return;
+    const groupData = new Map(groupRows.map(g => [g.id, g]));
     const groupsMap = new Map();
     for (const item of recentRaw) {
         if (!groupsMap.has(item.character_file)) {
@@ -291,40 +340,45 @@ export async function renderMainMenu() {
         chatEl.innerHTML = '';
         root = document.createElement('section');
         root.id = 'ccm-main-menu';
+        let hideScrollbar;
+        root.addEventListener('scroll', () => {
+            root.classList.add('rt-scrolling');
+            clearTimeout(hideScrollbar);
+            hideScrollbar = setTimeout(() => root.classList.remove('rt-scrolling'), 850);
+        }, { passive: true });
         chatEl.prepend(root);
+        chatEl.scrollTop = 0;
     }
 
     const prevSearch = document.getElementById('ccm-mm-search')?.value || '';
 
+    const library = deps.getCharacters?.() || [];
     root.innerHTML = `
         <header class="ccm-mm-header">
             <div class="ccm-mm-brand">
-                <img src="icon.png" alt="RustyTavern" class="ccm-mm-logo" style="width:36px;height:36px;object-fit:contain;border-radius:8px;flex-shrink:0" />
-                <div class="ccm-mm-titleblock">
-                    <h2>Recent Conversations</h2>
-                    <span class="ccm-muted">${grouped.length} character${grouped.length === 1 ? '' : 's'} with saved chats</span>
-                </div>
-                <div class="ccm-mm-bulkbar">
-                    <button type="button" id="ccm-mm-select-toggle" class="ccm-toggle-pill ${selectMode ? 'ccm-toggle-on' : ''}">
-                        ${selectMode ? '✕ Cancel Select' : 'Select Chats'}
-                    </button>
-                </div>
+                <img src="icon.png" alt="" class="ccm-mm-logo" />
+                <h2>Home</h2>
             </div>
-        </header>
-
-        <div class="ccm-mm-toolbar">
             <div class="ccm-search-wrap ccm-mm-searchwrap">
                 <svg class="ccm-si" viewBox="0 0 24 24" width="15" height="15" fill="none"
                      stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
                     <circle cx="11" cy="11" r="7"/><line x1="16.5" y1="16.5" x2="21" y2="21"/>
                 </svg>
-                <input id="ccm-mm-search" type="text" value="${deps.esc(prevSearch)}" placeholder="Filter characters or chats…" autocomplete="off" spellcheck="false" />
+                <input id="ccm-mm-search" type="text" value="${deps.esc(prevSearch)}" placeholder="Search conversations" aria-label="Search characters, groups and chats" autocomplete="off" spellcheck="false" />
             </div>
 
+            <button type="button" id="rt-archive-open" class="ccm-btn-ghost" aria-label="Archived chats" title="Archived chats">${boxIcon} Archive</button>
+            <button type="button" id="ccm-mm-select-toggle" class="ccm-toggle-pill" aria-pressed="${selectMode}">
+                ${selectMode ? 'Cancel' : 'Select'}
+            </button>
+        </header>
+        <div class="ccm-mm-toolbar">
+            <h3>Conversations</h3>
             ${selectMode ? `
                 <div class="ccm-mm-selectbar">
                     <span class="ccm-mm-selcount">${selectedChats.size} selected</span>
                     <button type="button" id="ccm-mm-select-clear" class="ccm-btn-ghost" ${selectedChats.size === 0 ? 'disabled' : ''}>Clear</button>
+                    <button type="button" id="rt-archive-bulk" class="ccm-btn-secondary" disabled>Archive</button>
                     <button type="button" id="ccm-mm-bulk-del" class="ccm-btn-danger ccm-btn-sm-pad" ${selectedChats.size === 0 ? 'disabled' : ''}>
                         Delete (${selectedChats.size})
                     </button>
@@ -335,14 +389,143 @@ export async function renderMainMenu() {
         <div id="ccm-mm-hubs" class="ccm-mm-hubs ${selectMode ? 'ccm-mm-selecting' : ''}"></div>
     `;
 
+    const sessionFor = k => {
+        const {character_file:owner,file_name:file}=parseKey(k);
+        return {owner,file,group:owner.endsWith('.json')};
+    };
+    const archive = (sessions, collection = '') => archiveDialog(deps,sessions,async () => {
+        selectedChats.clear();
+        selectMode=false;
+        if (deps.isOnWelcomeScreen() && !root.querySelector('.arc-view,.arc-reader')) await renderMainMenu();
+    }, collection);
+    const archiveButton = '<button type="button" class="ccm-btn-sm arc-collection" title="Archive collection" aria-label="Archive collection">' + boxIcon + '</button>';
+    const starred=new Set(deps.getPrefs().starred_chats||[]);
+    const ordered=(owner,chats)=>[...chats].sort((a,b)=>
+        Number(starred.has(keyFor(owner,b.file_name)))-Number(starred.has(keyFor(owner,a.file_name))));
+    function participants(host,chats){
+        const people=deps.getPersonas(), seen=new Set();
+        const strip=document.createElement('div');
+        strip.className='rt-people';
+        for(const [id,name] of chats.flatMap(c=>c.participants||[])){
+            const candidates=people.filter(p=>id?p.avatar_id===id:p.name===name);
+            const person=candidates.length===1?candidates[0]:null;
+            const key=person?.avatar_id||id||name;
+            if(!key||seen.has(key))continue;
+            seen.add(key);
+            const chip=document.createElement('button');
+            chip.type='button';
+            if(person?.avatar_data_url) {
+                const img=document.createElement('img');
+                img.src=person.avatar_data_url;
+                img.alt='';
+                chip.append(img);
+            }
+            const label=person?.name||name||id;
+            if(!chip.childElementCount) chip.textContent=Array.from(label)[0].toUpperCase();
+            chip.setAttribute('aria-label',label+' · Persona');
+            chip.title=label+' · '+(person?'View Persona':'Persona unavailable');
+            chip.disabled=!person;
+            chip.onclick=e=>{e.stopPropagation();deps.openPersona(person.avatar_id);};
+            strip.append(chip);
+        }
+        if(deps.getPrefs().show_side_characters!==false){
+            const cast=new Map();
+            for(const [name,photo] of chats.flatMap(c=>c.cast||[])){
+                const key=name.trim().toLowerCase();
+                if(key && (!cast.has(key)||!cast.get(key).photo))cast.set(key,{name,photo});
+            }
+            for(const {name,photo} of cast.values()){
+                const b=document.createElement('button');
+                b.type='button';
+                b.className='rt-extra';
+                b.title=name+' · Side Character';
+                b.setAttribute('aria-label',b.title);
+                b.textContent=Array.from(name)[0].toUpperCase();
+                if(photo?.startsWith('data:image/jpeg;base64,')){
+                    const img=new Image();
+                    img.alt='';
+                    img.src=photo;
+                    b.replaceChildren(img);
+                }
+                b.onclick=e=>{e.stopPropagation();b.classList.toggle('named');};
+                b.dataset.name=name;
+                strip.append(b);
+            }
+        }
+        if(strip.childElementCount)host.append(strip);
+    }
+    function chatActions(row,k,chat,collection){
+        const session=sessionFor(k), favorite=starred.has(k);
+        const toggle=async()=>{
+            const prefs=deps.getPrefs(), previous=prefs.starred_chats;
+            if(favorite)starred.delete(k);else starred.add(k);
+            prefs.starred_chats=[...starred];
+            try{await deps.saveUiState();}
+            catch(error){
+                prefs.starred_chats=previous;
+                if(favorite)starred.add(k);else starred.delete(k);
+                throw error;
+            }
+            renderHubs(root.querySelector('#ccm-mm-search')?.value||'');
+        };
+        const manage=async action=>{
+            if(deps.archiveBusy())return;
+            const label=chat.title||chat.file_name;
+            const title=action==='rename'?await ask('Rename chat','Save',chat.title||''):undefined;
+            if(title===null || action==='delete' && await ask('Permanently delete '+label+'?', 'Delete')===null)return;
+            await invoke('manage_session',{session,action,title,archived:false});
+            if(action==='delete'&&favorite){
+                starred.delete(k);
+                deps.getPrefs().starred_chats=[...starred];
+                await deps.saveUiState();
+            }
+            await renderMainMenu();
+        };
+        for(const [selector,action] of [['.ccm-mm-renamechat','rename'],['.ccm-mm-delchat','delete']]){
+            const button=row.querySelector(selector);
+            if(button)button.onclick=()=>manage(action).catch(err=>deps.showToast(String(err),true));
+        }
+        const heart=document.createElement('button');
+        heart.className='rt-star';
+        heart.title=(favorite?'Unfavorite ':'Favorite ')+(chat.title||chat.file_name);
+        heart.setAttribute('aria-label',heart.title);
+        heart.setAttribute('aria-pressed',favorite);
+        heart.innerHTML=glyph('heart');
+        heart.onclick=e=>{e.stopPropagation();toggle().catch(err=>deps.showToast(String(err),true));};
+        (row.querySelector('.ccm-mm-hub-head-actions,.ccm-mm-chat-btns')||row).append(heart);
+        row.oncontextmenu=e=>popup(e,[
+            [favorite?'Remove favorite':'Favorite chat','heart',toggle],
+            ['Rename chat','edit',()=>manage('rename')],
+            ['Duplicate chat','copy',()=>manage('duplicate')],
+            ['Archive chat','archive',()=>archive([session])],
+            collection && ['Archive collection','archive',()=>collection.click()],
+            ['Delete chat','trash',()=>manage('delete')]
+        ],deps.showToast);
+    }
+    function bindArchive(card, owner, group, chats, name) {
+        if(!selectMode && chats.length){
+            card.dataset.star=Number(starred.has(keyFor(owner,chats[0].file_name)));
+            const head=card.querySelector('.ccm-mm-hub-head');
+            chatActions(head,keyFor(owner,chats[0].file_name),chats[0],head.querySelector('.arc-collection'));
+            participants(head.querySelector('.ccm-mm-hub-head-actions'),chats);
+        }
+        card.querySelector('.arc-collection')?.addEventListener('click', event => {
+            event.stopPropagation();
+            archive(chats.map(c => ({owner,group,file:c.file_name})), name || owner);
+        });
+    }
+    root.querySelector('#rt-archive-open').onclick = () => openArchive(root,deps,renderMainMenu);
+    const bulk = root.querySelector('#rt-archive-bulk');
+    if (bulk) bulk.onclick = () => archive([...selectedChats].map(sessionFor));
     const updateBulkControls = () => {
+        if(bulk) bulk.disabled = !selectedChats.size;
         const delBtn = document.getElementById('ccm-mm-bulk-del');
         const clrBtn = document.getElementById('ccm-mm-select-clear');
         const cntEl = document.querySelector('.ccm-mm-selcount');
         if (cntEl) cntEl.textContent = `${selectedChats.size} selected`;
         if (delBtn) {
             delBtn.textContent = `Delete (${selectedChats.size})`;
-            delBtn.disabled = selectedChats.size === 0;
+            delBtn.disabled = !selectedChats.size || [...selectedChats].some(k=>sessionFor(k).group);
         }
         if (clrBtn) clrBtn.disabled = selectedChats.size === 0;
     };
@@ -351,45 +534,27 @@ export async function renderMainMenu() {
         const hubsEl = document.getElementById('ccm-mm-hubs');
         if (!hubsEl) return;
         const lq = query.trim().toLowerCase();
-        const characters = deps.getCharacters?.() || [];
-
+        const characters = library;
         const filtered = grouped.filter(g => {
             if (!lq) return true;
+            if (deps.getCollectionName(g.character_file).toLowerCase().includes(lq)) return true;
             if (g.character_name.toLowerCase().includes(lq)) return true;
             return g.chats.some(ch => (ch.title || '').toLowerCase().includes(lq) || ch.file_name.toLowerCase().includes(lq) || ch.preview.toLowerCase().includes(lq));
         });
-        const groupsList = (deps.getGroups?.() || []).filter(g => !lq || g.name.toLowerCase().includes(lq));
+        const groupsList = (deps.getGroups?.() || []).filter(g => {
+            const data = groupData.get(g.id);
+            if (!data?.chats.length && (data?.has_archived || selectMode)) return false;
+            return !lq || g.name.toLowerCase().includes(lq) || data?.chats.some(c => (c.title || c.file_name).toLowerCase().includes(lq));
+        });
 
         if (!filtered.length && !groupsList.length) {
-            const quickCards = !grouped.length && characters.length
-                ? `<div class="rt-mm-quickstart">
-                    ${characters.slice(0, 6).map(ch => `
-                        <article class="ccm-card ccm-card-ov rt-mm-quickcard" data-file="${deps.esc(ch.file_name)}">
-                            <div class="ccm-card-img-w">
-                                <img class="ccm-card-img" src="${ch.avatar_data_url}" alt="${deps.esc(ch.name)}" />
-                                <div class="ccm-card-grad"></div>
-                            </div>
-                            <div class="ccm-card-info">
-                                <h3 class="ccm-card-name">${deps.esc(ch.name)}</h3>
-                                <p class="ccm-card-desc">${deps.esc(deps.truncate(deps.substituteMacros?.(ch.description || ch.personality || ch.first_mes, ch.name) || '', 80))}</p>
-                            </div>
-                        </article>`).join('')}
-                   </div>`
-                : '';
             hubsEl.innerHTML = `
                 <div class="ccm-empty-box" style="grid-column:1/-1">
                     <p>${grouped.length ? 'No matches' : 'No recent chats'}</p>
                     <button type="button" id="ccm-mm-empty-chars" class="ccm-btn-primary">Open Character Manager</button>
-                    ${quickCards}
                 </div>
             `;
             document.getElementById('ccm-mm-empty-chars')?.addEventListener('click', () => deps.openManager('chars'));
-            hubsEl.querySelectorAll('.rt-mm-quickcard').forEach(card => {
-                card.addEventListener('click', () => {
-                    const ch = characters.find(x => x.file_name === card.dataset.file);
-                    if (ch) deps.openNewChatForChar(ch);
-                });
-            });
             return;
         }
 
@@ -397,7 +562,7 @@ export async function renderMainMenu() {
         for (const grp of groupsList) {
             const members = (grp.members || []).map(mf => characters.find(c => c.file_name === mf)).filter(Boolean);
             const gCard = document.createElement('div');
-            gCard.className = 'ccm-mm-hub';
+            gCard.className = 'ccm-mm-hub rt-home-group';
             gCard.innerHTML = `
                 <div class="ccm-mm-hub-head" role="button" tabindex="0">
                     <div class="ccm-mm-hub-portrait">
@@ -413,8 +578,9 @@ export async function renderMainMenu() {
                         </div>
                         <p class="ccm-mm-hub-preview">${deps.esc(members.map(m => m.name).join(', ') || 'Group Chat')}</p>
                         <div class="ccm-mm-hub-head-actions">
-                            <button type="button" class="ccm-btn-sm ccm-btn-continue rt-mm-grp-open">Continue Group</button>
+                            <button type="button" class="ccm-btn-sm ccm-btn-continue rt-mm-grp-open">Continue</button>
                             <button type="button" class="ccm-btn-sm rt-mm-grp-edit">Edit</button>
+                            ${!selectMode && groupData.get(grp.id)?.chats.length ? archiveButton : ""}
                         </div>
                     </div>
                 </div>
@@ -422,14 +588,40 @@ export async function renderMainMenu() {
             gCard.querySelector('.rt-mm-grp-open')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupSession?.(grp); });
             gCard.querySelector('.rt-mm-grp-edit')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupEditor?.(grp); });
             gCard.querySelector('.ccm-mm-hub-head')?.addEventListener('click', () => deps.openGroupSession?.(grp));
+            const sessions = ordered(grp.id,groupData.get(grp.id)?.chats || []);
+            bindArchive(gCard,grp.id,true,sessions,grp.name);
+            if (sessions.length) {
+                const details = document.createElement('details');
+                details.className = 'arc-group-list';
+                details.open = selectMode;
+                details.innerHTML = '<summary>' + sessions.length + (sessions.length === 1 ? ' session' : ' sessions') + '</summary>';
+                for (const chat of sessions) {
+                    const k = keyFor(grp.id,chat.file_name);
+                    const row = document.createElement('div');
+                    const title = chat.title || deps.formatDate(chat.last_mes) || chat.file_name;
+                    row.innerHTML = `<button class="ccm-btn-ghost" aria-pressed="${selectedChats.has(k)}">${deps.esc(title)}</button>` +
+                        (selectMode ? '' : `<button class="ccm-ibtn" title="Archive chat" aria-label="Archive ${deps.esc(title)}">${boxIcon}</button>`);
+                    row.firstElementChild.onclick = () => {
+                        if (!selectMode) return deps.openGroupSession(grp,chat.file_name);
+                        if(selectedChats.has(k)) selectedChats.delete(k); else selectedChats.add(k);
+                        row.firstElementChild.setAttribute('aria-pressed',selectedChats.has(k));
+                        updateBulkControls();
+                    };
+                    if (!selectMode) row.lastElementChild.onclick = () => archive([sessionFor(k)]);
+                    if(!selectMode){chatActions(row,k,chat);participants(row,[chat]);}
+                    details.append(row);
+                }
+                gCard.append(details);
+            }
             hubsFrag.appendChild(gCard);
         }
         for (const entry of filtered) {
             const isExpanded = expandedCharFile === entry.character_file;
-            const chats = entry.chats;
+            const chats = ordered(entry.character_file,entry.chats);
             const latest = chats[0];
             const charObj = characters.find(c => c.file_name === entry.character_file);
-            const avatarSrc = charObj?.avatar_data_url || entry.avatar_data_url || '';
+            const avatarSrc = charObj?.avatar_data_url || entry.avatar_data_url || 'icon.png';
+            const label = deps.getCollectionName(entry.character_file) || entry.character_name;
             const totalTokens = chats.reduce((acc, c) => acc + (Number(c.token_count) || 0), 0);
             const totalBytes = chats.reduce((acc, c) => acc + (Number(c.file_size_bytes) || 0), 0);
             const qColor = deps.getCharDialogueColor?.(entry.character_file) || '';
@@ -459,29 +651,26 @@ export async function renderMainMenu() {
                     </div>
                     <div class="ccm-mm-hub-meta">
                         <div class="ccm-mm-hub-top">
-                            <strong class="ccm-mm-hub-name">${deps.esc(entry.character_name)}</strong>
+                            <strong class="ccm-mm-hub-name" title="${deps.esc(label)}">${deps.esc(label)}</strong>
                         </div>
                         <div class="ccm-mm-hub-submeta">
                             <span class="ccm-pill">${chats.length} chat${chats.length === 1 ? '' : 's'}</span>
-                            <span class="ccm-mm-hub-date">${deps.formatDate(latest?.last_mes)}</span>
+                            <span class="ccm-mm-hub-date">· ${deps.formatDate(latest?.last_mes)}</span>
                             <span class="rt-mm-size-meta" title="Total tokens and disk size across ${chats.length} chat(s)">~${totalTokens.toLocaleString()} tok · ${formatBytes(totalBytes)}</span>
                         </div>
                         <div class="ccm-mm-hub-preview" ${previewStyle}>${formatPrev(latest?.preview || 'Click to view chats')}</div>
                         <div class="ccm-mm-hub-head-actions">
                             ${!selectMode ? `
                                 <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-continue-last" title="Resume last opened chat">Continue</button>
-                                <button type="button" class="ccm-btn-sm ccm-mm-opencard">Card</button>
+                                ${archiveButton}
+                                <button type="button" class="ccm-btn-sm rt-rename-collection" title="Rename collection" aria-label="Rename collection for ${deps.esc(entry.character_name)}">${UI_ICONS.rename}</button>
+                                <button type="button" class="ccm-btn-sm ccm-mm-opencard" title="View character" aria-label="View character"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg></button>
                             ` : ''}
                         </div>
                     </div>
                 </div>
                 ${isExpanded ? `
                     <div class="ccm-mm-hub-chats">
-                        ${!selectMode ? `
-                            <div class="rt-mm-newchat-bar">
-                                <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-newchat">+ New Chat</button>
-                            </div>
-                        ` : ''}
                         ${selectMode && chats.length > 1 ? `
                             <div class="ccm-mm-subselect">
                                 <button type="button" class="ccm-btn-xs ccm-mm-sel-all">Select all (${chats.length})</button>
@@ -509,8 +698,9 @@ export async function renderMainMenu() {
                                     ${!selectMode ? `
                                         <div class="ccm-mm-chat-btns">
                                             <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-openchat">Continue</button>
-                                            <button type="button" class="ccm-btn-sm ccm-mm-renamechat" title="Name chat session">✎</button>
-                                            <button type="button" class="ccm-btn-sm ccm-btn-delete ccm-mm-delchat" title="Delete chat">🗑️</button>
+                                            <button type="button" class="ccm-btn-sm arc-action" title="Archive chat" aria-label="Archive chat">${boxIcon}</button>
+                                            <button type="button" class="ccm-btn-sm ccm-mm-renamechat" title="Rename chat">${UI_ICONS.rename}</button>
+                                            <button type="button" class="ccm-btn-sm ccm-btn-delete ccm-mm-delchat" title="Delete chat">${UI_ICONS.trash}</button>
                                         </div>
                                     ` : ''}
                                 </div>
@@ -533,6 +723,9 @@ export async function renderMainMenu() {
             const toggleExpand = () => {
                 expandedCharFile = isExpanded ? null : entry.character_file;
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
+                const current = hubsEl.querySelectorAll('.ccm-mm-hub:not(.rt-home-group)')[filtered.indexOf(entry)];
+                current?.querySelector('.ccm-mm-hub-head')?.focus({ preventScroll: true });
+                current?.scrollIntoView({ block: isExpanded ? 'nearest' : 'start' });
             };
 
             card.querySelector('.ccm-mm-group-cb')?.addEventListener('click', (e) => {
@@ -550,9 +743,12 @@ export async function renderMainMenu() {
                 const target = chats.find(c => c.file_name === lastOpened) || chats[0];
                 if (target) await deps.selectAndOpenChat(entry.character_file, target.file_name);
             });
-            card.querySelector('.ccm-mm-newchat')?.addEventListener('click', (e) => {
+            bindArchive(card,entry.character_file,false,chats,label);
+            card.querySelector('.rt-rename-collection')?.addEventListener('click', e => {
                 e.stopPropagation();
-                if (charObj) deps.openNewChatForChar(charObj);
+                renameCollection(entry, () => {
+                    if (root.isConnected) renderHubs(document.getElementById('ccm-mm-search')?.value || '');
+                });
             });
             card.querySelector('.ccm-mm-opencard')?.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -569,10 +765,10 @@ export async function renderMainMenu() {
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
             });
 
+            const byFilename=new Map(chats.map(c=>[c.file_name,c]));
             card.querySelectorAll('.ccm-mm-chatrow').forEach(row => {
                 const k = row.dataset.key;
                 const { character_file, file_name } = parseKey(k);
-                const curTitle = row.dataset.title || '';
                 if (selectMode) {
                     row.addEventListener('click', () => {
                         if (selectedChats.has(k)) selectedChats.delete(k);
@@ -581,60 +777,27 @@ export async function renderMainMenu() {
                         renderHubs(document.getElementById('ccm-mm-search')?.value || '');
                     });
                 } else {
+                    const chat=byFilename.get(file_name);
+                    chatActions(row,k,chat);
+                    participants(row.querySelector('.ccm-mm-chat-info'),[chat]);
                     row.querySelector('.ccm-mm-openchat')?.addEventListener('click', async () => {
                         await deps.selectAndOpenChat(character_file, file_name);
                     });
-                    row.querySelector('.ccm-mm-renamechat')?.addEventListener('click', (e) => {
-                        e.stopPropagation();
-                        deps.showDialog(`
-                            <div class="ccm-dlg-content">
-                                <h3>Name Chat Session</h3>
-                                <input type="text" id="ccm-mm-title-inp" class="ccm-field-input" value="${deps.esc(curTitle)}" placeholder="e.g. Midnight library confession…" style="margin:12px 0" />
-                                <div class="ccm-dlg-actions">
-                                    <button id="ccm-mm-title-ok" class="ccm-btn-primary">Save</button>
-                                    <button id="ccm-mm-title-no" class="ccm-btn-secondary">Cancel</button>
-                                </div>
-                            </div>
-                        `);
-                        const inp = document.getElementById('ccm-mm-title-inp');
-                        inp?.focus();
-                        inp?.select();
-                        document.getElementById('ccm-mm-title-no').addEventListener('click', deps.closeDialog);
-                        document.getElementById('ccm-mm-title-ok').addEventListener('click', async () => {
-                            const nextTitle = inp?.value.trim() || '';
-                            deps.closeDialog();
-                            await invoke('set_chat_title', { characterFile: character_file, chatFile: file_name, title: nextTitle });
-                            deps.showToast(nextTitle ? 'Chat named ✓' : 'Chat title cleared');
-                            renderMainMenu();
-                        });
-                    });
-                    row.querySelector('.ccm-mm-delchat')?.addEventListener('click', () => {
-                        const label = curTitle || deps.formatDate(chats.find(c => c.file_name === file_name)?.last_mes) || stripJsonl(file_name);
-                        deps.showDialog(`
-                            <div class="ccm-dlg-content">
-                                <span class="ccm-dlg-icon">🗑️</span>
-                                <h3>Delete Chat?</h3>
-                                <p>Permanently delete <strong>${deps.esc(label)}</strong>?</p>
-                                <div class="ccm-dlg-actions">
-                                    <button id="ccm-mm-del-one-ok" class="ccm-btn-danger">Delete</button>
-                                    <button id="ccm-mm-del-one-no" class="ccm-btn-secondary">Cancel</button>
-                                </div>
-                            </div>
-                        `);
-                        document.getElementById('ccm-mm-del-one-no').addEventListener('click', deps.closeDialog);
-                        document.getElementById('ccm-mm-del-one-ok').addEventListener('click', async () => {
-                            deps.closeDialog();
-                            await invoke('delete_chat', { characterFile: character_file, chatFile: file_name });
-                            deps.showToast('Chat deleted');
-                            renderMainMenu();
-                        });
-                    });
+                    row.querySelector('.arc-action').onclick = () => archive([sessionFor(k)]);
+
                 }
             });
 
             hubsFrag.appendChild(card);
         }
-        hubsEl.replaceChildren(hubsFrag);
+        hubsEl.replaceChildren(...Array.from(hubsFrag.children).sort((x,y)=>(+y.dataset.star||0)-(+x.dataset.star||0)));
+        hubsEl.querySelectorAll('.ccm-mm-hub-head').forEach(head => {
+            head.onkeydown = e => {
+                if (e.target !== head || !['Enter', ' '].includes(e.key)) return;
+                e.preventDefault();
+                head.click();
+            };
+        });
     };
 
     const searchInp = document.getElementById('ccm-mm-search');
@@ -657,10 +820,10 @@ export async function renderMainMenu() {
 
     document.getElementById('ccm-mm-bulk-del')?.addEventListener('click', () => {
         const items = Array.from(selectedChats).map(parseKey);
-        if (!items.length) return;
+        if (!items.length || [...selectedChats].some(k=>sessionFor(k).group)) return;
         deps.showDialog(`
             <div class="ccm-dlg-content">
-                <span class="ccm-dlg-icon">⚠️</span>
+
                 <h3>Delete ${items.length} Selected Chat${items.length === 1 ? '' : 's'}?</h3>
                 <p>This permanently deletes the selected chat files. This cannot be undone.</p>
                 <div class="ccm-dlg-actions">
@@ -680,6 +843,7 @@ export async function renderMainMenu() {
         });
     });
 
+    updateBulkControls();
     renderHubs(prevSearch);
 }
 
