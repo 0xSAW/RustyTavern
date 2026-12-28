@@ -700,6 +700,44 @@ fn assemble_prompt_inner(
         }
     }
 
+    if let Some(fmt) = &cfg.formatting {
+        let mut rules = Vec::new();
+        if fmt.anti_parrot {
+            rules.push("Respond to the implication of the last turn. Skip recapping its actions or paraphrasing its dialogue. Quote only a fragment when its wording matters. Let the character make one specific choice or reveal a consequence, leaving the user's next move, thoughts and emotions open.");
+        }
+        if fmt.anti_slop {
+            rules.push("Keep the character's diction and the scene's pace. Show tension through a concrete detail that changes what someone does. Cut stock gestures, decorative comparisons and explanations of emotions already clear from dialogue. If a beat adds nothing, omit it instead of dressing it in synonyms. Quiet moments can stay quiet.");
+            let mut openings = std::collections::HashSet::new();
+            if transcript
+                .messages
+                .iter()
+                .rev()
+                .filter(|m| !m.is_hidden() && m.role() == MessageRole::Assistant)
+                .take(4)
+                .map(|m| {
+                    m.mes
+                        .split_whitespace()
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .to_lowercase()
+                })
+                .any(|line| line.split_whitespace().count() == 4 && !openings.insert(line))
+            {
+                rules.push("Recent replies repeat an opening. Start at a different point in the scene, with dialogue or a change in the surroundings.");
+            }
+        }
+        if !rules.is_empty() {
+            let content = rules.join("\n");
+            entry_tokens.insert("prose".into(), count_tok(&content));
+            pre_history_msgs.push(PromptMessage {
+                role: MessageRole::System,
+                content,
+                images: Vec::new(),
+            });
+        }
+    }
+
     let mut quick_memories = transcript.quick_memories();
     quick_memories.retain(|note| {
         note.private_to()
@@ -1254,6 +1292,44 @@ mod tests {
             .sum();
         assert_eq!(trace.prompt_tokens, direct);
         assert!(trace.history_tokens > 0);
+    }
+
+    #[test]
+    fn personal_notebook_is_never_prompt_context_and_prose_filters_are_independent() {
+        let card = CharacterCard::new("Mara", "Navigator", "Hi", CardSpec::V3).unwrap();
+        let mut chat = ChatTranscript::default();
+        chat.header.chat_metadata.insert(
+            "user_notes".into(),
+            serde_json::json!({"notes":["SENTINEL_A"],"previous":["SENTINEL_B"]}),
+        );
+        chat.header.chat_metadata.insert(
+            "side_characters".into(),
+            serde_json::json!([{"name":"SENTINEL_NPC","description":"SENTINEL_DESC","photo":"SENTINEL_IMAGE"}]),
+        );
+        for line in ["She lifted a hand slowly.", "She lifted a hand again."] {
+            chat.messages
+                .push(ChatMessage::new(MessageRole::Assistant, "Mara", line));
+        }
+        for (anti_parrot, anti_slop) in [(true, true), (false, true), (true, false), (false, false)]
+        {
+            let cfg = PromptAssemblyConfig {
+                formatting: Some(AdvancedFormattingConfig {
+                    anti_parrot,
+                    anti_slop,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let text = assemble_prompt(&card, &[], &chat, &cfg)
+                .into_iter()
+                .map(|m| m.content)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(!text.contains("SENTINEL"));
+            assert_eq!(text.contains("Skip recapping"), anti_parrot);
+            assert_eq!(text.contains("decorative comparisons"), anti_slop);
+            assert_eq!(text.contains("repeat an opening"), anti_slop);
+        }
     }
 
     #[test]
