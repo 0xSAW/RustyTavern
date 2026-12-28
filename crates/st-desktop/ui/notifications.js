@@ -2,7 +2,7 @@
  * Completion notification sounds + unfocused desktop notification.
  */
 
-const { invoke } = window.__TAURI__.core;
+const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 
 export const NOTIFICATION_SOUNDS = [
     { id: 'none', label: 'None (Muted)' },

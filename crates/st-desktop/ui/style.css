@@ -4,7 +4,7 @@
    ═══════════════════════════════════════════════════════════════ */
 
 /* ── Themes ───────────────────────────────────────────────────────
-   Four minimal palettes: surface, text, border, accent and state colours.
+   Theme palettes: surface, text, border, accent and state colours.
    `midnight` is the original look and the default when no theme is saved. */
 :root,
 [data-theme="midnight"] {
@@ -100,6 +100,98 @@
     --ccm-scrim-rgb:  18, 15, 12;
     --ccm-code-bg:    rgba(0, 0, 0, 0.42);
     --ccm-shadow:     0 24px 70px rgba(0,0,0,0.7);
+}
+
+[data-theme="grove"] {
+    --ccm-page: #101815;
+    --ccm-bg: #151e1b;
+    --ccm-bg2: #1b2723;
+    --ccm-bg3: #24332e;
+    --ccm-text: #d5e3da;
+    --ccm-strong: #e6efe9;
+    --ccm-soft: #c0d2c8;
+    --ccm-muted: #a0b7ab;
+    --ccm-accent: #82c4a4;
+    --ccm-accent-text: #b3ddc6;
+    --ccm-bubble: #121c18;
+    --ccm-faint: rgba(160, 183, 171, 0.68);
+    --ccm-accent-s: rgba(130, 196, 164, 0.15);
+    --ccm-bubble-rgb: 18, 28, 24;
+    --ccm-panel-rgb: 21, 30, 27;
+    --ccm-scrim-rgb: 16, 24, 21;
+    --ccm-ink-rgb: 230, 239, 233;
+    --ccm-shadow: 0 20px 60px rgba(0,0,0,0.53);
+    --ccm-on-accent: #14151a;
+    color-scheme: dark;
+}
+
+[data-theme="fjord"] {
+    --ccm-page: #0e1620;
+    --ccm-bg: #121c28;
+    --ccm-bg2: #182435;
+    --ccm-bg3: #203048;
+    --ccm-text: #d5dfeb;
+    --ccm-strong: #e6eff9;
+    --ccm-soft: #bdcede;
+    --ccm-muted: #9fadc1;
+    --ccm-accent: #89bada;
+    --ccm-accent-text: #b4d6ef;
+    --ccm-bubble: #101b28;
+    --ccm-faint: rgba(159, 173, 193, 0.68);
+    --ccm-accent-s: rgba(137, 186, 218, 0.15);
+    --ccm-bubble-rgb: 16, 27, 40;
+    --ccm-panel-rgb: 18, 28, 40;
+    --ccm-scrim-rgb: 14, 22, 32;
+    --ccm-ink-rgb: 230, 239, 249;
+    --ccm-shadow: 0 20px 60px rgba(0,0,0,0.53);
+    --ccm-on-accent: #14151a;
+    color-scheme: dark;
+}
+
+[data-theme="heather"] {
+    --ccm-page: #19151e;
+    --ccm-bg: #201b26;
+    --ccm-bg2: #282231;
+    --ccm-bg3: #322c3e;
+    --ccm-text: #e1d8e7;
+    --ccm-strong: #efe6f4;
+    --ccm-soft: #d1c3da;
+    --ccm-muted: #b4a6bf;
+    --ccm-accent: #c2a1da;
+    --ccm-accent-text: #e1c7f1;
+    --ccm-bubble: #1e1925;
+    --ccm-faint: rgba(180, 166, 191, 0.68);
+    --ccm-accent-s: rgba(194, 161, 218, 0.15);
+    --ccm-bubble-rgb: 30, 25, 37;
+    --ccm-panel-rgb: 32, 27, 38;
+    --ccm-scrim-rgb: 25, 21, 30;
+    --ccm-ink-rgb: 239, 230, 244;
+    --ccm-shadow: 0 20px 60px rgba(0,0,0,0.53);
+    --ccm-on-accent: #14151a;
+    color-scheme: dark;
+}
+
+[data-theme="mocha"] {
+    --ccm-page: #191612;
+    --ccm-bg: #211d19;
+    --ccm-bg2: #29241f;
+    --ccm-bg3: #342e28;
+    --ccm-text: #e6ddce;
+    --ccm-strong: #f3eadd;
+    --ccm-soft: #d8cbbb;
+    --ccm-muted: #bbaea0;
+    --ccm-accent: #d4aa79;
+    --ccm-accent-text: #e8cba5;
+    --ccm-bubble: #1f1b17;
+    --ccm-faint: rgba(187, 174, 160, 0.68);
+    --ccm-accent-s: rgba(212, 170, 121, 0.15);
+    --ccm-bubble-rgb: 31, 27, 23;
+    --ccm-panel-rgb: 33, 29, 25;
+    --ccm-scrim-rgb: 25, 22, 18;
+    --ccm-ink-rgb: 243, 234, 221;
+    --ccm-shadow: 0 20px 60px rgba(0,0,0,0.53);
+    --ccm-on-accent: #14151a;
+    color-scheme: dark;
 }
 
 [data-theme="daylight"] {
@@ -2084,7 +2176,7 @@ input[type="number"] {
 .ccm-card-fav.ccm-fav-on { opacity: 1; }
 .ccm-card-fav.ccm-fav-on { color: var(--ccm-gold); }
 .ccm-card-fav:hover { color: var(--ccm-gold); }
-.ccm-card-act:hover { background: var(--ccm-accent); color: #ffffff; border-color: var(--ccm-accent); }
+.ccm-card-act:hover { background: var(--ccm-accent); color: var(--ccm-on-accent, #fff); border-color: var(--ccm-accent); }
 .ccm-card-act-del:hover { background: var(--ccm-red)!important; border-color: var(--ccm-red)!important; color: #ffffff!important; }
 
 .ccm-card-subtitle { font-size: 0.75rem; font-weight: 600; color: var(--ccm-accent); margin-top: -2px; }
@@ -2441,7 +2533,7 @@ select.ccm-field-input optgroup {
 /* ── Buttons ──────────────────────────────────────────────────── */
 .ccm-btn-primary {
     padding: 9px 18px; border-radius: var(--ccm-rs); border: none;
-    background: var(--ccm-accent); color: #fff; font-size: 0.85rem; font-weight: 600;
+    background: var(--ccm-accent); color: var(--ccm-on-accent, #fff); font-size: 0.85rem; font-weight: 600;
     cursor: pointer; transition: filter var(--ccm-t);
 }
 .ccm-btn-primary:hover { filter: brightness(1.12); }
@@ -2460,7 +2552,7 @@ select.ccm-field-input optgroup {
 }
 .ccm-btn-accent {
     padding: 7px 14px; border-radius: var(--ccm-rs); border: none;
-    background: var(--ccm-accent); color: #fff; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    background: var(--ccm-accent); color: var(--ccm-on-accent, #fff); font-size: 0.82rem; font-weight: 600; cursor: pointer;
     white-space: nowrap;
 }
 .ccm-btn-accent:hover { filter: brightness(1.12); }
@@ -2601,7 +2693,7 @@ select.ccm-field-input optgroup {
     cursor: pointer; transition: border-color var(--ccm-t), background var(--ccm-t), transform var(--ccm-t);
 }
 .ccm-mm-qbtn:hover { border-color: var(--ccm-accent); background: var(--ccm-accent-s); transform: translateY(-1px); }
-.ccm-mm-qbtn-accent { background: var(--ccm-accent); border-color: var(--ccm-accent); color: #fff; }
+.ccm-mm-qbtn-accent { background: var(--ccm-accent); border-color: var(--ccm-accent); color: var(--ccm-on-accent, #fff); }
 .ccm-mm-qbtn-accent:hover { filter: brightness(1.1); background: var(--ccm-accent); }
 
 .ccm-mm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
