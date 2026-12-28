@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { modelMark, visualKey, previewIcon, bindModelIcons, getProviderIconSvg, useModelEndpoint, modelDetails } from '../ui/icons.js';
-import { saveIcon } from '../ui/model-identity.js';
+import { saveIcon, initIdentity } from '../ui/model-identity.js';
 
 const settings = { api_provider:'llamacpp', api_endpoint:'http://localhost:8111/v1', model:'Midnight-Rose-12B-Q4_K_M.gguf' };
 
@@ -54,4 +54,54 @@ test('Failed saves restore the existing appearance', async () => {
     const prefs = {model_icons:{test:{kind:'brand',brand:'llama'}}};
     await assert.rejects(saveIcon({getPrefs:()=>prefs,saveUiState:async()=>{throw Error('failed');}},'test',null));
     assert.equal(prefs.model_icons.test.brand,'llama');
+});
+
+function fakeElement(tag = 'div') {
+    const attrs = {};
+    return {
+        tag, hidden: false, disabled: false, value: '', innerHTML: '', style: {}, children: [],
+        setAttribute(name, value) { attrs[name] = String(value); },
+        getAttribute(name) { return attrs[name] ?? null; },
+        append(...nodes) { this.children.push(...nodes); },
+        add() {}, scrollIntoView() {},
+    };
+}
+
+function identityFixture(t) {
+    const ids = {};
+    const get = id => ids[id] ??= fakeElement(id);
+    globalThis.document = {
+        getElementById: id => get(id),
+        createElement: () => fakeElement('button'),
+    };
+    globalThis.Option = class Option { constructor(text, value) { this.text = text; this.value = value; } };
+    t.after(() => { delete globalThis.document; delete globalThis.Option; });
+    return get;
+}
+
+test('Editing an existing icon saves the change and cancel leaves the stored icon untouched', async (t) => {
+    const get = identityFixture(t);
+    const key = visualKey(settings);
+    const original = { kind: 'mono', letters: 'MR', color: 1 };
+    const prefs = { model_icons: { [key]: { ...original } } };
+    let saves = 0;
+    const deps = { getPrefs: () => prefs, saveUiState: async () => { saves++; }, showToast: () => {} };
+    const identity = initIdentity(deps, () => settings);
+
+    identity.reset();
+    get('api-letters').value = 'ZZ';
+    get('api-letters').oninput();
+    get('api-swatches').children[2].onclick();
+    assert.deepEqual(prefs.model_icons[key], original, 'draft edits must not touch stored preferences');
+
+    identity.reset();
+    get('api-letters').value = 'XY';
+    get('api-letters').oninput();
+    assert.deepEqual(prefs.model_icons[key], original, 'reset must give the draft its own copy');
+    await identity.commit();
+    assert.equal(saves, 1);
+    assert.deepEqual(prefs.model_icons[key], { kind: 'mono', letters: 'XY', color: 1 });
+
+    identity.reset();
+    assert.equal(get('api-letters').value, 'XY', 'saved initials read back into the draft');
 });
