@@ -59,6 +59,7 @@ import { archiveDialog, boxIcon } from './archive.js';
 import { bindModelIcons, useModelEndpoint, modelDetails, overrideFamily, MODEL_ICON_KEYS } from './icons.js';
 import { openLoreEntryEditor, draftFromCardEntry, draftToCardEntry, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import { renderTracePanel, normalizeSwipeTraces, suspectForExtra } from './context-inspector.js';
+import { hasActiveEdit } from './shared-sync.js';
 
 const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 const { listen } = window.__TAURI__.event;
@@ -7444,7 +7445,7 @@ function watchSharedData(){
         applying=true;
         try{
             while(pending){
-                if(archiveBusy()||state.editMode||document.querySelector('.ccm-field-edit,dialog[open]')){
+                if(archiveBusy()||state.editMode||hasActiveEdit()){
                     await new Promise(resolve=>setTimeout(resolve,400));continue;
                 }
                 pending=false;
@@ -7494,7 +7495,7 @@ function watchSharedData(){
                     else throw error;
                     continue;
                 }
-                if(key!==currentChatKey()||archiveBusy()||document.querySelector('.ccm-field-edit')){pending=true;continue;}
+                if(key!==currentChatKey()||archiveBusy()||state.editMode||hasActiveEdit()){pending=true;continue;}
                 if(groupId)state.activeGroup=owner;
                 else {state.activeChar=owner;document.getElementById('rt-chat-avatar').src=owner.avatar_data_url;}
                 document.getElementById('rt-chat-char-name').textContent=owner.name;

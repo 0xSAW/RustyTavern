@@ -68,7 +68,7 @@ export function initIdentity(deps, read) {
         revision++;
         pending = false;
         key = visualKey(settings);
-        draft = stored(settings) || null;
+        draft = structuredClone(stored(settings) || null);
         toggle.disabled = !settings.model;
         kind.value = draft?.kind || 'auto';
         letters.value = draft?.letters || modelMark(settings.model).letters;
