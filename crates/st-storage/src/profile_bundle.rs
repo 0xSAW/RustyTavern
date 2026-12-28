@@ -67,6 +67,8 @@ pub struct ProfileBundle {
     #[serde(default)]
     pub chats: Vec<ExportedTextFile>,
     #[serde(default)]
+    pub chat_archive: Vec<crate::archive::ArchiveRecord>,
+    #[serde(default)]
     pub groups: Vec<ExportedTextFile>,
     #[serde(default)]
     pub images: Vec<ExportedBinaryFile>,
@@ -562,6 +564,11 @@ impl UserStore {
             lorebooks,
             backgrounds,
             chats,
+            chat_archive: if opts.include_chats {
+                self.archive_entries()?
+            } else {
+                vec![]
+            },
             groups,
             images,
         })
@@ -810,6 +817,9 @@ impl UserStore {
                 report.groups_imported += 1;
             }
 
+            self.validate_entries(&bundle.chat_archive)?;
+            let mut existing = self.archive_entries()?;
+            let mut imported = HashSet::new();
             for item in &bundle.chats {
                 let Ok(rel) = sanitize_rel_path(&item.rel_path) else {
                     report
@@ -828,7 +838,17 @@ impl UserStore {
                     continue;
                 }
                 atomic_write(&target, item.content.as_bytes())?;
+                imported.insert(target);
                 report.chats_imported += 1;
+            }
+            if !imported.is_empty() {
+                existing.retain(|r| !r.session.path(self).is_ok_and(|p| imported.contains(&p)));
+                for r in &bundle.chat_archive {
+                    if imported.contains(&r.session.path(self)?) {
+                        existing.push(r.clone())
+                    }
+                }
+                self.write_archive(existing)?;
             }
         }
 
@@ -941,6 +961,9 @@ impl UserStore {
             }
 
             if opts.import_chats {
+                ui.prefs
+                    .chat_collection_names
+                    .extend(imp_ui.prefs.chat_collection_names.clone());
                 for (char_file, chat_name) in &imp_ui.prefs.last_opened_chats {
                     ui.prefs
                         .last_opened_chats
@@ -955,6 +978,7 @@ impl UserStore {
                 let saved_global_bg = ui.prefs.global_background.clone();
                 let saved_char_cols = ui.prefs.dialogue_colors.clone();
                 let saved_per_cols = ui.prefs.persona_dialogue_colors.clone();
+                let saved_names = ui.prefs.chat_collection_names.clone();
                 let saved_last_chats = ui.prefs.last_opened_chats.clone();
 
                 ui.prefs = imp_ui.prefs.clone();
@@ -963,6 +987,7 @@ impl UserStore {
                 ui.prefs.dialogue_colors = saved_char_cols;
                 ui.prefs.persona_dialogue_colors = saved_per_cols;
                 ui.prefs.last_opened_chats = saved_last_chats;
+                ui.prefs.chat_collection_names = saved_names;
             }
         }
         self.save_ui_state(&ui)?;

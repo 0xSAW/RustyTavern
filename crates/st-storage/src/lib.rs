@@ -25,6 +25,7 @@ use st_domain::{
 };
 use thiserror::Error;
 
+pub mod archive;
 pub mod config;
 pub mod migration;
 pub mod profile_bundle;
@@ -89,6 +90,9 @@ pub struct CharacterSummary {
 /// Summary metadata for a chat file on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSummary {
+    #[serde(default)]
+    pub participants: Vec<(String, String)>,
+    pub cast: Vec<(String, String)>,
     pub file_name: String,
     #[serde(default)]
     pub title: String,
@@ -105,6 +109,9 @@ pub struct ChatSummary {
 /// Flattened recent chat entry used to populate the grouped Main Menu.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecentChatEntry {
+    #[serde(default)]
+    pub participants: Vec<(String, String)>,
+    pub cast: Vec<(String, String)>,
     pub character_file: String,
     pub character_name: String,
     pub avatar_data_url: String,
@@ -161,6 +168,8 @@ pub struct AppSettings {
     pub user_name: String,
     #[serde(default)]
     pub persona_description: String,
+    #[serde(default)]
+    pub recent_models: BTreeMap<String, Vec<String>>,
     pub api_provider: String,
     pub api_endpoint: String,
     pub model: String,
@@ -173,7 +182,7 @@ pub struct AppSettings {
     /// Off by default: with it off, lineage resolution stays entirely local.
     #[serde(default)]
     pub hf_lineage_lookup: bool,
-    /// Desktop colour scheme: `midnight` (default), `onyx`, `ember` or `daylight`.
+    /// Desktop colour scheme identifier. Defaults to `midnight`.
     #[serde(default = "default_theme")]
     pub theme: String,
 }
@@ -191,6 +200,7 @@ impl Default for AppSettings {
         Self {
             user_name: "User".to_string(),
             persona_description: String::new(),
+            recent_models: BTreeMap::new(),
             api_provider: "openai-compatible".to_string(),
             api_endpoint: "http://127.0.0.1:11434/v1".to_string(),
             model: "llama3.2".to_string(),
@@ -289,6 +299,14 @@ pub struct PersonaSummary {
 }
 
 /// UI preferences persisted in `data/<handle>/ui_state.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ModelIcon {
+    Mono { letters: String, color: u8 },
+    Brand { brand: String },
+    Image { image: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -334,6 +352,8 @@ pub struct UiPrefs {
     pub bg_blur: u8,
     #[serde(default = "default_world_enabled")]
     pub show_clock: bool,
+    #[serde(default = "default_world_enabled")]
+    pub show_side_characters: bool,
     #[serde(default)]
     pub clock_24h: bool,
     #[serde(default = "default_world_enabled")]
@@ -362,6 +382,11 @@ pub struct UiPrefs {
     pub highlight_color: String,
     #[serde(default)]
     pub last_opened_chats: BTreeMap<String, String>,
+    #[serde(default)]
+    pub starred_chats: Vec<String>,
+    #[serde(default)]
+    pub model_icons: BTreeMap<String, ModelIcon>,
+    pub chat_collection_names: BTreeMap<String, String>,
     /// Opt-in deep context inspection (per-message traces, lore mode knobs).
     /// Off by default; `#[serde(default)]` keeps older `ui_state.json` files loading unchanged.
     #[serde(default)]
@@ -446,6 +471,7 @@ impl Default for UiPrefs {
             bg_dim: default_bg_dim(),
             bg_blur: 0,
             show_clock: true,
+            show_side_characters: true,
             clock_24h: false,
             enable_tts: true,
             tts_provider: default_tts_provider(),
@@ -460,6 +486,9 @@ impl Default for UiPrefs {
             memory_ghost_opacity: default_mem_ghost_opacity(),
             highlight_color: default_highlight_color(),
             last_opened_chats: BTreeMap::new(),
+            starred_chats: Vec::new(),
+            model_icons: BTreeMap::new(),
+            chat_collection_names: BTreeMap::new(),
             context_advanced: false,
         }
     }
@@ -522,6 +551,9 @@ impl UserStore {
         Ok(store)
     }
 
+    pub fn device_registry_path(&self) -> PathBuf {
+        self.user_root.join("browser-devices.json")
+    }
     pub fn characters_dir(&self) -> PathBuf {
         self.user_root.join("characters")
     }
@@ -1061,6 +1093,9 @@ impl UserStore {
         delete_chats: bool,
     ) -> Result<(), StorageError> {
         let safe_name = sanitize_segment(file_name)?;
+        if delete_chats {
+            self.forget_sessions(false, &safe_name, None)?;
+        }
         let card_path = self.characters_dir().join(&safe_name);
         if card_path.exists() {
             fs::remove_file(&card_path)?;
@@ -1463,7 +1498,9 @@ impl UserStore {
 
     /// Lists `.jsonl` chats for a character (`chats/<character_stem>/`).
     pub fn list_chats(&self, character_file: &str) -> Result<Vec<ChatSummary>, StorageError> {
-        let char_dir = self.character_chat_dir(character_file)?;
+        self.session_summaries(self.character_chat_dir(character_file)?)
+    }
+    fn session_summaries(&self, char_dir: PathBuf) -> Result<Vec<ChatSummary>, StorageError> {
         if !char_dir.exists() {
             return Ok(Vec::new());
         }
@@ -1477,8 +1514,18 @@ impl UserStore {
             }
             let modified_ms = file_modified_ms(&path);
             let file_size_bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            if let Ok((title, message_count, token_count, preview)) = summarize_jsonl_file(&path) {
+            if let Ok(JsonlSummary {
+                title,
+                message_count,
+                token_count,
+                preview,
+                participants,
+                cast,
+            }) = summarize_jsonl_file(&path)
+            {
                 summaries.push(ChatSummary {
+                    participants,
+                    cast,
                     file_name: entry.file_name().to_string_lossy().into_owned(),
                     title,
                     message_count,
@@ -1530,6 +1577,8 @@ impl UserStore {
                 });
             for chat in chats {
                 all.push(RecentChatEntry {
+                    participants: chat.participants,
+                    cast: chat.cast,
                     character_file: file_name.clone(),
                     character_name: character_name.clone(),
                     avatar_data_url: String::new(),
@@ -1557,7 +1606,9 @@ impl UserStore {
         let char_dir = self.character_chat_dir(character_file)?;
         fs::create_dir_all(&char_dir)?;
 
-        let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+        let stamp = chrono::Utc::now()
+            .format("%Y-%m-%d_%H-%M-%S_%9f")
+            .to_string();
         let file_name = format!("{}_{}.jsonl", sanitize_stem(&card.data.name), stamp);
 
         let macro_ctx = MacroContext::from_card(&card, user_name, "");
@@ -1602,10 +1653,28 @@ impl UserStore {
             .strip_suffix(".jsonl")
             .unwrap_or(new_name.trim());
         let safe_new = sanitize_segment(&format!("{}.jsonl", sanitize_stem(clean_stem)))?;
-        let old_path = dir.join(safe_old);
+        let old_path = dir.join(&safe_old);
         let new_path = dir.join(&safe_new);
         if old_path.exists() && old_path != new_path {
-            fs::rename(old_path, new_path)?;
+            if new_path.exists() {
+                return Err(StorageError::InvalidPath(safe_new));
+            }
+            let mut entries = self.archive_entries()?;
+            let mut changed = false;
+            for r in &mut entries {
+                if !r.session.group
+                    && r.session.owner == character_file
+                    && r.session.file == safe_old
+                {
+                    r.session.file = safe_new.clone();
+                    changed = true;
+                }
+            }
+            fs::rename(&old_path, &new_path)?;
+            if changed && let Err(e) = self.write_archive(entries) {
+                fs::rename(new_path, old_path)?;
+                return Err(e);
+            }
         }
         Ok(safe_new)
     }
@@ -1614,6 +1683,7 @@ impl UserStore {
     pub fn delete_chat(&self, character_file: &str, chat_file: &str) -> Result<(), StorageError> {
         let dir = self.character_chat_dir(character_file)?;
         let path = dir.join(sanitize_segment(chat_file)?);
+        self.forget_sessions(false, character_file, Some(chat_file))?;
         if path.exists() {
             fs::remove_file(&path)?;
         }
@@ -2062,6 +2132,7 @@ impl UserStore {
         } else {
             format!("{safe}.json")
         };
+        self.forget_sessions(true, &file_name, None)?;
         let path = self.groups_dir().join(&file_name);
         if path.exists() {
             fs::remove_file(path)?;
@@ -2084,7 +2155,9 @@ impl UserStore {
         let dir = self.group_chat_dir(&group.id)?;
         fs::create_dir_all(&dir)?;
 
-        let stamp = chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+        let stamp = chrono::Utc::now()
+            .format("%Y-%m-%d_%H-%M-%S_%9f")
+            .to_string();
         let file_name = format!("{}_{}.jsonl", sanitize_stem(&group.name), stamp);
 
         let mut messages = Vec::new();
@@ -2274,6 +2347,8 @@ fn summarize_character(
 /// from outside the store (sync client, hand edit) is re-parsed instead of served stale.
 #[derive(Clone)]
 struct JsonlSummary {
+    participants: Vec<(String, String)>,
+    pub cast: Vec<(String, String)>,
     title: String,
     message_count: usize,
     token_count: usize,
@@ -2288,7 +2363,7 @@ const CHAT_SUMMARY_CACHE_LIMIT: usize = 4096;
 
 /// Lists a chat file's title, message count, token estimate and preview without re-reading an
 /// unchanged transcript: results are memoized per `(mtime, size)`.
-fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), StorageError> {
+fn summarize_jsonl_file(path: &Path) -> Result<JsonlSummary, StorageError> {
     let (stamp, size) = file_stamp(path);
 
     if let Ok(cache) = CHAT_SUMMARY_CACHE.lock()
@@ -2296,12 +2371,7 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
         && *cached_stamp == stamp
         && *cached_size == size
     {
-        return Ok((
-            summary.title.clone(),
-            summary.message_count,
-            summary.token_count,
-            summary.preview.clone(),
-        ));
+        return Ok(summary.clone());
     }
 
     let summary = parse_jsonl_summary(path)?;
@@ -2311,12 +2381,7 @@ fn summarize_jsonl_file(path: &Path) -> Result<(String, usize, usize, String), S
         }
         cache.insert(path.to_path_buf(), (stamp, size, summary.clone()));
     }
-    Ok((
-        summary.title,
-        summary.message_count,
-        summary.token_count,
-        summary.preview,
-    ))
+    Ok(summary)
 }
 
 fn invalidate_chat_summary(path: &Path) {
@@ -2330,6 +2395,8 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let mut saw_header = false;
+    let mut participants = Vec::new();
+    let mut cast = Vec::new();
     let mut title = String::new();
     let mut count = 0usize;
     let mut token_count = 0usize;
@@ -2352,6 +2419,25 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
                     message: e.to_string(),
                 })
             })?;
+            if let Some(entries) = header
+                .chat_metadata
+                .get("side_characters")
+                .and_then(|v| v.as_array())
+            {
+                for entry in entries {
+                    if let Some(name) = entry["name"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                    {
+                        let photo = entry["photo"]
+                            .as_str()
+                            .filter(|v| v.starts_with("data:image/jpeg;base64,"))
+                            .unwrap_or_default();
+                        cast.push((name.to_owned(), photo.to_owned()));
+                    }
+                }
+            }
             title = header
                 .chat_metadata
                 .get("chat_title")
@@ -2363,6 +2449,18 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
             continue;
         }
         if let Ok(msg) = serde_json::from_str::<ChatMessage>(trimmed) {
+            if msg.is_user {
+                let id = msg
+                    .extra
+                    .get("persona_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                if !participants.iter().any(|(key, name): &(String, String)| {
+                    key == id && (!id.is_empty() || name == &msg.name)
+                }) {
+                    participants.push((id.to_owned(), msg.name.clone()));
+                }
+            }
             if !msg.is_hidden() {
                 let clean = strip_reasoning_blocks(&msg.mes, "", "");
                 token_count += estimate_tokens(&clean);
@@ -2375,6 +2473,8 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
 
     if count == 0 {
         return Ok(JsonlSummary {
+            participants,
+            cast,
             title,
             message_count: 0,
             token_count: 0,
@@ -2390,6 +2490,8 @@ fn parse_jsonl_summary(path: &Path) -> Result<JsonlSummary, StorageError> {
     let clean_preview = strip_reasoning_blocks(&last_msg.mes, "", "");
     let preview = clean_preview.trim().chars().take(240).collect();
     Ok(JsonlSummary {
+        participants,
+        cast,
         title,
         message_count: count,
         token_count,
@@ -2500,7 +2602,7 @@ fn sanitize_image_filename(requested: &str, fallback: &str) -> Result<String, St
 /// Monotonic suffix so two writers targeting the same file never share a temp file.
 static TMP_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
+pub fn atomic_write(target: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     let parent = target
         .parent()
         .ok_or_else(|| StorageError::InvalidPath(target.display().to_string()))?;
@@ -2673,6 +2775,38 @@ fn read_secret_from_local_file(path: &Path, provider: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_icons_roundtrip_and_default_for_legacy_profiles() {
+        let mut prefs: UiPrefs = serde_json::from_str("{}").unwrap();
+        assert!(prefs.model_icons.is_empty());
+        let icon = ModelIcon::Mono {
+            letters: "MR".into(),
+            color: 2,
+        };
+        prefs.model_icons.insert("demo".into(), icon.clone());
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.model_icons["demo"], icon);
+    }
+
+    #[test]
+    fn collection_names_are_optional_and_survive_reload() {
+        let mut legacy = serde_json::to_value(UiPrefs::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("chat_collection_names");
+        let mut prefs: UiPrefs = serde_json::from_value(legacy).unwrap();
+        assert!(prefs.chat_collection_names.is_empty());
+        prefs
+            .chat_collection_names
+            .insert("luna.png".into(), "Harbor".into());
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: UiPrefs = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.chat_collection_names["luna.png"], "Harbor");
+        assert!(restored.last_opened_chats.is_empty());
+    }
 
     fn minimal_png() -> Vec<u8> {
         let mut png = vec![137, 80, 78, 71, 13, 10, 26, 10];
