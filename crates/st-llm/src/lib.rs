@@ -617,6 +617,9 @@ pub enum LlmError {
     #[error("API returned status {status}: {body}")]
     ApiStatus { status: u16, body: String },
 
+    #[error("{0}")]
+    Stream(&'static str),
+
     #[error("generation aborted by user")]
     Aborted,
 }
@@ -644,14 +647,148 @@ pub struct CompletionOutput {
 pub async fn stream_completion<F>(
     client: &Client,
     req: &GenerationRequest,
-    mut abort_rx: watch::Receiver<bool>,
-    mut on_delta: F,
+    abort_rx: watch::Receiver<bool>,
+    on_delta: F,
 ) -> Result<CompletionOutput, LlmError>
 where
     F: FnMut(&str) + Send,
 {
-    let is_text_completion = req.provider.supports_text_completion() && req.raw_prompt.is_some();
+    let first = stream_limit("RT_FIRST_TOKEN_SECONDS", 180);
+    let idle = stream_limit("RT_STREAM_IDLE_SECONDS", 60);
+    let open = async {
+        let response = open_completion(client, req).await?;
+        let json = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.starts_with("application/json"));
+        Ok((response.bytes_stream(), json))
+    };
+    drive_completion(open, req.provider, abort_rx, on_delta, first, idle).await
+}
 
+async fn drive_completion<S, B>(
+    open: impl Future<Output = Result<(S, bool), LlmError>>,
+    provider: ProviderKind,
+    mut abort_rx: watch::Receiver<bool>,
+    mut on_delta: impl FnMut(&str),
+    first: Duration,
+    idle: Duration,
+) -> Result<CompletionOutput, LlmError>
+where
+    S: futures_util::Stream<Item = Result<B, reqwest::Error>> + Unpin,
+    B: AsRef<[u8]>,
+{
+    let deadline = tokio::time::Instant::now() + first;
+    let (mut stream, mut json_body) = tokio::select! {
+        biased;
+        _ = cancelled(&mut abort_rx) => return Err(LlmError::Aborted),
+        _ = tokio::time::sleep_until(deadline) => return Err(LlmError::Stream("Timed out waiting for response headers")),
+        result = open => result?,
+    };
+    let mut body = Vec::new();
+    let mut aggregator = StreamAggregator::default();
+    let mut next_deadline = deadline;
+    let mut phase = "Timed out waiting for the first token";
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancelled(&mut abort_rx) => {
+                if aggregator.is_empty() { return Err(LlmError::Aborted); }
+                let mut out = aggregator.finish();
+                out.aborted = true;
+                return Ok(out);
+            }
+            _ = tokio::time::sleep_until(next_deadline) => {
+                if aggregator.finished_choice { break; }
+                return finish_on_stream_error(aggregator, LlmError::Stream(phase));
+            }
+            next = stream.next() => {
+                let bytes = match next {
+                    None => {
+                        if !body.is_empty() {
+                            let json = serde_json::from_slice::<Value>(&body)
+                                .map_err(|_| LlmError::Stream("Invalid JSON completion"))?;
+                            aggregator.push_bytes(format!("data: {json}\n").as_bytes(), provider, &mut on_delta);
+                        }
+                        // A final SSE line need not be followed by a newline.
+                        if !aggregator.buffer.is_empty() {
+                            aggregator.push_bytes(b"\n", provider, &mut on_delta);
+                        }
+                        break;
+                    }
+                    Some(Err(_)) if aggregator.finished_choice => break,
+                    Some(Err(err)) => return finish_on_stream_error(aggregator, err.into()),
+                    Some(Ok(bytes)) => bytes,
+                };
+                if aggregator.buffer.len().saturating_add(body.len()).saturating_add(bytes.as_ref().len()) > 16 * 1024 * 1024 {
+                    return finish_on_stream_error(aggregator, LlmError::Stream("Response frame too large"));
+                }
+                if json_body {
+                    body.extend_from_slice(bytes.as_ref());
+                    match body.iter().find(|b| !b.is_ascii_whitespace()) {
+                        Some(b'{') | None => continue,
+                        _ => json_body = false, // SSE with an incorrect Content-Type.
+                    }
+                }
+                let was_finished = aggregator.finished_choice;
+                let previous = aggregator.full_text.len();
+                if body.is_empty() {
+                    aggregator.push_bytes(bytes.as_ref(), provider, &mut on_delta);
+                } else {
+                    aggregator.push_bytes(&body, provider, &mut on_delta);
+                    body.clear();
+                }
+                if aggregator.done || aggregator.failed { break; }
+                if !was_finished && aggregator.finished_choice {
+                    // Allow a trailing usage frame but never wait indefinitely for [DONE].
+                    next_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+                } else if !aggregator.finished_choice && aggregator.full_text.len() > previous {
+                    // Comments, role-only deltas and heartbeat frames aren't progress.
+                    phase = "Generation stalled while waiting for more text";
+                    next_deadline = tokio::time::Instant::now() + idle;
+                }
+            }
+        }
+    }
+    if aggregator.failed {
+        return finish_on_stream_error(
+            aggregator,
+            LlmError::Stream("Provider returned a stream error"),
+        );
+    }
+    if aggregator.expects_finish && !aggregator.finished_choice && !aggregator.done {
+        return finish_on_stream_error(
+            aggregator,
+            LlmError::Stream("Stream closed without a completion marker"),
+        );
+    }
+    if aggregator.is_empty() {
+        return Err(LlmError::Stream("Provider returned no usable text"));
+    }
+    Ok(aggregator.finish())
+}
+
+fn stream_limit(key: &str, fallback: u64) -> Duration {
+    Duration::from_secs(
+        std::env::var(key)
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| (1..=3600).contains(v))
+            .unwrap_or(fallback),
+    )
+}
+
+async fn cancelled(rx: &mut watch::Receiver<bool>) {
+    // Losing the owner is cancellation, never a successful completion.
+    let _ = rx.wait_for(|stop| *stop).await;
+}
+
+async fn open_completion(
+    client: &Client,
+    req: &GenerationRequest,
+) -> Result<reqwest::Response, LlmError> {
+    let is_text_completion = req.provider.supports_text_completion() && req.raw_prompt.is_some();
     let response = if is_text_completion {
         match detect_text_dialect(&req.raw_provider_id, &req.endpoint) {
             TextDialect::KoboldNative => send_kobold_request(client, req).await?,
@@ -683,34 +820,7 @@ where
         });
     }
 
-    let mut stream = response.bytes_stream();
-    let mut aggregator = StreamAggregator::default();
-
-    loop {
-        tokio::select! {
-            changed = abort_rx.changed() => {
-                if changed.is_ok() && *abort_rx.borrow() {
-                    if aggregator.is_empty() {
-                        return Err(LlmError::Aborted);
-                    }
-                    let mut out = aggregator.finish();
-                    out.aborted = true;
-                    return Ok(out);
-                }
-            }
-            next_chunk = stream.next() => {
-                let Some(chunk_res) = next_chunk else {
-                    break;
-                };
-                match chunk_res {
-                    Ok(bytes) => aggregator.push_bytes(&bytes, req.provider, &mut on_delta),
-                    Err(err) => return finish_on_stream_error(aggregator, err.into()),
-                }
-            }
-        }
-    }
-
-    Ok(aggregator.finish())
+    Ok(response)
 }
 
 /// Accumulates one streaming completion: SSE framing, delta text and token usage.
@@ -720,6 +830,10 @@ struct StreamAggregator {
     full_text: String,
     in_thinking: bool,
     usage: TokenUsage,
+    done: bool,
+    finished_choice: bool,
+    failed: bool,
+    expects_finish: bool,
 }
 
 impl StreamAggregator {
@@ -744,7 +858,40 @@ impl StreamAggregator {
                 &self.buffer
             };
             let line = String::from_utf8_lossy(bytes);
-            let delta = parse_sse_delta(provider, line.trim_end_matches('\r'));
+            let line = line.trim_end_matches('\r');
+            if is_stream_end_line(line) {
+                self.buffer.clear();
+                self.done = true;
+                return;
+            }
+            // JSON completions use choices[].message instead of choices[].delta.
+            let payload = line
+                .strip_prefix("data:")
+                .map(str::trim)
+                .unwrap_or(line.trim());
+            let delta = if let Ok(json) = serde_json::from_str::<Value>(payload) {
+                if !json["error"].is_null() || json["type"] == "error" {
+                    self.failed = true;
+                    self.buffer.clear();
+                    return;
+                }
+                // EOF after a chat delta without a stop marker can be a truncated reply.
+                self.expects_finish |= json["choices"][0]["delta"].is_object();
+                if json["choices"][0]["finish_reason"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty())
+                    || json["candidates"][0]["finishReason"]
+                        .as_str()
+                        .is_some_and(|s| !s.is_empty())
+                    || json["stop"] == true
+                    || json["done"] == true
+                {
+                    self.finished_choice = true;
+                }
+                parse_delta_json(provider, &json)
+            } else {
+                SseDelta::default()
+            };
             self.buffer.clear();
             if delta.usage.prompt_tokens.is_some() {
                 self.usage.prompt_tokens = delta.usage.prompt_tokens;
@@ -864,8 +1011,9 @@ async fn send_openai_request(
         body.insert("temperature".to_string(), json!(req.temperature));
     }
     body.insert("max_tokens".to_string(), json!(max_tokens));
-    body.insert("stream".to_string(), json!(true));
-    if !text_completion && req.provider != ProviderKind::OpenaiCompatible {
+    let stream = req.sampler.as_ref().is_none_or(|s| s.streaming);
+    body.insert("stream".to_string(), json!(stream));
+    if stream && !text_completion && req.provider != ProviderKind::OpenaiCompatible {
         body.insert(
             "stream_options".to_string(),
             json!({ "include_usage": true }),
@@ -1379,6 +1527,33 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
     }
 }
 
+/// True for the terminal SSE frame of a provider stream: OpenAI's `data: [DONE]` or the
+/// Anthropic/Cohere stop event. The connection may stay open (HTTP/2 or keep-alive); the stream is
+/// finished as soon as this frame arrives, not when the socket closes.
+fn is_stream_end_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed == "event: message_stop" || trimmed == "event: message-end" {
+        return true;
+    }
+    let Some(data) = trimmed.strip_prefix("data:").map(str::trim) else {
+        return false;
+    };
+    if data == "[DONE]" {
+        return true;
+    }
+    if !(data.contains("message_stop") || data.contains("message-end")) {
+        return false;
+    }
+    serde_json::from_str::<Value>(data)
+        .ok()
+        .and_then(|json| {
+            json.get("type")
+                .and_then(|kind| kind.as_str())
+                .map(|kind| matches!(kind, "message_stop" | "message-end"))
+        })
+        .unwrap_or(false)
+}
+
 fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
     let Some(data) = line.strip_prefix("data:").map(str::trim) else {
         return SseDelta::default();
@@ -1391,7 +1566,11 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
         return SseDelta::default();
     };
 
-    let usage = extract_sse_usage(provider, &json);
+    parse_delta_json(provider, &json)
+}
+
+fn parse_delta_json(provider: ProviderKind, json: &Value) -> SseDelta {
+    let usage = extract_sse_usage(provider, json);
 
     match provider {
         ProviderKind::Anthropic => {
@@ -1491,7 +1670,7 @@ fn parse_sse_delta(provider: ProviderKind, line: &str) -> SseDelta {
                     ..Default::default()
                 };
             };
-            let delta = choice.get("delta");
+            let delta = choice.get("delta").or_else(|| choice.get("message"));
             let mut reasoning = delta
                 .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
                 .and_then(|r| r.as_str())
@@ -1785,6 +1964,227 @@ mod tests {
             assert_eq!(observed, "Señor 🌙");
             assert_eq!(agg.finish().text, observed);
         }
+    }
+
+    #[test]
+    fn done_marker_finishes_the_aggregator_and_ignores_trailing_frames() {
+        let mut aggregator = StreamAggregator::default();
+        let mut observed = String::new();
+        let mut on_delta = |chunk: &str| observed.push_str(chunk);
+        aggregator.push_bytes(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n",
+            ProviderKind::OpenaiCompatible,
+            &mut on_delta,
+        );
+        assert!(aggregator.done);
+        assert_eq!(observed, "Hi");
+        assert_eq!(aggregator.finish().text, "Hi");
+    }
+
+    // The same read loop as the HTTP adapter, without sockets or an API key.
+    async fn stalled(frames: &'static str) -> Result<CompletionOutput, LlmError> {
+        let (_tx, rx) = watch::channel(false);
+        let stream = futures_util::stream::iter([Ok(frames.as_bytes())])
+            .chain(futures_util::stream::pending());
+        drive_completion(
+            async { Ok((stream, false)) },
+            ProviderKind::OpenaiCompatible,
+            rx,
+            |_| {},
+            Duration::from_secs(2),
+            Duration::from_millis(30),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn terminal_frame_finishes_a_never_ending_body() {
+        let out =
+            stalled("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n")
+                .await
+                .unwrap();
+        assert_eq!(out.text, "Hi");
+        assert!(!out.aborted);
+    }
+
+    #[tokio::test]
+    async fn finish_reason_keeps_trailing_usage_without_done() {
+        let out = stalled("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"total_tokens\":9}}\n\n").await.unwrap();
+        assert_eq!(out.usage.total_tokens, Some(9));
+        assert!(!out.aborted);
+    }
+
+    #[tokio::test]
+    async fn idle_timeout_preserves_visible_text_and_marks_partial() {
+        let out = stalled(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n: heartbeat\n\n",
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "partial");
+        assert!(out.aborted && out.interrupted.is_some());
+    }
+
+    #[tokio::test]
+    async fn abort_works_before_headers() {
+        let (tx, rx) = watch::channel(false);
+        let open = std::future::pending::<
+            Result<
+                (
+                    futures_util::stream::Pending<Result<Vec<u8>, reqwest::Error>>,
+                    bool,
+                ),
+                LlmError,
+            >,
+        >();
+        let cancel = async {
+            tokio::task::yield_now().await;
+            tx.send(true).unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            drive_completion(
+                open,
+                ProviderKind::Openai,
+                rx,
+                |_| {},
+                Duration::from_secs(2),
+                Duration::from_secs(2)
+            ),
+            cancel
+        );
+        assert!(matches!(result, Err(LlmError::Aborted)));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_does_not_reset_first_token_timer() {
+        let (_tx, rx) = watch::channel(false);
+        let stream = futures_util::stream::iter([Ok(
+            b": heartbeat\n\ndata: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
+        )])
+        .chain(futures_util::stream::pending());
+        let result = drive_completion(
+            async { Ok((stream, false)) },
+            ProviderKind::Openai,
+            rx,
+            |_| {},
+            Duration::from_millis(25),
+            Duration::from_secs(1),
+        )
+        .await;
+        assert!(matches!(result, Err(LlmError::Stream(msg)) if msg.contains("first token")));
+    }
+
+    #[tokio::test]
+    async fn json_completion_handles_pretty_printed_fragmented_data() {
+        let (_tx, rx) = watch::channel(false);
+        let stream = futures_util::stream::iter([
+            Ok("{\n \"choices\": [".as_bytes()),
+            Ok("{\"message\":{\"content\":\"Hello\"}}]\n}".as_bytes()),
+        ]);
+        let out = drive_completion(
+            async { Ok((stream, true)) },
+            ProviderKind::Openai,
+            rx,
+            |_| {},
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "Hello");
+        assert!(!out.aborted);
+    }
+
+    #[tokio::test]
+    async fn eof_after_unfinished_delta_is_partial() {
+        let (_tx, rx) = watch::channel(false);
+        let stream = futures_util::stream::iter([Ok(
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}",
+        )]);
+        let out = drive_completion(
+            async { Ok((stream, false)) },
+            ProviderKind::Openai,
+            rx,
+            |_| {},
+            Duration::from_secs(1),
+            Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.text, "hi");
+        assert!(out.aborted && out.interrupted.is_some());
+    }
+
+    #[tokio::test]
+    async fn stream_error_is_not_a_completed_summary() {
+        let out = stalled("data: {\"choices\":[{\"delta\":{\"content\":\"unfinished\"}}]}\n\ndata: {\"error\":{\"message\":\"broken\"}}\n\n").await.unwrap();
+        assert!(out.aborted && out.interrupted.is_some());
+    }
+
+    #[tokio::test]
+    async fn done_marker_ends_the_stream_even_when_the_connection_stays_open() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request);
+            let body =
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: [DONE]\n\n";
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+                body.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(body.as_bytes()).unwrap();
+            socket.write_all(b"\r\n").unwrap();
+            socket.flush().unwrap();
+            // No terminating zero-length chunk: the connection stays open past [DONE].
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        });
+
+        let req = GenerationRequest {
+            provider: ProviderKind::OpenaiCompatible,
+            raw_provider_id: "openai-compatible".to_string(),
+            endpoint: format!("http://{addr}/v1"),
+            api_key: String::new(),
+            model: "test".to_string(),
+            temperature: 0.7,
+            max_tokens: 32,
+            max_context_tokens: 1024,
+            messages: vec![PromptMessage {
+                role: MessageRole::User,
+                content: "hi".to_string(),
+                images: Vec::new(),
+            }],
+            raw_prompt: None,
+            sampler: None,
+            stop_strings: Vec::new(),
+            request_reasoning: false,
+            reasoning_effort: String::new(),
+        };
+
+        let (_tx, rx) = watch::channel(false);
+        let started = Instant::now();
+        let mut streamed = String::new();
+        let out = stream_completion(&Client::new(), &req, rx, |delta| streamed.push_str(delta))
+            .await
+            .expect("a [DONE] stream completes");
+        assert_eq!(out.text, "Hello");
+        assert_eq!(streamed, "Hello");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "must stop at [DONE] without waiting for the socket to close (took {:?})",
+            started.elapsed()
+        );
+        let _ = release_tx.send(());
+        let _ = server.join();
     }
 
     #[test]

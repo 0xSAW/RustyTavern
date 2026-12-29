@@ -1,3 +1,6 @@
+import { bindBrowserMode } from './browser-mode.js';
+import {withHistory,bindRecent,withoutRecent} from './recent.js';
+import {popup,ask,glyph} from './actions.js';
 /**
  * ═══════════════════════════════════════════════════════════════════
  *  Drawers, Advanced Text Formatting & Local LLM Profiles
@@ -21,6 +24,7 @@ import {
     saveCustomNotificationSound,
     playNotificationSound,
 } from './notifications.js';
+import { initIdentity, previewLookup } from './model-identity.js';
 import { UI_ICONS, getProviderIconSvg } from './icons.js';
 import { openLoreEntryEditor, draftFromWorldEntry, draftToWorldEntry } from './lore-editor.js';
 import {
@@ -35,7 +39,7 @@ import {
     modeDescription,
 } from './context-inspector.js';
 
-const { invoke } = window.__TAURI__.core;
+const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 
 const PROVIDER_DEFAULTS = {
     // Cloud Chat Completion Sources
@@ -88,11 +92,6 @@ const PROVIDER_DEFAULTS = {
     tabby: 'http://127.0.0.1:5000/v1',
 };
 
-const KEYLESS_PROVIDERS = new Set([
-    'openai-compatible', 'custom', 'ollama', 'llamacpp', 'lmstudio',
-    'koboldcpp', 'ooba', 'vllm', 'aphrodite', 'tabby', 'pollinations',
-]);
-
 const TEXT_COMPLETION_PROVIDERS = new Set([
     'openai-compatible', 'custom', 'ollama', 'llamacpp', 'lmstudio',
     'koboldcpp', 'ooba', 'vllm', 'aphrodite', 'tabby', 'openrouter',
@@ -104,7 +103,7 @@ const LOCAL_TEXTGEN_DEFAULT_PROVIDERS = new Set([
 ]);
 
 let deps = {};
-let gatherEndpointModels = null;
+let openConnection = null;
 let refreshTtsVoiceOptions = null;
 let lastPromptStats = null;
 let promptFilterText = '';
@@ -130,15 +129,7 @@ export async function toggleDrawer(drawerId) {
         if (drawerId === 'Backgrounds') await refreshBackgroundsDrawer();
         if (drawerId === 'rm_api_block') {
             syncPanelsFromState();
-            const curProv = document.getElementById('api-provider')?.value || deps.getSettings?.()?.api_provider || 'openai-compatible';
-            const k = await invoke('get_api_key', { provider: curProv });
-            const keyEl = document.getElementById('api-key');
-            if (keyEl) keyEl.value = k || '';
-            updateApiKeyMaskPill();
-            const curEp = document.getElementById('api-endpoint')?.value?.trim();
-            if (curEp && (KEYLESS_PROVIDERS.has(curProv) || (k && k.trim()))) {
-                gatherEndpointModels?.({ silent: true, autoOpen: false });
-            }
+            await openConnection?.();
         }
         if (drawerId === 'rm_extensions_block') {
             syncPanelsFromState();
@@ -285,6 +276,19 @@ export async function refreshBackgroundsDrawer() {
     }).join('');
 
     grid.querySelectorAll('.ccm-bg-tile').forEach(btn => {
+        btn.oncontextmenu=e=>popup(e,[['Delete background','trash',async()=>{
+            const fileName=btn.dataset.file;
+            if(await ask('Delete '+fileName+'?', 'Delete')===null) return;
+            await invoke('delete_background',{fileName});
+            if(prefs.global_background===fileName) prefs.global_background='';
+            for(const [key,value] of Object.entries(prefs.character_backgrounds||{})){
+                if(value===fileName) delete prefs.character_backgrounds[key];
+            }
+            deps.clearBackgroundsCache();
+            await deps.saveUiState();
+            await applyActiveCharacterBackground();
+            await refreshBackgroundsDrawer();
+        }]],deps.showToast);
         btn.addEventListener('click', async () => {
             prefs.global_background = btn.dataset.file;
             await deps.saveUiState();
@@ -866,22 +870,6 @@ function intOr(val, fallback) {
     return Number.isFinite(n) ? n : fallback;
 }
 
-function updateGuidanceDescription(mode) {
-    const box = document.getElementById('rt-guidance-desc');
-    if (!box) return;
-    if (mode === 'sillytavern-legacy') {
-        box.innerHTML = `
-            <strong>SillyTavern-Legacy</strong> · Classic minimal SillyTavern base instructions.<br />
-            <span class="ccm-muted">Uses the original short 1-line Main Prompt, empty Post-History slot, and classic utility nudges (Impersonate, Continue, Group). Reversible anytime.</span>
-        `;
-    } else {
-        box.innerHTML = `
-            <strong>Rusty-Tavern-AI-Guidance</strong> · Deep Roleplay &amp; Narrative Core.<br />
-            <span class="ccm-muted">V2 emphasizes individual voice, private knowledge, agency and continuity. A narrative style is optional.</span>
-        `;
-    }
-}
-
 export function syncPanelsFromState() {
     const s = deps.getSettings();
     const prefs = deps.getPrefs();
@@ -1039,15 +1027,17 @@ export function syncPanelsFromState() {
         const gMode = fmt.prompt_guidance_mode === 'sillytavern-legacy' ? 'sillytavern-legacy' : 'rusty-guidance';
         setVal('rt-opt-guidance-mode', gMode);
         setVal('rt-style', fmt.narrative_style || '');
+        setChk('rt-anti-parrot', fmt.anti_parrot!==false);
+        setChk('rt-anti-slop', fmt.anti_slop!==false);
         setVal('rt-custom-style', fmt.custom_style || '');
         document.getElementById('rt-custom-style').hidden = fmt.narrative_style !== 'custom';
-        updateGuidanceDescription(gMode);
     }
 
     if (prefs) {
         setVal('ccm-opt-sidebar-pos', prefs.sidebar_position || 'left');
         setChk('ccm-opt-autohide-sidebar', prefs.auto_hide_sidebar);
         setChk('rt-opt-fullscreen', Boolean(prefs.fullscreen_mode));
+        setChk('rt-opt-side-characters', prefs.show_side_characters !== false);
         setChk('rt-opt-show-clock', prefs.show_clock !== false);
         setChk('rt-opt-clock-24h', Boolean(prefs.clock_24h));
         setChk('ccm-opt-desc', prefs.show_desc);
@@ -1167,13 +1157,14 @@ export function syncChatCompletionLock() {
         textCompEl.disabled = !supportsText;
     }
 
-    const apiBadge = document.getElementById('api-mode-badge');
-    if (apiBadge) {
-        apiBadge.textContent = isTextMode
-            ? 'Text Completion'
-            : (supportsText ? 'Chat Completion (Dual)' : 'Chat Completion Only');
-        apiBadge.classList.toggle('rt-pill-ok', isTextMode);
-    }
+    const chat = document.getElementById('api-chat-mode');
+    const text = document.getElementById('api-text-mode');
+    chat.setAttribute('aria-pressed', !isTextMode);
+    text.setAttribute('aria-pressed', isTextMode);
+    text.disabled = !supportsText;
+    if (!supportsText) textCompEl.checked = false;
+    document.getElementById('api-mode-badge').textContent =
+        supportsText ? (isTextMode ? '/completions' : '/chat/completions') : 'Chat only';
 
     document.getElementById('gen-chat-preset-group')?.classList.toggle('hidden', isTextMode);
     document.getElementById('gen-chat-only-sections')?.classList.toggle('hidden', isTextMode);
@@ -1270,6 +1261,8 @@ function readFormattingFromDom() {
     fmt.lorebook_budget_tokens = Math.max(64, intOr(document.getElementById('wi-token-budget')?.value, 800));
     fmt.lorebook_recursive = document.getElementById('wi-recursive')?.checked !== false;
     fmt.narrative_style = document.getElementById('rt-style').value;
+    fmt.anti_parrot=document.getElementById('rt-anti-parrot').checked;
+    fmt.anti_slop=document.getElementById('rt-anti-slop').checked;
     fmt.custom_style = document.getElementById('rt-custom-style').value;
     fmt.rag_enabled = Boolean(document.getElementById('wi-rag-enabled')?.checked);
     fmt.rag_top_k = Math.max(1, Math.min(12, intOr(document.getElementById('wi-rag-topk')?.value, 3)));
@@ -1632,7 +1625,7 @@ export function initStPanels(depObj) {
     document.getElementById('rt-style').addEventListener('change', e => {
         document.getElementById('rt-custom-style').hidden = e.target.value !== 'custom';
     });
-    ['rt-style', 'rt-custom-style', 'wi-scan-depth', 'wi-token-budget', 'wi-recursive', 'wi-rag-enabled', 'wi-rag-topk', 'wi-rag-minscore'].forEach(id => {
+    ['rt-anti-parrot', 'rt-anti-slop', 'rt-style', 'rt-custom-style', 'wi-scan-depth', 'wi-token-budget', 'wi-recursive', 'wi-rag-enabled', 'wi-rag-topk', 'wi-rag-minscore'].forEach(id => {
         document.getElementById(id)?.addEventListener('change', async () => {
             await persistFormatting();
             await refreshTokenCounter();
@@ -1747,148 +1740,210 @@ export function initStPanels(depObj) {
     const modelsCountEl = document.getElementById('api-models-count');
     const modelsFilterEl = document.getElementById('api-models-filter');
     const modelsListEl = document.getElementById('api-models-list');
-    let gatheredModels = [];
-
-    const renderGatheredModels = () => {
-        if (!modelsListEl) return;
-        const filter = (modelsFilterEl?.value || '').trim().toLowerCase();
-        const current = (modelInputEl?.value || '').trim();
-        const filtered = gatheredModels.filter(m => !filter || m.toLowerCase().includes(filter));
-        if (modelsCountEl) modelsCountEl.textContent = String(gatheredModels.length);
-        if (!gatheredModels.length) {
-            modelsListEl.innerHTML = '<span class="ccm-muted" style="font-size:0.78rem">No models loaded</span>';
-            return;
-        }
-        if (!filtered.length) {
-            modelsListEl.innerHTML = '<span class="ccm-muted" style="font-size:0.78rem">No gathered models match your filter.</span>';
-            return;
-        }
-        modelsListEl.innerHTML = filtered.map(m => {
-            const active = m === current;
-            return `<button type="button" class="rt-model-opt ${active ? 'rt-model-active' : ''}" data-model="${deps.esc(m)}">${active ? '✓ ' : ''}${deps.esc(m)}</button>`;
-        }).join('');
-        modelsListEl.querySelectorAll('.rt-model-opt').forEach(btn => {
-            btn.addEventListener('click', async () => {
-                const pickedModel = btn.dataset.model;
-                if (modelInputEl) modelInputEl.value = pickedModel;
-                renderGatheredModels();
-                const s = deps.getSettings();
-                const fmt = deps.getFormatting();
-                const selProv = provEl?.value || s.api_provider;
-                const selEp = document.getElementById('api-endpoint')?.value?.trim() || s.api_endpoint;
-                const selKey = keyEl?.value || '';
-                if (s) {
-                    s.api_provider = selProv;
-                    s.api_endpoint = selEp;
-                    s.model = pickedModel;
-                    await invoke('save_settings', { settings: s });
-                    if (selKey.trim()) {
-                        await invoke('save_api_key', { provider: selProv, apiKey: selKey });
-                    }
-                    if (fmt) {
-                        fmt.use_text_completion = Boolean(document.getElementById('api-text-completion')?.checked);
-                        await invoke('save_formatting', { formatting: fmt });
-                    }
-                    syncChatCompletionLock();
-                    await refreshTokenCounter();
-                }
-                deps.showToast(`Active model: ${pickedModel}`);
-            });
-        });
-    };
-
-    gatherEndpointModels = async ({ silent = false, autoOpen = true } = {}) => {
-        const provider = provEl?.value || 'openai-compatible';
-        const endpoint = document.getElementById('api-endpoint')?.value?.trim() || '';
-        const apiKey = keyEl?.value || '';
-        const fetchBtn = document.getElementById('api-fetch-models-btn');
-        if (!endpoint) {
-            if (!silent) deps.showToast('Enter an Endpoint URL first', true);
-            return [];
-        }
-        if (fetchBtn) { fetchBtn.disabled = true; fetchBtn.textContent = 'Fetching…'; }
+    const endpointEl = document.getElementById('api-endpoint');
+    const form = document.getElementById('api-settings-form');
+    const browse = document.getElementById('api-fetch-models-btn');
+    const refresh = document.getElementById('api-refresh-models');
+    const mode = document.getElementById('api-text-completion');
+    const read = () => ({
+        api_provider: provEl.value,
+        api_endpoint: endpointEl.value.trim(),
+        model: modelInputEl.value.trim(),
+    });
+    const identity = initIdentity(deps, read);
+    const recents=bindRecent(deps,read,identity,model=>{
+        if(keyEl.disabled || form.dataset.busy)return;
+        modelInputEl.value=model;
+        identity.reset();
+        resetStatus();
+        form.requestSubmit();
+    },async model=>{
+        if(form.dataset.busy || deps.archiveBusy() || deps.switching())return deps.showToast('Wait for the current operation to finish.');
+        const active=deps.getSettings();
+        const settings=withHistory(active,{...active,model});
         try {
-            const models = await invoke('fetch_api_models', { provider, endpoint, apiKey });
-            gatheredModels = Array.isArray(models) ? models : [];
-            renderGatheredModels();
-            if (autoOpen && modelsPanelEl) modelsPanelEl.open = true;
-            if (!silent) deps.showToast(`Gathered ${gatheredModels.length} model(s) ✓`);
-            return gatheredModels;
-        } catch (err) {
-            if (!silent) deps.showToast(`Could not gather models: ${err}`, true);
-            return [];
+            const pending=invoke('save_settings',{settings});
+            deps.setSwitch(pending);
+            await pending;
+            if(deps.getSettings()!==active)return;
+            Object.assign(active,settings);
+            if(provEl.value===active.api_provider){
+                modelInputEl.value=model;
+                identity.reset();
+                resetStatus();
+            }
+            document.getElementById('rt-model-name-slide').textContent=model;
+            deps.warmModelLineageIcons();
+            recents();
+            await refreshTokenCounter();
+        } catch(error){deps.showToast('Model switch failed. '+error,true);}
+        finally{deps.setSwitch(null);}
+    },async (provider,model)=>{
+        if (form.dataset.busy || deps.switching()) return deps.showToast('Wait for the current change to finish.');
+        const active=deps.getSettings();
+        const settings=withoutRecent(active,provider,model);
+        form.dataset.busy='1';
+        try {
+            await invoke('save_settings',{settings});
+            active.recent_models=settings.recent_models;
+            recents();
+            deps.showToast('Removed from model history');
         } finally {
-            if (fetchBtn) { fetchBtn.disabled = false; fetchBtn.textContent = '↻ Fetch Models'; }
+            delete form.dataset.busy;
+        }
+    });
+    if(deps.getSettings())recents();
+    document.getElementById("rt-model-pill").addEventListener("focus",recents);
+    let gatheredModels = [], generation = 0, fetching = false, limit = 50;
+    const setCatalog = open => {
+        modelsPanelEl.hidden = !open;
+        browse.setAttribute('aria-expanded', open);
+        if (open) {
+            modelsFilterEl.focus({preventScroll:true});
+            modelsPanelEl.scrollIntoView({block:'nearest'});
         }
     };
-
-    const loadKeyIfNeeded = async (nextProvider, preserveIfSame) => {
-        const prevProvider = provEl?.dataset.prevProvider || provEl?.value;
-        if (provEl) provEl.dataset.prevProvider = nextProvider;
-        if (preserveIfSame && prevProvider === nextProvider && keyEl?.value.trim()) {
-            updateApiKeyMaskPill();
+    function renderGatheredModels() {
+        modelsCountEl.textContent = gatheredModels.length || '';
+        if (modelsPanelEl.hidden) return;
+        const query = modelsFilterEl.value.trim().toLowerCase();
+        const filtered = gatheredModels.filter(id => id.toLowerCase().includes(query));
+        const settings = read();
+        modelsListEl.innerHTML = filtered.slice(0,limit).map(model => {
+            const active = model === settings.model;
+            return `<button type="button" class="rt-model-opt ${active ? 'rt-model-active' : ''}" data-model="${deps.esc(model)}">${identity.icon({...settings, model})}<span>${deps.esc(model)}</span></button>`;
+        }).join('') || (fetching ? 'Loading models…' : gatheredModels.length ? 'No matches' : 'No models available');
+        if (filtered.length > limit)
+            modelsListEl.insertAdjacentHTML('beforeend', '<button type="button" class="ccm-btn-ghost" data-more>Show more</button>');
+    }
+    modelsListEl.onclick = e => {
+        if (e.target.closest('[data-more]')) {
+            limit += 50;
+            renderGatheredModels();
             return;
         }
-        const key = await invoke('get_api_key', { provider: nextProvider });
-        if (keyEl) keyEl.value = key || '';
-        updateApiKeyMaskPill();
-    };
-
-    const applyDefaultTextCompletionForProvider = async (provider) => {
-        const textCompEl = document.getElementById('api-text-completion');
-        const fmt = deps.getFormatting?.();
-        const nextText = LOCAL_TEXTGEN_DEFAULT_PROVIDERS.has(provider);
-        if (textCompEl) textCompEl.checked = nextText;
-        if (fmt) {
-            fmt.use_text_completion = nextText;
-            await invoke('save_formatting', { formatting: fmt });
+        const btn = e.target.closest('[data-model]');
+        if (!btn) return;
+        if (modelInputEl.value.trim() !== btn.dataset.model) {
+            resetStatus();
+            modelInputEl.value = btn.dataset.model;
+            identity.reset();
         }
+        setCatalog(false);
+        form.requestSubmit();
     };
-
-    document.querySelectorAll('.rt-ep-preset').forEach(btn => {
-        btn.addEventListener('click', async () => {
-            const nextProv = btn.dataset.provider;
-            document.getElementById('api-provider').value = nextProv;
-            document.getElementById('api-endpoint').value = btn.dataset.url;
-            await loadKeyIfNeeded(nextProv, true);
-            await applyDefaultTextCompletionForProvider(nextProv);
-            syncChatCompletionLock();
-            if (testResEl) testResEl.classList.add('hidden');
-            gatheredModels = [];
-            renderGatheredModels();
-            const hasCreds = KEYLESS_PROVIDERS.has(nextProv) || Boolean(keyEl?.value?.trim());
-            if (hasCreds) {
-                await gatherEndpointModels({ silent: true, autoOpen: true });
-            }
-            deps.showToast(`${btn.textContent} selected`);
-        });
-    });
-
-    provEl?.addEventListener('change', async () => {
-        const provider = provEl.value;
-        document.getElementById('api-endpoint').value = PROVIDER_DEFAULTS[provider] || '';
-        await loadKeyIfNeeded(provider, false);
-        await applyDefaultTextCompletionForProvider(provider);
+    function resetStatus() {
+        testResEl.classList.add('hidden');
+        activePillEl.textContent = 'Not tested';
+        activePillEl.classList.remove('rt-pill-ok','rt-pill-err');
+        document.getElementById('api-status').textContent = '';
+    }
+    function invalidate() {
+        generation++;
         gatheredModels = [];
+        fetching = refresh.disabled = false;
+        setCatalog(false);
+        modelsFilterEl.value = '';
+        limit = 50;
         renderGatheredModels();
-        if (testResEl) testResEl.classList.add('hidden');
-        syncChatCompletionLock();
-        if (KEYLESS_PROVIDERS.has(provider) || keyEl?.value?.trim()) {
-            await gatherEndpointModels({ silent: true, autoOpen: true });
+        resetStatus();
+    }
+    async function fetchCatalog() {
+        const {api_provider:provider, api_endpoint:endpoint} = read();
+        if (!endpoint) return deps.showToast('Enter an endpoint URL first', true);
+        if (fetching) return;
+        const current = generation;
+        fetching = refresh.disabled = true;
+        renderGatheredModels();
+        try {
+            const res = await invoke('fetch_api_models', {provider, endpoint, apiKey:keyEl.value});
+            if (current !== generation) return;
+            gatheredModels = Array.isArray(res) ? res : [];
+        } catch {
+            if (current === generation) deps.showToast('Could not load models. Check the connection.', true);
+        } finally {
+            if (current === generation) {
+                fetching = refresh.disabled = false;
+                renderGatheredModels();
+                if (!modelsPanelEl.hidden) modelsPanelEl.scrollIntoView({block:'nearest'});
+            }
         }
+    }
+    browse.onclick = () => {
+        setCatalog(modelsPanelEl.hidden);
+        if (modelsPanelEl.hidden) return;
+        renderGatheredModels();
+        if (!gatheredModels.length) fetchCatalog();
+        modelsPanelEl.scrollIntoView({block:'nearest'});
+    };
+    refresh.onclick = fetchCatalog;
+    document.getElementById('api-hide-models').onclick = () => setCatalog(false);
+    modelsFilterEl.oninput = () => { limit = 50; renderGatheredModels(); };
+    modelsFilterEl.onkeydown = e => {
+        if (e.key === 'Enter') e.preventDefault();
+        if (e.key === 'Escape') { e.stopPropagation(); setCatalog(false); browse.focus(); }
+    };
+    const lookupDraft = previewLookup(read, invoke, () => {
+        identity.paint();
+        recents();
+        renderGatheredModels();
     });
-
-    keyEl?.addEventListener('input', updateApiKeyMaskPill);
-    modelInputEl?.addEventListener('input', renderGatheredModels);
-    modelsFilterEl?.addEventListener('input', renderGatheredModels);
-    document.getElementById('api-fetch-models-btn')?.addEventListener('click', () => gatherEndpointModels({ silent: false, autoOpen: true }));
-
-    document.getElementById('api-key-toggle')?.addEventListener('click', () => {
-        if (!keyEl) return;
-        const showing = keyEl.type === 'text';
-        keyEl.type = showing ? 'password' : 'text';
-        document.getElementById('api-key-toggle').textContent = showing ? '👁' : '🙈';
-    });
+    modelInputEl.oninput = () => { identity.reset(); recents(); resetStatus(); setCatalog(false); lookupDraft(); };
+    endpointEl.oninput = () => { invalidate(); identity.reset(); recents(); lookupDraft(); };
+    keyEl.oninput = () => { invalidate(); updateApiKeyMaskPill(); };
+    const visibility = document.getElementById('api-key-toggle');
+    function reveal(show) {
+        keyEl.type = show ? 'text' : 'password';
+        visibility.setAttribute('aria-pressed', show);
+        visibility.title = show ? 'Hide key' : 'Show key';
+        visibility.setAttribute('aria-label', visibility.title);
+    }
+    visibility.onclick = () => reveal(keyEl.type === 'password');
+    let loading = 0;
+    async function loadConnection() {
+        const provider = provEl.value;
+        const request = ++loading;
+        recents();
+        invalidate();
+        identity.reset();
+        lookupDraft();
+        reveal(false);
+        keyEl.value = '';
+        updateApiKeyMaskPill();
+        keyEl.disabled = true;
+        browse.disabled = true;
+        form.querySelector('[type=submit]').disabled = true;
+        try {
+            const key = await invoke('get_api_key', {provider});
+            if (request !== loading || provider !== provEl.value) return;
+            keyEl.value = key || '';
+            updateApiKeyMaskPill();
+        } catch {
+            if (request === loading) deps.showToast('Could not load the saved key.', true);
+        } finally {
+            if (request === loading) {
+                keyEl.disabled = browse.disabled = false;
+                form.querySelector('[type=submit]').disabled = Boolean(form.dataset.busy);
+            }
+        }
+    }
+    openConnection = loadConnection;
+    provEl.onchange = async () => {
+        modelInputEl.value=withHistory(deps.getSettings(),deps.getSettings()).recent_models[provEl.value]?.[0]||'';
+        endpointEl.value = PROVIDER_DEFAULTS[provEl.value] || '';
+        mode.checked = LOCAL_TEXTGEN_DEFAULT_PROVIDERS.has(provEl.value);
+        syncChatCompletionLock();
+        const fmt = deps.getFormatting();
+        fmt.use_text_completion = mode.checked;
+        await Promise.all([loadConnection(), invoke('save_formatting', {formatting:fmt})]);
+    };
+    for (const type of ['chat','text']) {
+        document.getElementById('api-' + type + '-mode').onclick = () => {
+            if (mode.disabled || mode.checked === (type === 'text')) return;
+            mode.checked = type === 'text';
+            mode.dispatchEvent(new Event('change'));
+        };
+    }
 
     document.getElementById('api-text-completion')?.addEventListener('change', async (e) => {
         const fmt = deps.getFormatting();
@@ -1911,7 +1966,11 @@ export function initStPanels(depObj) {
 
     document.getElementById('api-key-clear')?.addEventListener('click', async () => {
         const provider = provEl?.value || deps.getSettings().api_provider;
+        if (keyEl.disabled) return;
+        const current = generation;
         await invoke('delete_api_key', { provider });
+        if (generation !== current) return;
+        invalidate();
         if (keyEl) keyEl.value = '';
         updateApiKeyMaskPill();
         await refreshMachineSecretsInfo();
@@ -1919,6 +1978,7 @@ export function initStPanels(depObj) {
     });
 
     document.getElementById('api-test-btn')?.addEventListener('click', async () => {
+        if (keyEl.disabled) return;
         const btn = document.getElementById('api-test-btn');
         const provider = provEl?.value || 'openai-compatible';
         const endpoint = document.getElementById('api-endpoint').value.trim();
@@ -1926,6 +1986,8 @@ export function initStPanels(depObj) {
         const model = modelInputEl?.value.trim() || '';
 
         btn.disabled = true;
+        const current = generation;
+        resetStatus();
         btn.textContent = 'Testing…';
         if (testResEl) {
             testResEl.classList.remove('hidden', 'rt-test-ok', 'rt-test-err');
@@ -1933,13 +1995,14 @@ export function initStPanels(depObj) {
         }
         try {
             const res = await invoke('test_api_connection', { provider, endpoint, apiKey, model });
+            if (current !== generation || model !== read().model) return;
             if (testResEl) {
                 testResEl.classList.remove('hidden');
                 testResEl.classList.toggle('rt-test-ok', Boolean(res.ok));
                 testResEl.classList.toggle('rt-test-err', !res.ok);
                 testResEl.innerHTML = `
                     <div class="rt-test-head">
-                        <strong>${res.ok ? '✓ Connection OK' : '✕ Connection Failed'}</strong>
+                        <strong>${res.ok ? 'Connection successful' : 'Connection failed'}</strong>
                         <span class="ccm-muted">${res.latency_ms} ms · ${deps.esc(res.key_hint)}</span>
                     </div>
                     <div class="rt-test-msg">${deps.esc(res.message)}</div>
@@ -1954,44 +2017,63 @@ export function initStPanels(depObj) {
             if (Array.isArray(res.models) && res.models.length) {
                 gatheredModels = res.models;
                 renderGatheredModels();
-                if (modelsPanelEl) modelsPanelEl.open = true;
             }
-            deps.showToast(res.ok ? 'Connection test passed ✓' : 'Connection test failed', !res.ok);
         } catch (err) {
+            if (current !== generation || model !== read().model) return;
             if (testResEl) {
                 testResEl.classList.remove('hidden', 'rt-test-ok');
                 testResEl.classList.add('rt-test-err');
                 testResEl.textContent = String(err);
             }
-            deps.showToast(`Test error: ${err}`, true);
+            activePillEl.textContent = 'Test failed';
         } finally {
             btn.disabled = false;
-            btn.textContent = '⚡ Test Connection';
+            btn.textContent = 'Test connection';
         }
     });
 
     document.getElementById('af-open-api-btn')?.addEventListener('click', () => toggleDrawer('rm_api_block'));
 
-    document.getElementById('api-settings-form')?.addEventListener('submit', async (e) => {
+    form.addEventListener('submit', async e => {
         e.preventDefault();
-        const s = deps.getSettings();
-        const provider = provEl.value;
+        if (keyEl.disabled || form.dataset.busy) return;
+        const current = generation;
+        const settings = withHistory(deps.getSettings(), {...deps.getSettings(), ...read()});
+        const provider = settings.api_provider;
         const apiKey = keyEl.value;
-        s.api_provider = provider;
-        s.api_endpoint = document.getElementById('api-endpoint').value.trim();
-        s.model = document.getElementById('api-model').value.trim();
-        await invoke('save_settings', { settings: s });
-        await invoke('save_api_key', { provider, apiKey });
-        const normalizedKey = await invoke('get_api_key', { provider });
-        if (keyEl) keyEl.value = normalizedKey || '';
-        updateApiKeyMaskPill();
-        await persistFormatting();
-        await refreshMachineSecretsInfo();
-        syncChatCompletionLock();
-        await refreshTokenCounter();
-        const st = document.getElementById('api-status');
-        if (st) { st.textContent = 'Saved ✓'; setTimeout(() => { st.textContent = ''; }, 2500); }
-        deps.showToast('API settings & per-machine secrets saved ✓');
+        const status = document.getElementById('api-status');
+        setCatalog(false);
+        form.dataset.busy = '1';
+        form.querySelector('.rt-drawer-body').inert = true;
+        form.querySelector('[type=submit]').disabled = true;
+        try {
+            await identity.commit();
+            await invoke('save_settings', {settings});
+            Object.assign(deps.getSettings(), settings);
+            recents();
+            deps.warmModelLineageIcons?.();
+            if (apiKey.trim()) await invoke('save_api_key', {provider, apiKey});
+            const normalized = await invoke('get_api_key', {provider});
+            if (current === generation) {
+                keyEl.value = normalized || '';
+                reveal(false);
+                updateApiKeyMaskPill();
+            }
+            await persistFormatting();
+            syncChatCompletionLock();
+            await refreshTokenCounter();
+            if (current === generation && read().model === settings.model) {
+                status.textContent = 'Saved';
+                identity.reset();
+                setTimeout(() => { status.textContent = ''; }, 2500);
+            }
+        } catch (error) {
+            deps.showToast(error.message === 'Choose an image first.' ? error.message : 'Could not save all connection settings.', true);
+        } finally {
+            delete form.dataset.busy;
+            form.querySelector('.rt-drawer-body').inert = false;
+            form.querySelector('[type=submit]').disabled = keyEl.disabled;
+        }
     });
 
     // Advanced Formatting power toggles & Save
@@ -2268,28 +2350,38 @@ export function initStPanels(depObj) {
     });
 
     // Working Settings Controls + Sub-menu Navigation
-    document.querySelectorAll('#rm_extensions_block .rt-set-nav-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const tab = btn.dataset.setTab;
-            document.querySelectorAll('#rm_extensions_block .rt-set-nav-btn').forEach(b => b.classList.toggle('active', b === btn));
-            document.querySelectorAll('#rm_extensions_block .rt-set-pane').forEach(p => p.classList.toggle('active', p.dataset.setPane === tab));
-        });
-    });
+    const settingsPanel=document.getElementById('rm_extensions_block');
+    const searchSettings=document.getElementById('rt-settings-search');
+    const categories=settingsPanel.querySelectorAll('.rt-set-nav-btn');
+    let category='ai';
+    function showCategory(){
+        const q=searchSettings.value.trim().toLowerCase();
+        let matches=0;
+        for(const button of categories){
+            const active=!q && category===button.dataset.setTab;
+            button.classList.toggle('active',active);
+            button.setAttribute('aria-pressed',active);
+        }
+        for(const pane of settingsPanel.querySelectorAll('.rt-set-pane')){
+            let found=false;
+            for(const card of pane.querySelectorAll('.rt-set-card')){
+                card.hidden=!!q && !(pane.querySelector('h2').textContent+' '+card.textContent).toLowerCase().includes(q);
+                if(!card.hidden) found=true;
+            }
+            pane.classList.toggle('active',q?found:pane.dataset.setPane===category);
+            if(found) matches++;
+        }
+        document.getElementById('rt-no-settings').hidden=matches>0;
+        settingsPanel.querySelector('.rt-set-main').scrollTop=0;
+    }
+    searchSettings.oninput=showCategory;
+    for(const btn of categories){
+        if (btn.dataset.icon) btn.insertAdjacentHTML('afterbegin',glyph(btn.dataset.icon));
+        btn.onclick=()=>{category=btn.dataset.setTab;searchSettings.value='';showCategory();};
+    }
 
-    document.getElementById('rt-opt-open-gen-cfg')?.addEventListener('click', () => toggleDrawer('left-nav-panel'));
-    document.getElementById('rt-opt-open-af')?.addEventListener('click', () => toggleDrawer('AdvancedFormatting'));
-    document.getElementById('rt-use-v2').onclick = async () => {
-        try {
-            const res = await invoke('set_prompt_guidance_mode', { mode: 'rusty-guidance', force: false, upgrade: true });
-            deps.setSettings(res.settings);
-            deps.setFormatting(res.formatting);
-            syncPanelsFromState();
-            await refreshTokenCounter();
-            deps.showToast('V2 applied to stock prompts. Custom text preserved.');
-        } catch (err) { deps.showToast(String(err), true); }
-    };
     document.getElementById('rt-opt-guidance-mode')?.addEventListener('change', async (e) => {
-        if (!window.confirm('Replace the active base prompts with this profile? To keep custom prompts, cancel and use Apply V2 to built-in prompts.')) {
+        if (!window.confirm('Replace the active base prompts with this profile? Custom base prompts will be overwritten.')) {
             syncPanelsFromState();
             return;
         }
@@ -2336,6 +2428,7 @@ export function initStPanels(depObj) {
         try {
             await invoke('save_settings', { settings });
             deps.warmModelLineageIcons?.(true);
+            if (settings.hf_lineage_lookup) lookupDraft();
             deps.showToast(e.target.checked
                 ? 'Model lineage lookup on — model names go to huggingface.co'
                 : 'Model lineage lookup off — local metadata only');
@@ -2346,7 +2439,7 @@ export function initStPanels(depObj) {
     document.getElementById('rt-opt-theme')?.addEventListener('change', async (e) => {
         const settings = deps.getSettings();
         if (!settings) return;
-        const theme = ['midnight', 'onyx', 'ember', 'daylight'].includes(e.target.value) ? e.target.value : 'midnight';
+        const theme = ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'tide', 'mulberry', 'graphite', 'daylight'].includes(e.target.value) ? e.target.value : 'midnight';
         settings.theme = theme;
         deps.applyTheme?.(theme);
         try {
@@ -2356,6 +2449,7 @@ export function initStPanels(depObj) {
             deps.showToast(`Could not save colour scheme: ${err?.message || err}`, true);
         }
     });
+    document.getElementById('rt-opt-side-characters')?.addEventListener('change', e => { deps.getPrefs().show_side_characters = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-show-clock')?.addEventListener('change', (e) => { deps.getPrefs().show_clock = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-clock-24h')?.addEventListener('change', (e) => { deps.getPrefs().clock_24h = e.target.checked; saveAndApply(); });
     document.getElementById('ccm-opt-columns')?.addEventListener('change', (e) => { deps.getPrefs().columns = Number(e.target.value) || 4; deps.saveUiState(); deps.applyCols?.(); });
@@ -2614,8 +2708,6 @@ export function initStPanels(depObj) {
                 sel.innerHTML = [...list].sort().map(u => `<option value="${deps.esc(u)}">${deps.esc(u)}</option>`).join('');
                 sel.value = cfg?.active_user || 'default-user';
             }
-            setVal('rt-cfg-port', String(cfg?.port ?? 8000));
-            setChk('rt-cfg-listen', Boolean(cfg?.listen));
         } catch { /* ignore on non-server stub */ }
     };
     refreshProfilesAndServerConfig();
@@ -2668,30 +2760,7 @@ export function initStPanels(depObj) {
         });
     });
 
-    const saveCfgFromUi = async () => {
-        try {
-            const cfg = await invoke('get_server_config');
-            cfg.port = Math.max(1024, Math.min(65535, intOr(document.getElementById('rt-cfg-port')?.value, 8000)));
-            cfg.listen = Boolean(document.getElementById('rt-cfg-listen')?.checked);
-            await invoke('save_server_config', { config: cfg });
-            deps.showToast('Saved config.yaml ✓');
-        } catch (err) {
-            deps.showToast(`Config save failed: ${err}`, true);
-        }
-    };
-    document.getElementById('rt-cfg-port')?.addEventListener('change', saveCfgFromUi);
-    document.getElementById('rt-cfg-listen')?.addEventListener('change', saveCfgFromUi);
-    document.getElementById('rt-launch-browser')?.addEventListener('click', async () => {
-        const badge = document.getElementById('rt-server-status');
-        try {
-            const url = await invoke('launch_browser_server');
-            if (badge) { badge.textContent = url; badge.classList.add('rt-pill-ok'); }
-            deps.showToast(`Browser Server launched at ${url}`);
-        } catch (err) {
-            deps.showToast(`Server launch failed: ${err}`, true);
-        }
-    });
-
+    bindBrowserMode(invoke, deps.showToast);
     initDraggableModals();
 }
 

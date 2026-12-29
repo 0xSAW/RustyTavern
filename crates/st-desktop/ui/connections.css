@@ -1,0 +1,77 @@
+/* Connections: pin the actions and let the catalog scroll independently. */
+#rm_api_block {
+    width:min(660px, 100vw - 100px) !important;
+    max-height:min(760px, 100dvh - 68px) !important;
+    background:var(--ccm-bg2) !important;
+    box-shadow:0 20px 68px #0006 !important;
+    container-type:inline-size;
+}
+#rm_api_block [hidden] { display:none !important; }
+#rm_api_block .rt-drawer-head { padding:16px 22px; background:none; flex:none; gap:6px; }
+#rm_api_block .rt-drag-title { flex:1; gap:10px; color:var(--ccm-strong); }
+#rm_api_block h3 { font-size:1.16rem; letter-spacing:-.025em; }
+#rm_api_block .rt-drawer-close { margin:0; }
+#api-settings-form { display:flex; flex-direction:column; min-height:0; flex:1 1 auto; }
+#api-settings-form .rt-drawer-body { flex:1 1 auto; gap:17px; padding:20px 24px; scrollbar-width:thin; }
+#api-settings-form .rt-drawer-body > * { flex:none; }
+#api-settings-form .rt-api-actions {
+    padding:15px 24px; border-top:1px solid var(--ccm-border); flex:none; justify-content:flex-end;
+}
+#api-status { margin-right:auto; color:var(--ccm-green); font-size:.85rem; }
+#api-settings-form .rt-api-actions button { padding:10px 18px; border-radius:10px; font-weight:600; }
+#api-settings-form .ccm-btn-primary { color:var(--ccm-bg); background:var(--ccm-strong); border:none; }
+#api-settings-form .ccm-btn-primary:hover { opacity:.88; }
+.api-pair { display:grid; grid-template-columns:minmax(0, .95fr) minmax(0, 1.35fr); gap:14px; }
+.api-pair label { display:grid; gap:7px; min-width:0; }
+#api-settings-form label, .api-label { font-size:.84rem; font-weight:600; color:var(--ccm-text); }
+.api-label { display:flex; align-items:center; justify-content:space-between; margin-bottom:7px; }
+#api-mode-badge,#api-key-mask-pill { color:var(--ccm-muted); font-size:.76rem; font-weight:400; }
+#api-settings-form .ccm-field-input {
+    background:var(--ccm-bg); min-width:0; width:100%; height:39px; padding:8px 12px;
+    font-size:.88rem; border:1px solid var(--ccm-border); border-radius:10px; color:var(--ccm-text);
+}
+#api-settings-form select.ccm-field-input { appearance:auto; }
+#api-settings-form .ccm-field-input:focus { border-color:var(--ccm-accent); outline:0; }
+#api-settings-form .rt-key-row input { flex:1; }
+#api-settings-form .rt-key-row { gap:9px; }
+#rm_api_block .ccm-ibtn { flex:none; border:none; background:none; color:var(--ccm-muted); }
+#rm_api_block .ccm-ibtn:is(:hover,[aria-pressed=true]) { background:var(--ccm-bg); color:var(--ccm-strong); }
+.api-modes { display:flex; padding:4px; border-radius:12px; background:var(--ccm-bg); }
+.api-modes button,#api-edit-icon,#api-fetch-models-btn {
+    display:inline-flex; align-items:center; justify-content:center; gap:7px; font-size:.85rem;
+    font-weight:600; border:0; cursor:pointer; color:var(--ccm-muted); background:none; padding:9px;
+}
+.api-modes button { flex:1; border-radius:9px; }
+.api-modes button[aria-pressed=true] { color:var(--ccm-strong); background:var(--ccm-bg2); box-shadow:0 1px 5px #0002; }
+#api-settings-form button:disabled { opacity:.42; cursor:default; }
+#api-edit-icon { font-size:.79rem; color:var(--ccm-accent); padding:0; }
+#api-edit-icon svg { width:14px; height:14px; }
+#api-fetch-models-btn { border-radius:10px; color:var(--ccm-text); background:rgba(var(--ccm-ink-rgb),.065); height:39px; padding:0 13px; }
+#api-fetch-models-btn:hover, #api-upload:hover { background:var(--ccm-accent-s); }
+#api-models-count:empty { display:none; }
+#api-icon-preview { font-size:36px; display:grid; place-items:center; width:40px; }
+.rt-model-image { width:1em; height:1em; object-fit:cover; border-radius:50%; flex:none; }
+.mes-trace :is(.rt-monogram,.rt-model-image) { width:18px; height:18px; }
+#rt-model-icon :is(.rt-monogram,.rt-model-image) { width:22px; height:22px; }
+#api-icon-editor { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+#api-icon-editor select { max-width:165px; }
+#api-mono, #api-swatches { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+#api-mono #api-letters { width:56px; text-align:center; }
+#api-swatches button { width:22px; height:22px; border-radius:50%; border:0; cursor:pointer; }
+#api-swatches button[aria-pressed=true] { outline:2px solid var(--ccm-text); outline-offset:1px; }
+#api-upload { padding:10px 14px; border-radius:10px; border:1px dashed var(--ccm-border); cursor:pointer; }
+#api-models-list { margin-top:8px; max-height:clamp(110px,23dvh,200px); scrollbar-width:thin; gap:2px; color:var(--ccm-muted); }
+#api-models-list .rt-model-opt {
+    width:100%; display:flex; align-items:center; text-align:left; gap:10px; background:none;
+    border:0; padding:8px 10px; font-size:20px; color:var(--ccm-text);
+}
+#api-models-list .rt-model-opt span { font-size:.86rem; overflow-wrap:anywhere; white-space:normal; }
+#api-models-list .rt-model-opt:is(:hover,.rt-model-active) { background:var(--ccm-accent-s); }
+#api-test-result { margin:0; overflow-wrap:anywhere; }
+@container (max-width:510px) {
+    .api-pair { grid-template-columns:1fr; }
+    #api-settings-form .rt-drawer-body { padding:14px; }
+    #rm_api_block .rt-drag-title svg, .api-modes svg, #api-fetch-models-btn svg { display:none; }
+    #api-settings-form .rt-api-actions { padding:12px; }
+    #api-settings-form .rt-api-actions button { padding:9px; }
+}

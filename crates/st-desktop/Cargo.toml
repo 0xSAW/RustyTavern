@@ -8,6 +8,10 @@ license.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+sha2 = "0.10"
+axum.workspace = true
+tower.workspace = true
+getrandom = "0.4"
 base64.workspace = true
 chrono.workspace = true
 dirs-next.workspace = true

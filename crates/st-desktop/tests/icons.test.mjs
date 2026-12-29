@@ -80,11 +80,11 @@ if (process.platform === 'win32') {
     ok(byKey.size >= 18, `families resolve to ${byKey.size} distinct real brand marks`);
 }
 
-/* no monogram/initial tiles remain anywhere in the module */
+/* Only unknown models should use automatic monograms. */
 {
-    const iconsSrc = readFileSync(`${UI}/icons.js`, 'utf8');
-    ok(!/monogram/i.test(iconsSrc), 'the monogram tile code path is gone');
-    ok(!/<text\b/i.test(iconsSrc), 'no icon draws text/initials');
+    const unknown = getProviderIconSvg('llamacpp', 'Midnight-Rose-12B-Q4_K_M.gguf');
+    ok(unknown.includes('rt-monogram'), 'unknown models have stable monograms');
+    ok(unknown.includes('>MR</text>'), 'initials omit technical suffixes');
     for (const [key, svg] of byKey) ok(!/<text\b/i.test(svg), `${key} glyph is not a letter tile`);
 }
 
@@ -108,11 +108,11 @@ for (const [provider, key] of [
     ['minimax', 'minimax'],
     ['moonshot', 'kimi'],
 ]) {
-    ok(getProviderIconSvg(provider, 'mystery-model-7b').includes(`rt-prov-${key}`), `${provider} falls back to ${key}`);
+    ok(getProviderIconSvg(provider, '').includes(`rt-prov-${key}`), `${provider} falls back to ${key}`);
 }
 
-/* ── 4. unknown stays generic ───────────────────────────────────── */
-ok(getProviderIconSvg('some-custom-endpoint', 'totally-unknown-model') === genericSvg, 'unknown provider + model → generic chip');
+/* ── 4. unknown model uses initials ───────────────────────────────────── */
+ok(getProviderIconSvg('some-custom-endpoint', 'totally-unknown-model').includes('rt-monogram'), 'unknown provider + model → generic chip');
 ok(getProviderIconSvg('', '') === genericSvg, 'empty pair → generic chip');
 
 /* ── 5. the token pill has its own glyph ─────────────────────────── */
@@ -172,7 +172,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
     for (const m of css.matchAll(/(?:^|\n)(?::root,\s*)?\[data-theme="([a-z]+)"\]\s*\{([^}]*)\}/g)) {
         blocks[m[1]] = parseVars(m[2]);
     }
-    const THEMES = ['midnight', 'onyx', 'ember', 'daylight'];
+    const THEMES = ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'daylight'];
     const required = ['bg', 'bg2', 'bg3', 'text', 'muted', 'border', 'accent', 'accent-s', 'green', 'gold', 'red', 'bubble'];
     const lum = (hex) => {
         const n = parseInt(hex.slice(1), 16);
@@ -207,6 +207,11 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
         }
         if (plainHex(vars['ccm-accent']) && plainHex(vars['ccm-bg2'])) {
             ok(contrast(vars['ccm-accent'], vars['ccm-bg2']) >= 3, `${theme} accent reads on bg2 (${contrast(vars['ccm-accent'], vars['ccm-bg2']).toFixed(2)})`);
+        }
+        if (vars['ccm-on-accent']) {
+            ok(contrast(vars['ccm-on-accent'], vars['ccm-accent']) >= 4.5, theme+' button text reads on accent');
+            ok(contrast(vars['ccm-text'], vars['ccm-bubble']) >= 7, theme+' has high contrast on messages');
+            ok(contrast(vars['ccm-muted'], vars['ccm-bg3']) >= 4.5, theme+' muted text reads on raised surfaces');
         }
         const SURFACE = vars['ccm-bubble'];
         for (const [key, color] of Object.entries(BRAND_COLOR_MAP)) {
@@ -252,7 +257,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
 
     // before the lookup the name rules rule
     ok(getProviderIconSvg('openrouter', 'WizardLM-2-7B').includes('rt-prov-mistral'), 'before lineage: WizardLM paints from the name rule');
-    ok(getProviderIconSvg('', 'house-finetune-v3') === genericSvg, 'before lineage: an unknown finetune is the generic chip');
+    ok(getProviderIconSvg('', 'house-finetune-v3').includes('rt-monogram'), 'before lineage: an unknown finetune uses initials');
 
     ok(await primeModelLineage('WizardLM-2-7B', fakeInvoke) === 'llama', 'lineage derives the base family (Meta/Llama)');
     ok(getProviderIconSvg('openrouter', 'WizardLM-2-7B').includes('rt-prov-llama'), 'lineage beats the name rule: WizardLM wears the Llama mark');
@@ -265,7 +270,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
 
     const failed = await primeModelLineage('broken-lookup', fakeInvoke);
     ok(failed === null, 'a rejected lookup returns null');
-    ok(getProviderIconSvg('', 'broken-lookup') === genericSvg, 'a failed lookup keeps the generic chip');
+    ok(getProviderIconSvg('', 'broken-lookup').includes('rt-monogram'), 'a failed lookup keeps the monogram');
     ok(getModelLineageFamily('broken-lookup') === null, 'a failed lookup is cached as no-lineage');
 
     ok(await primeModelLineage('empty-lineage', fakeInvoke) === null, 'a lineage with no base returns null');
@@ -280,7 +285,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
 
     const noInvoke = await primeModelLineage('browser-mode-model');
     ok(noInvoke === null, 'without a Tauri bridge the lookup degrades to null');
-    ok(getProviderIconSvg('', 'browser-mode-model') === genericSvg, 'and the icon is unchanged');
+    ok(getProviderIconSvg('', 'browser-mode-model').includes('rt-monogram'), 'and the icon is unchanged');
 }
 
 /* ── 11. the opt-in toggle and the warm-up are wired ─────────────── */
@@ -308,7 +313,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
     const storage = readFileSync(`${UI}/../../st-storage/src/lib.rs`, 'utf8');
     ok(html.includes('id="rt-opt-theme"'), 'the colour scheme picker exists in Settings');
     ok(html.includes('Colour Scheme'), 'the picker sits under an Appearance section');
-    for (const theme of ['midnight', 'onyx', 'ember', 'daylight']) {
+    for (const theme of ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'daylight']) {
         ok(html.includes(`value="${theme}"`), `the picker offers the ${theme} scheme`);
     }
     ok(html.includes("localStorage.getItem('rt-theme')"), 'the head script reads the cached scheme');
@@ -322,7 +327,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
     ok(app.includes("localStorage.setItem('rt-theme', name)"), 'the applied theme is cached for the next first paint');
     ok(storage.includes('pub theme: String'), 'AppSettings persists the theme');
     ok(storage.includes('fn default_theme()'), 'a missing theme defaults to midnight');
-    for (const theme of ['midnight', 'onyx', 'ember', 'daylight']) {
+    for (const theme of ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'daylight']) {
         ok(css.includes(`[data-theme="${theme}"]`), `style.css defines the ${theme} palette`);
     }
     ok(!/linear-gradient|radial-gradient/.test(html.slice(html.indexOf('id="rt-opt-theme"') - 200, html.indexOf('id="rt-opt-theme"') + 600)), 'the appearance picker adds no decoration');
@@ -338,7 +343,7 @@ ok(MODEL_ICON_KEYS.length >= 30, `icon set covers the families and providers (${
     const ask = async () => ({ architecture:'qwen2', source:'gguf' });
     await primeModelLineage('alias', ask);
     ok(modelDetails('alias').family === 'qwen', 'metadata sets family');
-    ok(getProviderIconSvg('openai','alias','history') === generic, 'old messages do not inherit live metadata');
+    ok(getProviderIconSvg('openai','alias','history').includes('rt-monogram'), 'old messages do not inherit live metadata');
     overrideFamily('alias','llama');
     ok(modelDetails('alias').family === 'llama', 'manual correction takes priority');
     ok(getProviderIconSvg('openai','alias','qwen').includes('rt-prov-qwen'), 'saved family survives manual changes');

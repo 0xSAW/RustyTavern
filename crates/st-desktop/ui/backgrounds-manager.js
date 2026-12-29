@@ -4,7 +4,7 @@
  * ═══════════════════════════════════════════════════════════════════
  */
 
-const { invoke } = window.__TAURI__.core;
+const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 
 let getPrefsFn = null;
 let saveUiStateFn = null;

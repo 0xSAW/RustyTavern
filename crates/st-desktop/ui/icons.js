@@ -165,7 +165,7 @@ const FAMILY_RULES = [
     [/llama|meta-llama/, 'llama'],
 ];
 
-// Provider rules only run when the model id named no family.
+// Provider symbols are used only when no model is specified.
 const PROVIDER_RULES = [
     [/deepseek/, 'deepseek'],
     [/anthropic|claude/, 'claude'],
@@ -215,12 +215,8 @@ function remember(map, id, value) {
     map.set(id, value);
 }
 export function useModelEndpoint(settings) {
-    let endpoint = '';
-    try {
-        const url = new URL(settings?.api_endpoint);
-        endpoint = url.origin + url.pathname;
-    } catch { /* missing endpoint */ }
-    const next = JSON.stringify([settings?.api_provider, endpoint]);
+    activeSettings = settings;
+    const next = endpointScope(settings);
     if (next !== scope) { scope = next; iconCache.clear(); }
     return keyFor(settings?.model);
 }
@@ -230,13 +226,17 @@ function namedFamily(id) {
     return matchRules(FAMILY_RULES, core)
         || (core === 'wizardlm-2-7b' ? 'mistral' : null);
 }
-export function modelDetails(id) {
-    const key = keyFor(id);
+export function modelDetails(id, context = scope) {
+    const key = JSON.stringify([context,id]);
     let manual = null;
     try { if (typeof window !== 'undefined') manual = valid(window.localStorage.getItem('rt-base:'+key)); } catch { /* storage disabled */ }
     const record = records.get(key);
     if (manual) return { family: manual, source: 'manual' };
     if (record?.family) return record;
+    try {
+        const family=valid(window.localStorage.getItem('rt-resolved:'+tintIndex(key)));
+        if(family)return {family,source:'cached'};
+    } catch { /* Storage unavailable */ }
     return { family: namedFamily(id), source: 'name' };
 }
 export function overrideFamily(id, family) {
@@ -245,29 +245,94 @@ export function overrideFamily(id, family) {
     else localStorage.removeItem(key);
     iconCache.clear();
 }
+// Visual choices are separate from inference metadata and model lineage.
+export const MODEL_COLORS = ['#5262a2','#765196','#a04465','#a45339','#876125','#386a57',
+    '#296d78','#366499','#655594','#915073','#476476','#585c70'];
+
+function tintIndex(text) {
+    let n = 2166136261;
+    for (const c of text) n = Math.imul(n ^ c.codePointAt(0), 16777619);
+    return n >>> 0;
+}
+
+export function modelMark(id) {
+    const name = String(id || '').split(/[\\/]/).pop().split(':')[0]
+        .replace(/(?:^|[-_. ])(?:gguf|safetensors|exl2|fp16|bf16|[iq]*q\d(?:_[a-z0-9]+)*|\d+(?:\.\d+)?b|v?\d+(?:\.\d+)*)(?=[-_. ]|$)/gi, ' ')
+        .replace(/([a-z])([A-Z])/g, '$1 $2');
+    const words = name.match(/[\p{L}\p{N}]+/gu) || ['M'];
+    const letters = words.slice(0,2).map(w => Array.from(w)[0]).join('').toUpperCase();
+    return {kind:'mono', letters:Array.from(letters).slice(0,2).join(''),
+        color:tintIndex(words.join(' ').toLowerCase()) % MODEL_COLORS.length};
+}
+
+function endpointScope(settings) {
+    let endpoint = '';
+    try {
+        const url = new URL(settings?.api_endpoint);
+        endpoint = url.origin + url.pathname;
+    } catch { /* draft URL */ }
+    return JSON.stringify([settings?.api_provider, endpoint]);
+}
+
+// Store only a stable lookup id, never the endpoint or credentials.
+export function visualKey(settings) {
+    const [provider, path] = JSON.parse(endpointScope(settings));
+    const id = JSON.stringify([provider, path.replace(/\/+$/, ''), settings.model.trim()]);
+    return tintIndex(id).toString(36) + '-' + tintIndex([...id].reverse().join('')).toString(36);
+}
+
+let preferences = () => ({});
+let activeSettings;
+export function bindModelIcons(read) { preferences = read; }
+
+function renderMark(model, pref, family) {
+    if (pref?.kind === 'brand' && valid(pref.brand)) return BRAND_SVGS[pref.brand];
+    if (pref?.kind === 'image' && /^data:image\/png;base64,[a-zA-Z0-9+/]+=*$/.test(pref.image))
+        return `<img class="rt-model-image" src="${pref.image}" alt="">`;
+    if (pref?.kind !== 'mono' && family && family !== 'generic') return BRAND_SVGS[family];
+    const fallback = modelMark(model);
+    const letters = /^[\p{L}\p{N}]{1,2}$/u.test(pref?.letters || '') ? pref.letters : fallback.letters;
+    const fill = MODEL_COLORS[Number.isInteger(pref?.color) ? pref.color : -1] || MODEL_COLORS[fallback.color];
+    return `<svg class="rt-prov-svg rt-monogram" viewBox="0 0 32 32" width="1em" height="1em" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="${fill}"/><text x="16" y="16" text-anchor="middle" dominant-baseline="central" font-size="${Array.from(letters).length > 1 ? 14 : 18}" font-weight="650" fill="white">${letters}</text></svg>`;
+}
+
+export function previewIcon(settings, pref) {
+    const model = settings.model;
+    if (!model) return BRAND_SVGS.generic;
+    const family = modelDetails(model, endpointScope(settings)).family;
+    return renderMark(model, pref, family);
+}
+
 export function getProviderIconSvg(provider = '', model = '', snapshot = null) {
     const saved = valid(snapshot);
     const key = JSON.stringify([provider, model, saved, snapshot === 'history']);
+    const custom = model && activeSettings?.api_provider === provider &&
+        preferences()?.[visualKey({...activeSettings, model})];
+    if (custom) return renderMark(model, custom);
     if (iconCache.has(key)) return iconCache.get(key);
     const family = saved || (snapshot === 'history' ? namedFamily(model) : modelDetails(model).family);
-    const fallback = model && /openai/i.test(provider) ? null : matchRules(PROVIDER_RULES, String(provider).toLowerCase());
-    const svg = BRAND_SVGS[family || fallback] || BRAND_SVGS.generic;
+    const svg = model ? renderMark(model, null, family) :
+        BRAND_SVGS[matchRules(PROVIDER_RULES, String(provider).toLowerCase())] || BRAND_SVGS.generic;
     remember(iconCache, key, svg);
     return svg;
 }
 export function getModelLineageFamily(id) {
     return records.get(keyFor(id))?.family || null;
 }
-export function primeModelLineage(model, invoke, refresh = false) {
+export function primeModelLineage(model, invoke, refresh = false, draft = null) {
     if (!model || typeof invoke !== 'function') return Promise.resolve(null);
-    const key = keyFor(model);
+    const key = draft ? JSON.stringify([endpointScope(draft), model]) : keyFor(model);
     const cached = records.get(key);
     if (!refresh && cached?.until > Date.now()) return Promise.resolve(cached.family);
     if (inflight.has(key)) return inflight.get(key);
-    const job = Promise.resolve().then(() => invoke('resolve_model_lineage', { model, refresh }))
+    const job = Promise.resolve().then(() => invoke('resolve_model_lineage', draft ? {model,refresh,preview:true} : {model,refresh}))
         .catch(() => null).then(res => {
             const family = res?.architecture === 'merge' ? 'generic' : namedFamily(res?.base_model) || namedFamily(res?.architecture) || namedFamily(res?.base_org);
-            remember(records, key, { family, base: res?.base_model, architecture: res?.architecture,
+            try {
+                if(family) window.localStorage.setItem('rt-resolved:'+tintIndex(key),family);
+                else if(refresh)window.localStorage.removeItem('rt-resolved:'+tintIndex(key));
+            } catch { /* Storage unavailable */ }
+            if (!draft || family) remember(records, key, { family, base: res?.base_model, architecture: res?.architecture,
                 source: res?.source, until: Date.now() + (family ? 3600000 : 30000) });
             inflight.delete(key);
             iconCache.clear();
