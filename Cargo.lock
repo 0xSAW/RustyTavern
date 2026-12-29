@@ -3544,25 +3544,29 @@ dependencies = [
 
 [[package]]
 name = "st-desktop"
-version = "0.1.1"
+version = "1.1.3"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "chrono",
  "dirs-next",
+ "getrandom 0.4.3",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "st-domain",
  "st-llm",
  "st-storage",
  "tauri",
  "tauri-build",
  "tokio",
+ "tower",
 ]
 
 [[package]]
 name = "st-domain"
-version = "0.1.1"
+version = "1.1.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3575,7 +3579,7 @@ dependencies = [
 
 [[package]]
 name = "st-llm"
-version = "0.1.1"
+version = "1.1.3"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3589,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "st-server"
-version = "0.1.1"
+version = "1.1.3"
 dependencies = [
  "axum",
  "dirs-next",
@@ -3606,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "st-storage"
-version = "0.1.1"
+version = "1.1.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3614,6 +3618,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "st-domain",
  "thiserror 2.0.21",
 ]

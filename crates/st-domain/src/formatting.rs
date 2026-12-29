@@ -312,6 +312,10 @@ pub struct AdvancedFormattingConfig {
     pub lorebook_recursive: bool,
     #[serde(default)]
     pub rag_enabled: bool,
+    #[serde(default = "default_true_flag")]
+    pub anti_parrot: bool,
+    #[serde(default = "default_true_flag")]
+    pub anti_slop: bool,
     pub narrative_style: String,
     pub custom_style: String,
     #[serde(default = "default_rag_top_k")]
@@ -439,6 +443,8 @@ impl Default for AdvancedFormattingConfig {
             lorebook_budget_tokens: 800,
             lorebook_recursive: true,
             rag_enabled: false,
+            anti_parrot: true,
+            anti_slop: true,
             narrative_style: String::new(),
             custom_style: String::new(),
             rag_top_k: 3,
