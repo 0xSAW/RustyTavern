@@ -37,7 +37,8 @@ for (const group of [false,true]) {
         assert.equal(ctx.state.isGenerating,false);
         assert.equal(ctx.state.genTimerId,0);
         assert.equal(ctx.state.streamingText,'');
-        assert.ok(ctx.log.includes('remove') && ctx.log.includes(123));
+        assert.ok(ctx.log.includes(123));
+        assert.ok(!ctx.log.includes('remove'), 'final render replaces the draft without an intermediate layout');
         assert.equal(ctx.log.at(-1),'render');
     });
 
@@ -84,4 +85,21 @@ test('An interrupted wipe unlocks the original conversation without switching fi
     assert.equal(ctx.state.isSummarizingPersona,false);
     assert.equal(locked,false);
     assert.ok(ctx.log.includes('unlisten') && !ctx.log.includes('switched'));
+});
+
+test('Final paint captures the reader position while the draft still occupies space', async () => {
+    const ctx = harness(false);
+    const chat = { scrollHeight: 2000, clientHeight: 500, scrollTop: 1200 };
+    ctx.document.getElementById = id => id === 'chat' ? chat : id === 'streaming-bubble'
+        ? { remove: () => { chat.scrollTop = 1100; } } : null;
+    ctx.invoke = async () => ({ messages: [{ mes: 'Saved reply' }] });
+    const paints = [];
+    ctx.renderChatMessages = ({ preserveScroll }) => paints.push({
+        active: ctx.state.isGenerating, preserveScroll, top: chat.scrollTop,
+    });
+    await ctx.runGeneration();
+    assert.deepEqual(paints, [
+        { active: true, preserveScroll: true, top: 1200 },
+        { active: false, preserveScroll: true, top: 1200 },
+    ]);
 });

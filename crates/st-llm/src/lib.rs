@@ -627,6 +627,7 @@ pub enum LlmError {
 /// Token usage reported by an LLM provider during streaming.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
+    pub reasoning_tokens: Option<u32>,
     pub prompt_tokens: Option<u32>,
     pub completion_tokens: Option<u32>,
     pub total_tokens: Option<u32>,
@@ -893,6 +894,9 @@ impl StreamAggregator {
                 SseDelta::default()
             };
             self.buffer.clear();
+            if delta.usage.reasoning_tokens.is_some() {
+                self.usage.reasoning_tokens = delta.usage.reasoning_tokens;
+            }
             if delta.usage.prompt_tokens.is_some() {
                 self.usage.prompt_tokens = delta.usage.prompt_tokens;
             }
@@ -973,6 +977,52 @@ fn finish_on_stream_error(
     Ok(out)
 }
 
+fn apply_sampling(
+    body: &mut Map<String, Value>,
+    req: &GenerationRequest,
+    text_completion: bool,
+    is_deepseek_reasoner: bool,
+) {
+    if !is_deepseek_reasoner {
+        body.insert("temperature".to_string(), json!(req.temperature));
+    }
+    if !is_deepseek_reasoner && let Some(sampler) = &req.sampler {
+        body.insert("top_p".to_string(), json!(sampler.top_p));
+        body.insert("frequency_penalty".to_string(), json!(sampler.freq_pen));
+        body.insert("presence_penalty".to_string(), json!(sampler.presence_pen));
+        if matches!(
+            req.provider,
+            ProviderKind::OpenaiCompatible | ProviderKind::OpenRouter | ProviderKind::CloudOpenAi
+        ) {
+            let explicit = req.raw_provider_id == "featherless"
+                || req.endpoint.to_ascii_lowercase().contains("featherless.ai")
+                || req.provider == ProviderKind::OpenaiCompatible;
+            if sampler.top_k > 0 {
+                body.insert("top_k".to_string(), json!(sampler.top_k));
+            }
+            if explicit || sampler.min_p > 0.0 {
+                body.insert("min_p".to_string(), json!(sampler.min_p));
+            }
+            if explicit || (sampler.rep_pen - 1.0).abs() > 0.001 {
+                body.insert("repetition_penalty".to_string(), json!(sampler.rep_pen));
+            }
+            if text_completion && req.provider == ProviderKind::OpenaiCompatible {
+                if (sampler.typical_p - 1.0).abs() > 0.001 {
+                    body.insert("typical_p".to_string(), json!(sampler.typical_p));
+                }
+                if sampler.rep_pen_range > 0 {
+                    body.insert("repeat_last_n".to_string(), json!(sampler.rep_pen_range));
+                }
+                if sampler.mirostat_mode > 0 {
+                    body.insert("mirostat".to_string(), json!(sampler.mirostat_mode));
+                    body.insert("mirostat_tau".to_string(), json!(sampler.mirostat_tau));
+                    body.insert("mirostat_eta".to_string(), json!(sampler.mirostat_eta));
+                }
+            }
+        }
+    }
+}
+
 async fn send_openai_request(
     client: &Client,
     req: &GenerationRequest,
@@ -1007,9 +1057,6 @@ async fn send_openai_request(
 
     let mut body = Map::new();
     body.insert("model".to_string(), json!(req.model.trim()));
-    if !is_deepseek_reasoner {
-        body.insert("temperature".to_string(), json!(req.temperature));
-    }
     body.insert("max_tokens".to_string(), json!(max_tokens));
     let stream = req.sampler.as_ref().is_none_or(|s| s.streaming);
     body.insert("stream".to_string(), json!(stream));
@@ -1067,39 +1114,7 @@ async fn send_openai_request(
         }
     }
 
-    if !is_deepseek_reasoner && let Some(sampler) = &req.sampler {
-        body.insert("top_p".to_string(), json!(sampler.top_p));
-        body.insert("frequency_penalty".to_string(), json!(sampler.freq_pen));
-        body.insert("presence_penalty".to_string(), json!(sampler.presence_pen));
-        if matches!(
-            req.provider,
-            ProviderKind::OpenaiCompatible | ProviderKind::OpenRouter | ProviderKind::CloudOpenAi
-        ) {
-            if sampler.top_k > 0 {
-                body.insert("top_k".to_string(), json!(sampler.top_k));
-            }
-            if sampler.min_p > 0.0 {
-                body.insert("min_p".to_string(), json!(sampler.min_p));
-            }
-            if (sampler.rep_pen - 1.0).abs() > 0.001 {
-                body.insert("repetition_penalty".to_string(), json!(sampler.rep_pen));
-            }
-            if text_completion && req.provider == ProviderKind::OpenaiCompatible {
-                if (sampler.typical_p - 1.0).abs() > 0.001 {
-                    body.insert("typical_p".to_string(), json!(sampler.typical_p));
-                }
-                if sampler.rep_pen_range > 0 {
-                    body.insert("repeat_last_n".to_string(), json!(sampler.rep_pen_range));
-                }
-                if sampler.mirostat_mode > 0 {
-                    body.insert("mirostat".to_string(), json!(sampler.mirostat_mode));
-                    body.insert("mirostat_tau".to_string(), json!(sampler.mirostat_tau));
-                    body.insert("mirostat_eta".to_string(), json!(sampler.mirostat_eta));
-                }
-            }
-        }
-    }
-
+    apply_sampling(&mut body, req, text_completion, is_deepseek_reasoner);
     eprintln!(
         "[LLM HTTP] POST {} model={} mode={} temp={} max_tokens={}",
         url,
@@ -1196,6 +1211,8 @@ async fn send_llamacpp_request(
         "min_p": samp.min_p,
         "typical_p": samp.typical_p,
         "repeat_penalty": samp.rep_pen,
+        "frequency_penalty": samp.freq_pen,
+        "presence_penalty": samp.presence_pen,
         "repeat_last_n": samp.rep_pen_range,
         "stop": req.stop_strings,
         "stream": true,
@@ -1462,6 +1479,7 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .get("usage")
                 .or_else(|| json.get("message").and_then(|m| m.get("usage")));
             TokenUsage {
+                reasoning_tokens: None,
                 prompt_tokens: u
                     .and_then(|x| x.get("input_tokens"))
                     .and_then(|n| n.as_u64())
@@ -1475,7 +1493,12 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
         }
         ProviderKind::Gemini => {
             let u = json.get("usageMetadata");
+            let thoughts = json
+                .pointer("/usageMetadata/thoughtsTokenCount")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32);
             TokenUsage {
+                reasoning_tokens: thoughts,
                 prompt_tokens: u
                     .and_then(|x| x.get("promptTokenCount"))
                     .and_then(|n| n.as_u64())
@@ -1483,7 +1506,7 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 completion_tokens: u
                     .and_then(|x| x.get("candidatesTokenCount"))
                     .and_then(|n| n.as_u64())
-                    .map(|n| n as u32),
+                    .map(|n| (n as u32).saturating_add(thoughts.unwrap_or_default())),
                 total_tokens: u
                     .and_then(|x| x.get("totalTokenCount"))
                     .and_then(|n| n.as_u64())
@@ -1496,6 +1519,7 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
                 .and_then(|d| d.get("usage"))
                 .and_then(|u| u.get("tokens").or_else(|| u.get("billed_units")));
             TokenUsage {
+                reasoning_tokens: None,
                 prompt_tokens: u
                     .and_then(|x| x.get("input_tokens"))
                     .and_then(|n| n.as_u64())
@@ -1510,6 +1534,11 @@ fn extract_sse_usage(provider: ProviderKind, json: &Value) -> TokenUsage {
         _ => {
             let u = json.get("usage");
             TokenUsage {
+                reasoning_tokens: json
+                    .pointer("/usage/completion_tokens_details/reasoning_tokens")
+                    .or_else(|| json.pointer("/usage/reasoning_tokens"))
+                    .and_then(Value::as_u64)
+                    .map(|n| n as u32),
                 prompt_tokens: u
                     .and_then(|x| x.get("prompt_tokens"))
                     .and_then(|n| n.as_u64())
@@ -1870,6 +1899,64 @@ pub fn parse_sse_line(provider: ProviderKind, line: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn featherless_sampler_preserves_zero_in_both_modes() {
+        let req = GenerationRequest {
+            provider: ProviderKind::CloudOpenAi,
+            raw_provider_id: "featherless".into(),
+            endpoint: String::new(),
+            api_key: String::new(),
+            model: "test".into(),
+            temperature: 0.0,
+            max_tokens: 256,
+            max_context_tokens: 4096,
+            messages: vec![],
+            raw_prompt: None,
+            stop_strings: vec![],
+            request_reasoning: false,
+            reasoning_effort: String::new(),
+            sampler: Some(SamplerProfile {
+                top_p: 0.95,
+                top_k: 63,
+                min_p: 0.0,
+                rep_pen: 0.99,
+                freq_pen: 0.0,
+                presence_pen: 0.0,
+                ..Default::default()
+            }),
+        };
+        for text in [true, false] {
+            let mut body = Map::new();
+            apply_sampling(&mut body, &req, text, false);
+            assert_eq!(body["temperature"], 0.0);
+            assert_eq!(body["top_k"], 63);
+            assert_eq!(body["min_p"], 0.0);
+            assert_eq!(body["presence_penalty"], 0.0);
+            assert_eq!(body["frequency_penalty"], 0.0);
+            assert!((body["top_p"].as_f64().unwrap() - 0.95).abs() < 1e-6);
+            assert!((body["repetition_penalty"].as_f64().unwrap() - 0.99).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn reasoning_usage_is_not_double_counted() {
+        let usage = extract_sse_usage(
+            ProviderKind::OpenaiCompatible,
+            &json!({"usage":{"completion_tokens":50,"completion_tokens_details":{"reasoning_tokens":23}}}),
+        );
+        assert_eq!(
+            (usage.completion_tokens, usage.reasoning_tokens),
+            (Some(50), Some(23))
+        );
+        let gemini = extract_sse_usage(
+            ProviderKind::Gemini,
+            &json!({"usageMetadata":{"candidatesTokenCount":27,"thoughtsTokenCount":23}}),
+        );
+        assert_eq!(
+            (gemini.completion_tokens, gemini.reasoning_tokens),
+            (Some(50), Some(23))
+        );
+    }
     #[test]
     fn parses_openai_deepseek_cohere_anthropic_and_gemini_sse_deltas() {
         let openai_line = r#"data: {"choices":[{"delta":{"content":"Hello"}}]}"#;

@@ -252,14 +252,91 @@ pub fn scan_lorebooks_detailed(
     recent_titles: &HashSet<String>,
     shorten_repeats: bool,
 ) -> DetailedLoreScan {
+    scan_story(
+        &[],
+        books,
+        recent_texts,
+        default_token_budget,
+        recursive,
+        recent_titles,
+        shorten_repeats,
+        &HashSet::new(),
+    )
+}
+
+fn rule<'a>(entry: &'a CharacterBookEntry, key: &str) -> Option<&'a Value> {
+    entry.extra.get(key).or_else(|| entry.extensions.get(key))
+}
+pub(crate) fn whole_words(entry: &CharacterBookEntry) -> bool {
+    rule(entry, "match_whole_words")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+pub(crate) fn blocked(
+    entry: &CharacterBookEntry,
+    flags: &HashSet<String>,
+    haystack: &str,
+) -> Option<&'static str> {
+    let has = |key| {
+        rule(entry, key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| flags.contains(&s.to_lowercase()))
+    };
+    if has("rt_requires") == Some(false) || has("rt_until") == Some(true) {
+        return Some("story state");
+    }
+    if rule(entry, "rt_exclude")
+        .and_then(Value::as_str)
+        .is_some_and(|keys| {
+            keys.split(',').any(|k| {
+                key_matches(
+                    k,
+                    haystack,
+                    entry.case_sensitive.unwrap_or(false),
+                    whole_words(entry),
+                )
+            })
+        })
+    {
+        return Some("excluded keyword");
+    }
+    None
+}
+pub(crate) fn repeat_key(book: &str, uid: i64, title: &str) -> String {
+    format!("{book}\x1f{uid}\x1f{}", normalize_lore_title(title))
+}
+
+/// Per-book windows and quotas in single-character chats.
+pub(crate) struct BookWindow<'a> {
+    pub texts: &'a [&'a str],
+    pub count: &'a dyn Fn(&str) -> usize,
+    pub budget: usize,
+    pub recursive: bool,
+    pub has_budget_override: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_story(
+    windows: &[BookWindow],
+    books: &[&CharacterBook],
+    recent_texts: &[&str],
+    default_token_budget: usize,
+    recursive: bool,
+    recent_titles: &HashSet<String>,
+    shorten_repeats: bool,
+    flags: &HashSet<String>,
+) -> DetailedLoreScan {
     let mut all_entries: Vec<(&CharacterBookEntry, bool, usize)> = Vec::new();
-    let mut budget = default_token_budget;
+    let budget = default_token_budget;
+    let mut spent = vec![0usize; books.len()];
 
     for (book_idx, book) in books.iter().enumerate() {
-        if let Some(book_budget) = book.token_budget {
-            budget = budget.min(book_budget as usize);
-        }
-        let book_recursive = book.recursive_scanning.unwrap_or(recursive);
+        let book_recursive = windows.get(book_idx).map_or_else(
+            || book.recursive_scanning.unwrap_or(recursive),
+            |window| window.recursive,
+        );
         for (entry_idx, entry) in book.entries.iter().enumerate() {
             if entry.enabled && !entry.content.trim().is_empty() {
                 all_entries.push((entry, book_recursive, (book_idx << 20) + entry_idx));
@@ -267,13 +344,26 @@ pub fn scan_lorebooks_detailed(
         }
     }
 
+    let priority = |entry: &CharacterBookEntry| {
+        rule(entry, "rt_priority")
+            .and_then(Value::as_i64)
+            .unwrap_or_else(|| i64::from(entry.priority.unwrap_or(entry.insertion_order)))
+    };
     all_entries.sort_by(|a, b| {
-        b.0.insertion_order
-            .cmp(&a.0.insertion_order)
+        priority(b.0)
+            .cmp(&priority(a.0))
             .then_with(|| a.2.cmp(&b.2))
     });
 
-    let mut scan_haystack = recent_texts.join("\n");
+    let originals: Vec<_> = if windows.is_empty() {
+        vec![recent_texts.join("\n")]
+    } else {
+        windows
+            .iter()
+            .map(|window| window.texts.join("\n"))
+            .collect()
+    };
+    let mut haystacks = originals.clone();
     let mut activated_ids: HashSet<usize> = HashSet::new();
     let mut activated: Vec<ActivatedLoreEntry> = Vec::new();
     let mut dropped: Vec<DroppedLoreEntry> = Vec::new();
@@ -288,7 +378,13 @@ pub fn scan_lorebooks_detailed(
     for pass in 0..max_passes {
         let mut newly_activated_text = String::new();
 
-        for &(entry, _, unique_id) in &all_entries {
+        for &(entry, participates, unique_id) in &all_entries {
+            if pass > 0 && !participates {
+                continue;
+            }
+            let idx = unique_id >> 20;
+            let book = books[idx];
+            let window_idx = if windows.is_empty() { 0 } else { idx };
             if activated_ids.contains(&unique_id) {
                 continue;
             }
@@ -297,7 +393,7 @@ pub fn scan_lorebooks_detailed(
             let is_match = if is_constant {
                 pass == 0
             } else {
-                entry_matches(entry, &scan_haystack)
+                entry_matches(entry, &haystacks[window_idx])
             };
 
             if !is_match {
@@ -305,9 +401,31 @@ pub fn scan_lorebooks_detailed(
             }
 
             let title = lore_entry_title(entry);
+            if let Some(reason) = blocked(entry, flags, &originals[window_idx]) {
+                activated_ids.insert(unique_id);
+                dropped.push(DroppedLoreEntry {
+                    book_index: idx,
+                    title,
+                    tokens: estimate_tokens(&entry.content),
+                    reason: reason.into(),
+                });
+                continue;
+            }
+            let label = book
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("book {}", idx + 1));
             let repeat = shorten_repeats
                 && !title.is_empty()
-                && recent_titles.contains(&normalize_lore_title(&title));
+                && (recent_titles.contains(&normalize_lore_title(&title))
+                    || recent_titles.contains(&repeat_key(
+                        &label,
+                        entry.id.unwrap_or((unique_id & 0xfffff) as i64),
+                        &title,
+                    )));
             let (text, shortened) = if repeat {
                 let short = shorten_lore_text(&entry.content);
                 if short.chars().count() < entry.content.trim().chars().count() {
@@ -318,8 +436,14 @@ pub fn scan_lorebooks_detailed(
             } else {
                 (entry.content.clone(), false)
             };
-            let cost = estimate_tokens(&text);
-            if budget > 0 && used_tokens + cost > budget {
+            let cost = windows
+                .get(idx)
+                .map_or_else(|| estimate_tokens(&text), |w| (w.count)(&text));
+            let limit = windows
+                .get(idx)
+                .map_or_else(|| book.token_budget.unwrap_or(0) as usize, |w| w.budget);
+            let over_book = limit > 0 && spent[idx] + cost > limit;
+            if over_book || (budget > 0 && used_tokens + cost > budget) {
                 if !dropped
                     .iter()
                     .any(|d| d.book_index == (unique_id >> 20) && d.title == title)
@@ -328,12 +452,23 @@ pub fn scan_lorebooks_detailed(
                         book_index: unique_id >> 20,
                         title,
                         tokens: cost,
-                        reason: "budget".to_string(),
+                        reason: if over_book
+                            && windows
+                                .get(idx)
+                                .map_or(book.token_budget.unwrap_or(0) > 0, |w| {
+                                    w.has_budget_override
+                                }) {
+                            "book budget"
+                        } else {
+                            "budget"
+                        }
+                        .into(),
                     });
                 }
                 continue;
             }
 
+            spent[idx] += cost;
             used_tokens += cost;
             activated_ids.insert(unique_id);
             activated.push(ActivatedLoreEntry {
@@ -358,6 +493,9 @@ pub fn scan_lorebooks_detailed(
                 shortened,
                 insertion_order: entry.insertion_order,
             });
+            if !participates {
+                continue;
+            }
             newly_activated_text.push('\n');
             newly_activated_text.push_str(&text);
         }
@@ -365,7 +503,9 @@ pub fn scan_lorebooks_detailed(
         if newly_activated_text.is_empty() {
             break;
         }
-        scan_haystack.push_str(&newly_activated_text);
+        for haystack in &mut haystacks {
+            haystack.push_str(&newly_activated_text);
+        }
     }
 
     // Stable, predictable prompt order: ascending insertion order, ties by book/entry position.
@@ -390,7 +530,7 @@ fn entry_matches(entry: &CharacterBookEntry, haystack: &str) -> bool {
         .keys
         .iter()
         .filter(|k| !k.trim().is_empty())
-        .any(|key| key_matches(key, haystack, case_sensitive));
+        .any(|key| key_matches(key, haystack, case_sensitive, whole_words(entry)));
 
     if !primary_hit {
         return false;
@@ -403,14 +543,19 @@ fn entry_matches(entry: &CharacterBookEntry, haystack: &str) -> bool {
         if !non_empty.is_empty() {
             return non_empty
                 .iter()
-                .any(|key| key_matches(key, haystack, case_sensitive));
+                .any(|key| key_matches(key, haystack, case_sensitive, whole_words(entry)));
         }
     }
 
     true
 }
 
-fn key_matches(raw_key: &str, haystack: &str, case_sensitive: bool) -> bool {
+pub(crate) fn key_matches(
+    raw_key: &str,
+    haystack: &str,
+    case_sensitive: bool,
+    whole: bool,
+) -> bool {
     let trimmed = raw_key.trim();
     if trimmed.is_empty() {
         return false;
@@ -426,12 +571,19 @@ fn key_matches(raw_key: &str, haystack: &str, case_sensitive: bool) -> bool {
         }
     }
 
+    if whole {
+        return RegexBuilder::new(&format!(
+            r"(?:^|[^\w]){}(?:$|[^\w])",
+            regex::escape(trimmed)
+        ))
+        .case_insensitive(!case_sensitive)
+        .build()
+        .is_ok_and(|r| r.is_match(haystack));
+    }
     if case_sensitive {
         haystack.contains(trimmed)
     } else {
-        haystack
-            .to_ascii_lowercase()
-            .contains(&trimmed.to_ascii_lowercase())
+        haystack.to_lowercase().contains(&trimmed.to_lowercase())
     }
 }
 
@@ -489,5 +641,70 @@ mod tests {
 
         let hit = scan_lorebooks(&[&book], &["The dragon breathed fire."], 500, false);
         assert_eq!(hit.before_char.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+    fn book(key: &str, content: &str) -> CharacterBook {
+        CharacterBook {
+            entries: vec![CharacterBookEntry {
+                keys: vec![key.into()],
+                enabled: true,
+                content: content.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn one_book_cannot_shrink_another_or_force_its_recursion() {
+        let mut small = book("gate", "a very long tale of the tower");
+        small.token_budget = Some(1);
+        let source = book("gate", "torch");
+        let mut protected = book("torch", "never");
+        protected.recursive_scanning = Some(false);
+        let result = scan_lorebooks_detailed(
+            &[&small, &source, &protected],
+            &["gate"],
+            200,
+            true,
+            &HashSet::new(),
+            false,
+        );
+        assert_eq!(result.activated.len(), 1);
+        assert_eq!(result.activated[0].text, "torch");
+        assert_eq!(result.dropped[0].reason, "book budget");
+    }
+
+    #[test]
+    fn story_filters_and_whole_words_apply_before_injection() {
+        let mut b = book("port", "chart");
+        let rules = &mut b.entries[0].extra;
+        rules.insert("rt_requires".into(), "arrived".into());
+        rules.insert("rt_until".into(), "departed".into());
+        rules.insert("rt_exclude".into(), "dream".into());
+        rules.insert("match_whole_words".into(), true.into());
+        let hits = |text: &str, flags: &[&str]| {
+            scan_story(
+                &[],
+                &[&b],
+                &[text],
+                80,
+                true,
+                &HashSet::new(),
+                false,
+                &flags.iter().map(|s| s.to_string()).collect(),
+            )
+            .activated
+            .len()
+        };
+        assert_eq!(hits("port", &[]), 0);
+        assert_eq!(hits("PORT.", &["arrived"]), 1);
+        assert_eq!(hits("airport", &["arrived"]), 0);
+        assert_eq!(hits("port dream", &["arrived"]), 0);
+        assert_eq!(hits("port", &["arrived", "departed"]), 0);
     }
 }

@@ -29,6 +29,7 @@ pub mod archive;
 pub mod config;
 pub mod migration;
 pub mod profile_bundle;
+mod stories;
 pub use config::{ServerConfig, list_user_handles, sanitize_user_handle};
 pub use migration::{
     PurgeReport, SillyTavernImportOptions, SillyTavernImportReport, SillyTavernScan,
@@ -68,6 +69,8 @@ pub enum StorageError {
 /// Summary metadata for a character card stored on disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CharacterSummary {
+    #[serde(default)]
+    pub imported_at: i64,
     pub file_name: String,
     pub name: String,
     pub description: String,
@@ -382,8 +385,15 @@ pub struct UiPrefs {
     pub highlight_color: String,
     #[serde(default)]
     pub last_opened_chats: BTreeMap<String, String>,
+    pub quick_swap_limit: u8,
+    pub library_favorites: Vec<String>,
+    pub library_categories: BTreeMap<String, String>,
     #[serde(default)]
     pub starred_chats: Vec<String>,
+    #[serde(default)]
+    pub split_legacy_stories: bool,
+    #[serde(default)]
+    pub fork_order: BTreeMap<String, Vec<String>>,
     #[serde(default)]
     pub model_icons: BTreeMap<String, ModelIcon>,
     pub chat_collection_names: BTreeMap<String, String>,
@@ -430,7 +440,7 @@ fn default_tts_rate() -> f32 {
 }
 
 fn default_notif_sound() -> String {
-    "chime".to_string()
+    "none".to_string()
 }
 
 fn default_notif_vol() -> u8 {
@@ -466,7 +476,7 @@ impl Default for UiPrefs {
             notification_sound: default_notif_sound(),
             notification_volume: default_notif_vol(),
             notify_only_unfocused: true,
-            notify_desktop: true,
+            notify_desktop: false,
             sidebar_position: default_sidebar_pos(),
             bg_dim: default_bg_dim(),
             bg_blur: 0,
@@ -486,7 +496,12 @@ impl Default for UiPrefs {
             memory_ghost_opacity: default_mem_ghost_opacity(),
             highlight_color: default_highlight_color(),
             last_opened_chats: BTreeMap::new(),
+            quick_swap_limit: 3,
+            library_favorites: Vec::new(),
+            library_categories: BTreeMap::new(),
             starred_chats: Vec::new(),
+            split_legacy_stories: false,
+            fork_order: BTreeMap::new(),
             model_icons: BTreeMap::new(),
             chat_collection_names: BTreeMap::new(),
             context_advanced: false,
@@ -649,6 +664,9 @@ impl UserStore {
 
     fn seed_bundled_presets(&self) -> Result<(), StorageError> {
         for (category, file_name, contents) in BUNDLED_PRESETS {
+            if *category == "openai" && *file_name == "Default.json" {
+                continue;
+            }
             let cat_dir = self.presets_dir().join(category);
             fs::create_dir_all(&cat_dir)?;
             let target = cat_dir.join(file_name);
@@ -689,11 +707,42 @@ impl UserStore {
             {
                 defaults.sampler = tpl;
             }
+            self.init_chat_guidance(&mut defaults)?;
             self.save_formatting(&defaults)?;
             return Ok(defaults);
         }
         let raw = fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut fmt = serde_json::from_str(&raw)?;
+        self.init_chat_guidance(&mut fmt)?;
+        Ok(fmt)
+    }
+
+    fn init_chat_guidance(&self, fmt: &mut AdvancedFormattingConfig) -> Result<(), StorageError> {
+        const NAME: &str = "Rusty-Tavern-AI-Guidance";
+        if fmt.chat_preset == "Default"
+            && !self
+                .get_preset("openai", "Default")
+                .is_ok_and(|v| !is_bundled_preset_identical("openai", "Default.json", &v))
+        {
+            fmt.chat_preset = NAME.into();
+        }
+        if fmt.chat_preset == NAME
+            && fmt.chat_prompts.is_empty()
+            && fmt.prompt_guidance_mode == st_domain::PROMPT_GUIDANCE_RUSTY
+            && self.load_settings()?.system_prompt == st_domain::RUSTY_GUIDANCE_SYSTEM_PROMPT
+        {
+            let mut preset = self.get_preset("openai", NAME).unwrap_or_default();
+            if let Some(entries) = preset["prompts"].as_array_mut() {
+                for entry in entries
+                    .iter_mut()
+                    .filter(|v| matches!(v["identifier"].as_str(), Some("main" | "jailbreak")))
+                {
+                    entry["post_history"] = serde_json::json!(entry["identifier"] == "jailbreak");
+                    fmt.chat_prompts.push(serde_json::from_value(entry.take())?);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Saves `advanced_formatting.json` atomically.
@@ -723,6 +772,14 @@ impl UserStore {
             if path.extension().and_then(|s| s.to_str()) == Some("json")
                 && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
             {
+                if category == "openai"
+                    && stem == "Default"
+                    && self
+                        .get_preset(category, stem)
+                        .is_ok_and(|v| is_bundled_preset_identical(category, "Default.json", &v))
+                {
+                    continue;
+                }
                 names.push(stem.to_string());
             }
         }
@@ -969,8 +1026,42 @@ impl UserStore {
                 results.push(summary);
             }
         }
+        let dates = self.import_dates().unwrap_or_default();
+        for summary in &mut results {
+            if let Some(date) = dates.get(&summary.file_name) {
+                summary.imported_at = *date;
+            }
+        }
         results.sort_by_key(|a| a.name.to_lowercase());
         Ok(results)
+    }
+
+    fn import_dates(&self) -> Result<BTreeMap<String, i64>, StorageError> {
+        let path = self.user_root.join("character-imports.json");
+        if !path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        Ok(serde_json::from_slice(&fs::read(path)?)?)
+    }
+
+    // An atomic PNG edit replaces its filesystem creation stamp. Preserve the original
+    // before the first edit, including for cards imported by older releases.
+    fn remember_import(&self, name: &str, new_card: bool) -> Result<i64, StorageError> {
+        let mut dates = self.import_dates()?;
+        if !new_card && let Some(date) = dates.get(name) {
+            return Ok(*date);
+        }
+        let date = if new_card {
+            chrono::Utc::now().timestamp_millis()
+        } else {
+            card_created_ms(&self.characters_dir().join(name))
+        };
+        dates.insert(name.into(), date);
+        atomic_write(
+            &self.user_root.join("character-imports.json"),
+            &serde_json::to_vec(&dates)?,
+        )?;
+        Ok(date)
     }
 
     /// Reads a full `CharacterCard` by its PNG filename.
@@ -1036,10 +1127,14 @@ impl UserStore {
         let path = self.characters_dir().join(&safe_name);
         let existing_png = fs::read(&path)?;
         let updated_png = write_card_to_png(&existing_png, card)?;
+        let imported_at = self.remember_import(&safe_name, false)?;
         atomic_write(&path, &updated_png)?;
         invalidate_character_summary(&path);
 
-        Ok(self.summarize_character(safe_name, card, &updated_png))
+        Ok(CharacterSummary {
+            imported_at,
+            ..self.summarize_character(safe_name, card, &updated_png)
+        })
     }
 
     /// Replaces a character's portrait image while preserving embedded `chara`/`ccv3` metadata.
@@ -1052,9 +1147,13 @@ impl UserStore {
         let card = self.get_character(&safe_name)?;
         let updated_png = write_card_to_png(new_png_bytes, &card)?;
         let path = self.characters_dir().join(&safe_name);
+        let imported_at = self.remember_import(&safe_name, false)?;
         atomic_write(&path, &updated_png)?;
         invalidate_character_summary(&path);
-        Ok(self.summarize_character(safe_name, &card, &updated_png))
+        Ok(CharacterSummary {
+            imported_at,
+            ..self.summarize_character(safe_name, &card, &updated_png)
+        })
     }
 
     /// Toggles or sets the favorite flag stored in `card.data.extensions["fav"]`.
@@ -1083,7 +1182,12 @@ impl UserStore {
         let target_path = self.characters_dir().join(&target_name);
         atomic_write(&target_path, &new_bytes)?;
         invalidate_character_summary(&target_path);
-        Ok(self.summarize_character(target_name, &card, &new_bytes))
+        Ok(CharacterSummary {
+            imported_at: self
+                .remember_import(&target_name, true)
+                .unwrap_or_else(|_| card_created_ms(&self.characters_dir().join(&target_name))),
+            ..self.summarize_character(target_name, &card, &new_bytes)
+        })
     }
 
     /// Deletes a character PNG card, optionally removes its chats, and cleans tag mappings.
@@ -1097,6 +1201,13 @@ impl UserStore {
             self.forget_sessions(false, &safe_name, None)?;
         }
         let card_path = self.characters_dir().join(&safe_name);
+        let mut dates = self.import_dates()?;
+        if dates.remove(&safe_name).is_some() {
+            atomic_write(
+                &self.user_root.join("character-imports.json"),
+                &serde_json::to_vec(&dates)?,
+            )?;
+        }
         if card_path.exists() {
             fs::remove_file(&card_path)?;
         }
@@ -1139,7 +1250,12 @@ impl UserStore {
         atomic_write(&target, png_bytes)?;
         invalidate_character_summary(&target);
 
-        Ok(self.summarize_character(safe_name, &card, png_bytes))
+        Ok(CharacterSummary {
+            imported_at: self
+                .remember_import(&safe_name, true)
+                .unwrap_or_else(|_| card_created_ms(&self.characters_dir().join(&safe_name))),
+            ..self.summarize_character(safe_name, &card, png_bytes)
+        })
     }
 
     /// Imports a JSON character card using `base_png` as its portrait image.
@@ -1164,7 +1280,12 @@ impl UserStore {
         let target = self.characters_dir().join(&safe_name);
         atomic_write(&target, &encoded)?;
         invalidate_character_summary(&target);
-        Ok(self.summarize_character(safe_name, card, &encoded))
+        Ok(CharacterSummary {
+            imported_at: self
+                .remember_import(&safe_name, true)
+                .unwrap_or_else(|_| card_created_ms(&self.characters_dir().join(&safe_name))),
+            ..self.summarize_character(safe_name, card, &encoded)
+        })
     }
 
     /// Returns raw PNG bytes or serialized V3 JSON for exporting a character card.
@@ -1242,6 +1363,20 @@ impl UserStore {
                     display,
                     CharacterBook {
                         name: world.name,
+                        scan_depth: world
+                            .extra
+                            .get("scan_depth")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| v.try_into().ok()),
+                        token_budget: world
+                            .extra
+                            .get("token_budget")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| v.try_into().ok()),
+                        recursive_scanning: world
+                            .extra
+                            .get("recursive_scanning")
+                            .and_then(Value::as_bool),
                         entries,
                         extensions: world.extensions,
                         extra: world.extra,
@@ -1275,6 +1410,20 @@ impl UserStore {
                 let entries = world.entries.values().map(Into::into).collect();
                 books.push(CharacterBook {
                     name: world.name,
+                    scan_depth: world
+                        .extra
+                        .get("scan_depth")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| v.try_into().ok()),
+                    token_budget: world
+                        .extra
+                        .get("token_budget")
+                        .and_then(Value::as_u64)
+                        .and_then(|v| v.try_into().ok()),
+                    recursive_scanning: world
+                        .extra
+                        .get("recursive_scanning")
+                        .and_then(Value::as_bool),
                     entries,
                     extensions: world.extensions,
                     extra: world.extra,
@@ -1464,11 +1613,21 @@ impl UserStore {
                             },
                         );
                     }
+                    let mut extra = book.extra.clone();
+                    if let Some(depth) = book.scan_depth {
+                        extra.insert("scan_depth".into(), depth.into());
+                    }
+                    if let Some(budget) = book.token_budget {
+                        extra.insert("token_budget".into(), budget.into());
+                    }
+                    if let Some(recursive) = book.recursive_scanning {
+                        extra.insert("recursive_scanning".into(), recursive.into());
+                    }
                     let world = WorldInfoBook {
                         name: Some(book_name.clone()),
                         entries,
                         extensions: book.extensions.clone(),
-                        extra: book.extra.clone(),
+                        extra,
                     };
                     let json = serde_json::to_string_pretty(&world)?;
                     atomic_write(&world_path, json.as_bytes())?;
@@ -1671,7 +1830,12 @@ impl UserStore {
                 }
             }
             fs::rename(&old_path, &new_path)?;
+            if let Err(e) = self.rename_story_ref(character_file, &safe_old, &safe_new) {
+                fs::rename(&new_path, &old_path)?;
+                return Err(e);
+            }
             if changed && let Err(e) = self.write_archive(entries) {
+                self.rename_story_ref(character_file, &safe_new, &safe_old)?;
                 fs::rename(new_path, old_path)?;
                 return Err(e);
             }
@@ -1701,7 +1865,12 @@ impl UserStore {
             .character_chat_dir(character_file)?
             .join(sanitize_segment(chat_file)?);
         let raw = fs::read_to_string(path)?;
-        Ok(ChatTranscript::from_jsonl(&raw)?)
+        self.story_load(
+            false,
+            character_file,
+            chat_file,
+            ChatTranscript::from_jsonl(&raw)?,
+        )
     }
 
     /// Atomically saves a `.jsonl` chat transcript.
@@ -1714,6 +1883,9 @@ impl UserStore {
         let char_dir = self.character_chat_dir(character_file)?;
         fs::create_dir_all(&char_dir)?;
         let path = char_dir.join(sanitize_segment(chat_file)?);
+        if !path.exists() {
+            self.register_chapter(false, character_file, chat_file, transcript)?;
+        }
         let jsonl = transcript.to_jsonl()?;
         atomic_write(&path, jsonl.as_bytes())?;
         invalidate_chat_summary(&path);
@@ -2201,7 +2373,7 @@ impl UserStore {
         let safe_chat = sanitize_segment(chat_file)?;
         let path = dir.join(safe_chat);
         let raw = fs::read_to_string(path)?;
-        Ok(ChatTranscript::from_jsonl(&raw)?)
+        self.story_load(true, group_id, chat_file, ChatTranscript::from_jsonl(&raw)?)
     }
 
     /// Saves a `.jsonl` transcript belonging to a Group Chat.
@@ -2216,6 +2388,9 @@ impl UserStore {
         let safe_chat = sanitize_segment(chat_file)?;
         let serialized = transcript.to_jsonl()?;
         let path = dir.join(safe_chat);
+        if !path.exists() {
+            self.register_chapter(true, group_id, chat_file, transcript)?;
+        }
         atomic_write(&path, serialized.as_bytes())?;
         invalidate_chat_summary(&path);
         Ok(())
@@ -2328,6 +2503,7 @@ fn summarize_character(
 
     let avatar_data_url = store.character_avatar_thumb_data_url(&file_name, png_bytes);
     CharacterSummary {
+        imported_at: card_created_ms(&store.characters_dir().join(&file_name)),
         file_name,
         name: card.data.name.clone(),
         description: card.data.description.clone(),
@@ -2506,6 +2682,15 @@ fn file_stamp(path: &Path) -> (std::time::SystemTime, u64) {
         Ok(meta) => (meta.modified().unwrap_or(UNIX_EPOCH), meta.len()),
         Err(_) => (UNIX_EPOCH, 0),
     }
+}
+
+fn card_created_ms(path: &Path) -> i64 {
+    fs::metadata(path)
+        .and_then(|m| m.created().or_else(|_| m.modified()))
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn file_modified_ms(path: &Path) -> i64 {
@@ -2844,6 +3029,37 @@ mod tests {
     }
 
     #[test]
+    fn themes_and_session_order_belong_to_individual_profiles() {
+        let root = std::env::temp_dir().join(format!(
+            "rt_profile_{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        for (user, theme, first) in [("a", "ember", "chapter"), ("b", "fjord", "fork")] {
+            let store = UserStore::open(&root, user).unwrap();
+            store
+                .save_settings(&AppSettings {
+                    theme: theme.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut ui = store.load_ui_state().unwrap();
+            ui.prefs
+                .fork_order
+                .insert("solo:demo.png".into(), vec![first.into()]);
+            store.save_ui_state(&ui).unwrap();
+        }
+        for (user, theme, first) in [("a", "ember", "chapter"), ("b", "fjord", "fork")] {
+            let store = UserStore::open(&root, user).unwrap();
+            assert_eq!(store.load_settings().unwrap().theme, theme);
+            assert_eq!(
+                store.load_ui_state().unwrap().prefs.fork_order["solo:demo.png"],
+                [first]
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn creates_character_and_chat_lifecycle() {
         let temp_root = std::env::temp_dir().join(format!(
             "rustytavern_test_{}",
@@ -2862,6 +3078,12 @@ mod tests {
             .set_character_favorite(&summary.file_name, true)
             .unwrap();
         assert!(fav_updated.fav);
+        assert!(summary.imported_at > 0);
+        assert_eq!(fav_updated.imported_at, summary.imported_at);
+        assert_eq!(
+            store.list_characters().unwrap()[0].imported_at,
+            summary.imported_at
+        );
 
         let dup = store.duplicate_character(&summary.file_name).unwrap();
         assert!(dup.name.contains("(Copy)"));
@@ -2964,6 +3186,27 @@ mod tests {
 
         let fmt = store.load_formatting().unwrap();
         assert_eq!(fmt.instruct.name, "ChatML");
+        assert_eq!(fmt.chat_preset, "Rusty-Tavern-AI-Guidance");
+        assert!(
+            fmt.chat_prompts
+                .iter()
+                .any(|p| p.identifier == "main" && p.enabled && p.content.contains("Guidance V2"))
+        );
+        assert!(
+            !store
+                .list_presets("openai")
+                .unwrap()
+                .contains(&"Default".to_owned())
+        );
+        store
+            .save_preset("openai", "Default", &serde_json::json!({"custom":true}))
+            .unwrap();
+        assert!(
+            store
+                .list_presets("openai")
+                .unwrap()
+                .contains(&"Default".to_owned())
+        );
 
         let _ = fs::remove_dir_all(temp_root);
     }
@@ -3027,6 +3270,8 @@ mod tests {
             name: Some("Nova Lore".to_string()),
             description: Some("House lore".to_string()),
             scan_depth: Some(4),
+            token_budget: Some(3000),
+            recursive_scanning: Some(false),
             entries: vec![first_entry],
             ..Default::default()
         });
@@ -3094,6 +3339,17 @@ mod tests {
         assert_eq!(reread.data.name, "Nova");
         assert_eq!(reread.data.description, "Keeper of the archive.");
         assert_eq!(reread.spec, CardSpec::V3);
+        store
+            .import_and_link_character_lorebook(&summary.file_name, true)
+            .unwrap();
+        let worlds = store.load_all_worlds().unwrap();
+        let linked = worlds
+            .iter()
+            .find(|w| w.name.as_deref() == Some("Nova Lore v2"))
+            .unwrap();
+        assert_eq!(linked.scan_depth, Some(4));
+        assert_eq!(linked.token_budget, Some(3000));
+        assert_eq!(linked.recursive_scanning, Some(false));
 
         let _ = fs::remove_dir_all(temp_root);
     }

@@ -19,7 +19,7 @@
 
 *The Thirteenth Bell is a fictional scene. [View the static preview](docs/showcase/themes-still.png).*
 
-> **Development preview.** The showcase includes features from the upcoming 1.1.4 build. See the [release notes](https://github.com/0xSAW/RustyTavern/releases) for what's in each download.
+> The showcase covers RustyTavern 1.1.4. See the [release notes](https://github.com/0xSAW/RustyTavern/releases/tag/1.1.4) for the changes since 1.1.3.
 
 ## What makes RustyTavern different
 

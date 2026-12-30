@@ -1,3 +1,4 @@
+import {setupLibrary, refreshLibrary, filterBooks, bookActions, openLibraryPage} from './library.js';
 import { bindBrowserMode } from './browser-mode.js';
 import {withHistory,bindRecent,withoutRecent} from './recent.js';
 import {popup,ask,glyph} from './actions.js';
@@ -167,11 +168,13 @@ export async function refreshWorldInfoDrawer() {
     if (!listEl) return;
 
     const worlds = await invoke('list_worlds');
+    deps.setWorlds(worlds);
+    refreshLibrary(deps,worlds,invoke,latestAssistantTrace);
     const enabledCount = worlds.filter(w => w.enabled !== false).length;
     if (pillEl) pillEl.textContent = `${enabledCount}/${worlds.length} active`;
 
     if (!worlds.length) {
-        listEl.innerHTML = `<div class="ccm-empty-box"><p>No Global Lorebooks yet</p></div>`;
+        listEl.innerHTML = `<div class="ccm-empty-box"><p>No books yet. Create a book or import JSON.</p></div>`;
         return;
     }
 
@@ -181,7 +184,7 @@ export async function refreshWorldInfoDrawer() {
         return `
         <div class="rt-wi-row ${isEnabled ? '' : 'rt-wi-off'}" data-file="${deps.esc(w.file_name)}">
             <div class="rt-wi-meta">
-                <span class="rt-wi-name">📖 ${deps.esc(w.name)}</span>
+                <span class="rt-wi-name">${deps.esc(w.name)}</span>
                 <span class="rt-wi-chips">
                     <span class="rt-wi-chip" title="Active entries / total entries">${activeEntries}/${w.entry_count} entries</span>
                     <span class="rt-wi-chip" title="Entries with the Constant flag">${w.constant_count ?? 0} constant</span>
@@ -189,18 +192,20 @@ export async function refreshWorldInfoDrawer() {
                 </span>
             </div>
             <div class="rt-wi-actions">
-                <label class="rt-switch rt-wi-switch" title="${isEnabled ? 'Enabled for all profiles — click to disable' : 'Disabled — click to enable for all profiles'}">
+                <label class="rt-switch rt-wi-switch" title="${isEnabled ? 'Enabled for this profile — click to disable' : 'Disabled — click to enable for this profile'}">
                     <input type="checkbox" class="rt-wi-toggle" data-file="${deps.esc(w.file_name)}" ${isEnabled ? 'checked' : ''} />
                     <span class="rt-switch-track"></span>
                 </label>
                 <span class="rt-wi-state">${isEnabled ? 'Active' : 'Off'}</span>
-                <button type="button" class="ccm-btn-xs rt-wi-edit" data-file="${deps.esc(w.file_name)}" title="Edit entries">✎ Edit entries</button>
-                <button type="button" class="ccm-btn-xs ccm-btn-danger-ghost rt-wi-del" data-file="${deps.esc(w.file_name)}" title="Delete lorebook">🗑 Delete</button>
+                <button type="button" class="ccm-btn-xs rt-wi-edit" data-file="${deps.esc(w.file_name)}" title="Edit entries">Edit</button>
+                <button type="button" class="ccm-btn-xs ccm-btn-danger-ghost rt-wi-del" data-file="${deps.esc(w.file_name)}" title="Delete lorebook">Delete</button>
             </div>
         </div>
         `;
     }).join('');
 
+    bookActions(listEl,deps,ask,glyph,refreshWorldInfoDrawer);
+    filterBooks();
     listEl.querySelectorAll('.rt-wi-toggle').forEach(cb => {
         cb.addEventListener('change', async () => {
             await invoke('toggle_world_global', {
@@ -215,6 +220,7 @@ export async function refreshWorldInfoDrawer() {
 
     listEl.querySelectorAll('.rt-wi-del').forEach(btn => {
         btn.addEventListener('click', async () => {
+            if(await ask('Delete '+btn.dataset.file+'?', 'Delete')===null)return;
             await invoke('delete_world', { fileName: btn.dataset.file });
             await refreshWorldInfoDrawer();
             await refreshTokenCounter();
@@ -232,7 +238,8 @@ async function openWorldEditorModal(fileName) {
     const drafts = Object.values(book.entries || {}).map((entry, idx) => draftFromWorldEntry(entry, idx));
 
     openLoreEntryEditor({
-        title: `📖 ${deps.esc(book.name || fileName)}`,
+        title: deps.esc(book.name || fileName),
+        book,
         subtitle: `worlds/${deps.esc(fileName)}`,
         entries: drafts,
         hint: `Written to worlds/${deps.esc(fileName)} on save.`,
@@ -323,7 +330,7 @@ export async function refreshPresetDropdowns() {
         populateSelect('af-inst-preset', 'instruct', fmt.instruct_preset),
         populateSelect('af-sys-preset', 'sysprompt', fmt.sysprompt_preset),
         populateSelect('af-rsn-preset', 'reasoning', fmt.reasoning_preset),
-        populateSelect('gen-chat-preset', 'openai', fmt.chat_preset || 'Default'),
+        populateSelect('gen-chat-preset', 'openai', fmt.chat_preset || 'Rusty-Tavern-AI-Guidance'),
         populateSelect('gen-sampler-preset', 'textgen', fmt.sampler_preset),
     ]);
 }
@@ -353,7 +360,7 @@ function wireContextModeLinks(root) {
     root?.querySelectorAll('[data-rt-lore-mode-link]').forEach(btn => {
         btn.addEventListener('click', (event) => {
             event.stopPropagation();
-            toggleDrawer('WorldInfo');
+            toggleDrawer('WorldInfo'); openLibraryPage('rules');
         });
     });
 }
@@ -883,6 +890,7 @@ export function syncPanelsFromState() {
         setVal('gen-max', String(s.max_tokens || 512));
         setChk('rt-opt-hf-lineage', Boolean(s.hf_lineage_lookup));
         deps.warmModelLineageIcons?.();
+        setVal('rt-quick-limit',String(prefs?.quick_swap_limit || 3));
         setVal('rt-opt-theme', s.theme || 'midnight');
     }
 
@@ -894,7 +902,7 @@ export function syncPanelsFromState() {
         setPairVal('gen-temp-range', 'gen-temp', String(temp));
         setVal('gen-topp', String(samp.top_p ?? 0.95));
         setVal('gen-minp', String(samp.min_p ?? 0.05));
-        setPairVal('gen-topk-range', 'gen-topk', String(samp.top_k ?? 0));
+        setVal('gen-topk', String(samp.top_k ?? 0));
         setVal('gen-rep', String(samp.rep_pen ?? 1.1));
         setVal('gen-reprange', String(samp.rep_pen_range ?? 0));
         setVal('gen-freq', String(samp.freq_pen ?? 0));
@@ -1076,8 +1084,7 @@ export function syncPanelsFromState() {
         document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', ttsProv !== 'api');
 
         setChk('rt-opt-notify-unfocused', prefs.notify_only_unfocused !== false);
-        setChk('rt-opt-notify-desktop', prefs.notify_desktop !== false);
-        populateNotificationSoundSelect(prefs.notification_sound || 'chime');
+        populateNotificationSoundSelect(prefs.notification_sound || 'none');
         const vol = Number(prefs.notification_volume ?? 80);
         setVal('rt-opt-notify-vol', String(vol));
         const volValEl = document.getElementById('rt-opt-notify-vol-val');
@@ -1149,6 +1156,10 @@ export function syncChatCompletionLock() {
     const provEl = document.getElementById('api-provider');
     const textCompEl = document.getElementById('api-text-completion');
     const provider = provEl?.value || s?.api_provider || 'openai-compatible';
+    const support = document.getElementById('sampling-support');
+    if (support) support.textContent = provider === 'featherless'
+        ? 'Top K 0 uses the server default. Min P 0 disables filtering.'
+        : 'Available controls depend on the provider. Top K 0 uses the server default.';
     const supportsText = TEXT_COMPLETION_PROVIDERS.has(provider);
     const useTextCompletion = Boolean(textCompEl ? textCompEl.checked : fmt?.use_text_completion);
     const isTextMode = supportsText && useTextCompletion;
@@ -1338,7 +1349,7 @@ export async function runLoreDryRun() {
 
     const charFile = deps.getPreviewCharacterFile?.() || null;
     const chatFile = deps.getActiveChatFile?.() || null;
-    if (!charFile) {
+    if (!charFile || deps.getActiveGroupId?.()) {
         statusEl.textContent = 'Open a single-character chat first — the dry run needs a card to assemble against.';
         host.innerHTML = '';
         return;
@@ -1568,9 +1579,9 @@ export function initStPanels(depObj) {
 
     [
         ['gen-temp-range', 'gen-temp'],
-        ['gen-topk-range', 'gen-topk'],
     ].forEach(([r, n]) => bindSliderNumber(r, n));
 
+    setupLibrary();
     document.getElementById('wi-new-btn')?.addEventListener('click', () => {
         deps.showDialog(`
             <div class="ccm-dlg-content">
@@ -1683,7 +1694,7 @@ export function initStPanels(depObj) {
     });
     document.getElementById('gen-prompts-reset')?.addEventListener('click', async () => {
         const fmt = deps.getFormatting();
-        const name = document.getElementById('gen-chat-preset')?.value || fmt.chat_preset || 'Default';
+        const name = document.getElementById('gen-chat-preset')?.value || fmt.chat_preset || 'Rusty-Tavern-AI-Guidance';
         try {
             const payload = await invoke('get_preset', { category: 'openai', name });
             const extracted = extractChatPromptsFromPreset(payload);
@@ -1721,6 +1732,14 @@ export function initStPanels(depObj) {
     // Save numeric Generation settings + samplers
     document.getElementById('gen-save-btn')?.addEventListener('click', async () => {
         const s = deps.getSettings();
+        for (const id of ['temp','topp','topk','minp','freq','pres','rep']) {
+            const input = document.getElementById('gen-' + id);
+            if (input.value === '' || !input.reportValidity()) {
+                input.focus();
+                deps.showToast('Check ' + (input.closest('label')?.textContent.trim() || 'temperature'), true);
+                return;
+            }
+        }
         const tempVal = parseFloat(document.getElementById('gen-temp').value);
         s.temperature = Number.isFinite(tempVal) ? tempVal : 0.8;
         s.max_context_tokens = Math.max(256, parseInt(document.getElementById('gen-ctx').value, 10) || 4096);
@@ -1793,6 +1812,13 @@ export function initStPanels(depObj) {
         }
     });
     if(deps.getSettings())recents();
+    document.getElementById('rt-quick-limit').onchange=async event=>{
+        const prefs=deps.getPrefs(),previous=prefs.quick_swap_limit;
+        prefs.quick_swap_limit=Number(event.target.value);
+        try {await deps.saveUiState();}
+        catch {prefs.quick_swap_limit=previous;event.target.value=previous||3;deps.showToast('Could not save Quick Swap limit',true);}
+        recents();
+    };
     document.getElementById("rt-model-pill").addEventListener("focus",recents);
     let gatheredModels = [], generation = 0, fetching = false, limit = 50;
     const setCatalog = open => {
@@ -2436,16 +2462,25 @@ export function initStPanels(depObj) {
             deps.showToast(`Could not save lineage setting: ${err?.message || err}`, true);
         }
     });
+    let themeWrite = Promise.resolve();
     document.getElementById('rt-opt-theme')?.addEventListener('change', async (e) => {
         const settings = deps.getSettings();
         if (!settings) return;
         const theme = ['midnight', 'onyx', 'ember', 'grove', 'fjord', 'heather', 'mocha', 'tide', 'mulberry', 'graphite', 'daylight'].includes(e.target.value) ? e.target.value : 'midnight';
+        const previous = settings.theme;
         settings.theme = theme;
         deps.applyTheme?.(theme);
         try {
-            await invoke('save_settings', { settings });
+            themeWrite = invoke('save_settings', { settings });
+            await themeWrite;
             deps.showToast('Colour scheme saved ✓');
         } catch (err) {
+            if (deps.getSettings() === settings && settings.theme === theme) {
+                settings.theme = previous;
+                e.target.value = previous;
+                deps.applyTheme?.(previous);
+            }
+            themeWrite = Promise.resolve();
             deps.showToast(`Could not save colour scheme: ${err?.message || err}`, true);
         }
     });
@@ -2647,10 +2682,6 @@ export function initStPanels(depObj) {
         deps.getPrefs().notify_only_unfocused = e.target.checked;
         deps.saveUiState();
     });
-    document.getElementById('rt-opt-notify-desktop')?.addEventListener('change', (e) => {
-        deps.getPrefs().notify_desktop = e.target.checked;
-        deps.saveUiState();
-    });
     document.getElementById('rt-opt-notify-sound')?.addEventListener('change', (e) => {
         deps.getPrefs().notification_sound = e.target.value;
         deps.saveUiState();
@@ -2716,6 +2747,7 @@ export function initStPanels(depObj) {
         const nextUser = e.target.value;
         if (!nextUser) return;
         try {
+            await themeWrite;
             const active = await invoke('switch_user_profile', { userHandle: nextUser });
             await deps.reloadAllState?.({ resetChat: true });
             await refreshWorldInfoDrawer();
@@ -2732,7 +2764,7 @@ export function initStPanels(depObj) {
         deps.showDialog(`
             <div class="ccm-dlg-content">
                 <h3>New User Profile</h3>
-                <input type="text" id="rt-new-user-handle" class="ccm-field-input" placeholder="Profile handle (e.g. alice)…" style="margin:12px 0" />
+                <input type="text" id="rt-new-user-handle" class="ccm-field-input" placeholder="Profile handle" style="margin:12px 0" />
                 <div class="ccm-dlg-actions">
                     <button type="button" id="rt-new-user-ok" class="ccm-btn-primary">Create &amp; Switch</button>
                     <button type="button" id="rt-new-user-no" class="ccm-btn-secondary">Cancel</button>
@@ -2747,6 +2779,7 @@ export function initStPanels(depObj) {
             deps.closeDialog();
             if (!handle) return;
             try {
+                await themeWrite;
                 const active = await invoke('create_user_profile', { userHandle: handle });
                 await deps.reloadAllState?.({ resetChat: true });
                 await refreshWorldInfoDrawer();
@@ -3011,7 +3044,7 @@ function openProfileImportModal() {
                 <label class="rt-check-row"><input type="checkbox" id="rt-pim-settings" checked /><span>General Generation Settings <em id="rt-pcnt-settings" class="ccm-muted"></em></span></label>
                 <hr class="rt-hr" />
                 <label class="rt-check-row"><input type="checkbox" id="rt-pim-new-profile" /><span>Import into a brand-new User Profile handle:</span></label>
-                <input type="text" id="rt-pim-new-handle" class="ccm-field-input hidden" placeholder="e.g. imported-profile" style="margin-top:2px" />
+                <input type="text" id="rt-pim-new-handle" class="ccm-field-input hidden" placeholder="Profile handle" style="margin-top:2px" />
                 <label class="rt-check-row"><input type="checkbox" id="rt-pim-overwrite" checked /><span>Overwrite items with matching names in target profile</span></label>
             </div>
             <div class="ccm-dlg-actions">

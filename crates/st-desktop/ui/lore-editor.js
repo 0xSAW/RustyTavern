@@ -151,7 +151,7 @@ export function draftToCardEntry(draft, idx) {
     return out;
 }
 
-export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui, onSave }) {
+export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui, onSave, book = null }) {
     const list = entries.map(d => ({ ...d }));
     let selectedIdx = list.length ? 0 : -1;
     const { esc, showDialog, closeDialog, showToast } = ui;
@@ -170,6 +170,17 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
                 <button type="button" id="rt-we-add" class="ccm-btn-primary ccm-btn-sm-pad">＋ New Entry</button>
             </div>
             ${notice ? `<div class="rt-we-notice">${notice}</div>` : ''}
+            <div class="lib-tools">
+                <input id="lib-entry-search" class="ccm-field-input" type="search" placeholder="Find entry, key or text" aria-label="Search entries">
+                ${book ? `<label>Tokens <input class="ccm-field-input" type="number" min="1" max="1000000" id="lib-budget" value="${Number(book.token_budget)||''}"></label>
+                <label>Scan depth <input class="ccm-field-input" type="number" min="1" max="4294967295" id="lib-depth" value="${Number(book.scan_depth)||''}"></label>
+                <select id="lib-recursion" class="ccm-field-input" aria-label="Book recursion">
+                    <option value="inherit">Inherit recursion</option>
+                    <option value="on" ${book.recursive_scanning===true?'selected':''}>Recursive</option>
+                    <option value="off" ${book.recursive_scanning===false?'selected':''}>Direct only</option>
+                </select>` : ''}
+            </div>
+            ${book ? '<small class="ccm-muted">Leave a number blank to inherit Library defaults in solo chats. Scan depth counts recent messages.</small>' : ''}
             <div class="rt-we-body">
                 <aside class="rt-we-list" id="rt-we-list"></aside>
                 <section class="rt-we-pane" id="rt-we-pane"></section>
@@ -187,6 +198,13 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
         const item = current();
         if (!item) return;
         const q = (id) => document.getElementById(id);
+        const extra = item.extra ??= {};
+        for (const id of ['rt_requires','rt_until','rt_exclude']) {
+            if (q(id)) extra[id] = q(id).value.trim();
+        }
+        if(q('rt_priority')) extra.rt_priority = Number.isSafeInteger(q('rt_priority').valueAsNumber) ? q('rt_priority').valueAsNumber : null;
+        if(q('match_whole_words')) extra.match_whole_words=q('match_whole_words').checked;
+        if(q('lib-case')) item.case_sensitive=q('lib-case').checked;
         if (q('rt-we-f-title')) item.comment = q('rt-we-f-title').value;
         if (q('rt-we-f-keys')) item.key = parseKeys(q('rt-we-f-keys').value);
         if (q('rt-we-f-keys2')) item.keysecondary = parseKeys(q('rt-we-f-keys2').value);
@@ -212,6 +230,8 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
             return;
         }
         el.innerHTML = list.map((e, idx) => {
+            const query=document.getElementById('lib-entry-search').value.trim().toLowerCase();
+            if(query && ![e.comment,e.content,...e.key,...e.keysecondary].join(' ').toLowerCase().includes(query))return '';
             const title = String(e.comment || '').trim() || `Entry #${idx + 1}`;
             const keys = e.key.slice(0, 3).map(String).join(', ');
             const moreKeys = e.key.length > 3 ? ` +${e.key.length - 3}` : '';
@@ -257,13 +277,14 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
             pane.innerHTML = '<div class="rt-we-empty rt-we-empty-pane ccm-muted">Select an entry on the left, or add a new one.</div>';
             return;
         }
+        const rules = {...e._src?.extensions,...e.extra};
         pane.innerHTML = `
             <div class="rt-we-grid">
                 <label class="ccm-form-label rt-we-field-title">Title / Comment
                     <input type="text" id="rt-we-f-title" class="ccm-field-input" value="${esc(e.comment || '')}" placeholder="Short label shown in the entry list" />
                 </label>
                 <label class="ccm-form-label">Primary keys
-                    <input type="text" id="rt-we-f-keys" class="ccm-field-input rt-af-code" value="${esc(e.key.join(', '))}" placeholder="sword, tavern, /regex/i" />
+                    <input type="text" id="rt-we-f-keys" class="ccm-field-input rt-af-code" value="${esc(e.key.join(', '))}" />
                 </label>
                 <label class="ccm-form-label">Secondary keys
                     <input type="text" id="rt-we-f-keys2" class="ccm-field-input rt-af-code" value="${esc(e.keysecondary.join(', '))}" placeholder="optional AND keys" />
@@ -283,6 +304,19 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
                     <input type="number" id="rt-we-f-order" class="ccm-field-input rt-we-order" value="${Number(e.order ?? 0)}" />
                 </label>
             </div>
+            <details class="lib-rules" ${rules.rt_priority!=null||rules.rt_requires||rules.rt_until||rules.rt_exclude||rules.match_whole_words?'open':''}>
+                <summary>Activation rules</summary>
+                <div class="rt-num-grid">
+                    <label hidden style="display:none"><input class="ccm-field-input" id="rt_requires" maxlength="80" value="${esc(rules.rt_requires||'')}"></label>
+                    <label hidden style="display:none"><input class="ccm-field-input" id="rt_until" maxlength="80" value="${esc(rules.rt_until||'')}"></label>
+                </div>
+                <label class="ccm-form-label">Priority (higher first)<input class="ccm-field-input" type="number" id="rt_priority" value="${esc(String(rules.rt_priority??''))}" placeholder="Use entry order"></label>
+                <label class="ccm-form-label">Excluded keywords<input class="ccm-field-input" id="rt_exclude" value="${esc(rules.rt_exclude||'')}"></label>
+                <div class="rt-we-flags">
+                    <label class="rt-check-row"><input type="checkbox" id="match_whole_words" ${rules.match_whole_words?'checked':''}>Whole words</label>
+                    <label class="rt-check-row"><input type="checkbox" id="lib-case" ${e.case_sensitive?'checked':''}>Case sensitive</label>
+                </div>
+            </details>
             <label class="ccm-form-label rt-we-content-label">Content
                 <textarea id="rt-we-f-content" class="ccm-field-edit rt-we-content" placeholder="Lorebook entry content…">${esc(e.content || '')}</textarea>
             </label>
@@ -331,9 +365,12 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
     };
 
     showDialog(shell, true, 'rt-dlg-xwide');
+    const search=document.getElementById('lib-entry-search');
+    search.oninput=()=>{syncActive();renderList();};
 
     document.getElementById('rt-we-add')?.addEventListener('click', () => {
         syncActive();
+        search.value='';
         list.push(newDraftEntry());
         selectedIdx = list.length - 1;
         renderList();
@@ -347,6 +384,18 @@ export function openLoreEntryEditor({ title, subtitle, entries, hint, notice, ui
         const btn = document.getElementById('rt-we-save');
         if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
         try {
+            if (book) {
+                const budget = document.getElementById('lib-budget');
+                const depth = document.getElementById('lib-depth');
+                if (!budget.reportValidity() || !depth.reportValidity()) throw Error('Check the book limits.');
+                for (const [field, input] of [['token_budget', budget], ['scan_depth', depth]]) {
+                    if (input.value) book[field] = input.valueAsNumber;
+                    else delete book[field];
+                }
+                const mode = document.getElementById('lib-recursion').value;
+                if (mode === 'inherit') delete book.recursive_scanning;
+                else book.recursive_scanning = mode === 'on';
+            }
             await onSave(list);
             closeDialog();
         } catch (err) {

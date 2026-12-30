@@ -812,6 +812,7 @@ impl UserStore {
         let files = [
             self.settings_path(),
             self.ui_state_path(),
+            self.user_root.join("character-imports.json"),
             self.formatting_path(),
             self.legacy_secrets_path(),
         ];
@@ -1061,7 +1062,7 @@ mod tests {
             store
                 .list_presets("openai")
                 .unwrap()
-                .contains(&"Default".to_string())
+                .contains(&"Rusty-Tavern-AI-Guidance".to_string())
         );
         assert!(
             !store

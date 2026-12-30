@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
 use crate::lorebook::{
-    ActivatedLoreEntry, DetailedLoreScan, LoreSource, lore_entry_title, normalize_lore_title,
-    scan_lorebooks_detailed,
+    ActivatedLoreEntry, BookWindow, DetailedLoreScan, LoreSource, blocked, lore_entry_title,
+    repeat_key, scan_story, whole_words,
 };
 use crate::{
     AdvancedFormattingConfig, CharacterBook, CharacterCard, ChatTranscript, MacroContext,
@@ -45,6 +45,7 @@ pub struct PromptAssemblyConfig {
     pub lorebook_budget_tokens: usize,
     pub lorebook_scan_depth: usize,
     pub lorebook_recursive: bool,
+    pub group_chat: bool,
     pub formatting: Option<AdvancedFormattingConfig>,
     /// Lorebook retrieval mode; `faithful` reproduces the pre-hybrid behaviour exactly.
     pub lore_mode: LoreMode,
@@ -69,6 +70,7 @@ impl Default for PromptAssemblyConfig {
             lorebook_budget_tokens: 800,
             lorebook_scan_depth: 6,
             lorebook_recursive: true,
+            group_chat: false,
             formatting: None,
             lore_mode: LoreMode::Faithful,
             semantic_cap: 3,
@@ -140,9 +142,9 @@ pub struct TraceLoreHit {
     pub book: String,
     pub entry_uid: i64,
     pub title: String,
-    /// `keyword` | `constant` | `recursive` | `semantic`
+    /// `keyword` | `constant` | `recursive` | `semantic` | `canon`
     pub source: String,
-    /// `before_char` | `after_char`
+    /// `before_char` | `after_char` | `post_history`
     pub position: String,
     pub tokens: usize,
     pub shortened: bool,
@@ -164,9 +166,23 @@ pub struct TraceRecalled {
     pub score: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraceBook {
+    pub book: String,
+    pub budget_tokens: usize,
+    pub used_tokens: usize,
+    pub scan_depth: usize,
+    pub recursive: bool,
+    pub budget_source: String,
+    pub depth_source: String,
+    pub recursion_source: String,
+}
+
 /// Machine-readable description of what the last assembly actually did.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ContextTrace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub books: Vec<TraceBook>,
     pub mode: String,
     pub budget_tokens: usize,
     pub used_tokens: usize,
@@ -182,6 +198,9 @@ pub struct ContextTrace {
     pub lore: Vec<TraceLoreHit>,
     #[serde(default)]
     pub dropped: Vec<TraceDropped>,
+    /// Keyword-matched, branch-eligible canon events that did not fit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canon_dropped: Vec<TraceDropped>,
     #[serde(default)]
     pub recalled: Vec<TraceRecalled>,
 }
@@ -272,7 +291,7 @@ pub fn assemble_prompt_with_stats(
     cfg: &PromptAssemblyConfig,
 ) -> (Vec<PromptMessage>, BTreeMap<String, usize>) {
     let (messages, entry_tokens, _trace) =
-        assemble_prompt_inner(card, extra_books, transcript, cfg);
+        assemble_prompt_inner(card, extra_books, transcript, cfg, None);
     (messages, entry_tokens)
 }
 
@@ -284,7 +303,7 @@ pub fn assemble_prompt_with_trace(
     transcript: &ChatTranscript,
     cfg: &PromptAssemblyConfig,
 ) -> (Vec<PromptMessage>, BTreeMap<String, usize>, ContextTrace) {
-    assemble_prompt_inner(card, extra_books, transcript, cfg)
+    assemble_prompt_inner(card, extra_books, transcript, cfg, None)
 }
 
 fn assemble_prompt_inner(
@@ -292,6 +311,7 @@ fn assemble_prompt_inner(
     extra_books: &[&CharacterBook],
     transcript: &ChatTranscript,
     cfg: &PromptAssemblyConfig,
+    context_cap: Option<usize>,
 ) -> (Vec<PromptMessage>, BTreeMap<String, usize>, ContextTrace) {
     let macro_ctx = MacroContext::from_card(card, &cfg.user_name, &cfg.persona_description);
     let expand = |raw: &str| substitute_macros(raw, &macro_ctx);
@@ -306,6 +326,7 @@ fn assemble_prompt_inner(
     {
         books.push(book);
     }
+    let embedded_count = books.len();
     books.extend_from_slice(extra_books);
 
     let active_messages: Vec<&crate::ChatMessage> = transcript
@@ -324,16 +345,84 @@ fn assemble_prompt_inner(
     } else {
         cfg.lorebook_scan_depth
     };
-    let lore_budget = if cfg.lore_mode == LoreMode::Wide {
+    let default_budget = if cfg.lore_mode == LoreMode::Wide {
         cfg.lorebook_budget_tokens.max(WIDE_TOKEN_BUDGET)
     } else {
         cfg.lorebook_budget_tokens
     };
-    let recent_slice_start = active_messages.len().saturating_sub(scan_depth);
-    let recent_texts: Vec<&str> = active_messages[recent_slice_start..]
+    let deepest = if cfg.group_chat {
+        scan_depth
+    } else {
+        books
+            .iter()
+            .skip(embedded_count)
+            .filter_map(|b| b.scan_depth)
+            .fold(scan_depth, |max, n| max.max(n as usize))
+    };
+    let texts: Vec<_> = active_messages[active_messages.len().saturating_sub(deepest)..]
         .iter()
         .map(|m| m.mes.as_str())
         .collect();
+    let recent = |depth| &texts[texts.len().saturating_sub(depth)..];
+    let recent_texts = recent(scan_depth);
+    let count_lore = |text: &str| count_tok(&expand(text));
+    let mut book_trace = Vec::new();
+    let mut windows = Vec::new();
+    if !cfg.group_chat {
+        let source = |explicit, wide| {
+            if explicit {
+                "Book"
+            } else if wide {
+                "Wide"
+            } else {
+                "Library"
+            }
+            .to_string()
+        };
+        for (idx, (book, name)) in books.iter().zip(&book_names).enumerate() {
+            let overrides = (idx >= embedded_count).then_some(book);
+            let limit = overrides.and_then(|b| b.token_budget).filter(|&n| n > 0);
+            let depth = overrides.and_then(|b| b.scan_depth).filter(|&n| n > 0);
+            let recursion = overrides.and_then(|b| b.recursive_scanning);
+            let recursive = recursion.unwrap_or(cfg.lorebook_recursive);
+            let budget = limit.map_or(default_budget, |n| n as usize);
+            let depth_value = depth.map_or(scan_depth, |n| n as usize);
+            windows.push(BookWindow {
+                texts: recent(depth_value),
+                count: &count_lore,
+                budget,
+                recursive,
+                has_budget_override: limit.is_some(),
+            });
+            book_trace.push(TraceBook {
+                book: name.clone(),
+                budget_tokens: budget,
+                used_tokens: 0,
+                scan_depth: depth_value,
+                recursive,
+                budget_source: source(
+                    limit.is_some(),
+                    default_budget != cfg.lorebook_budget_tokens,
+                ),
+                depth_source: source(depth.is_some(), scan_depth != cfg.lorebook_scan_depth),
+                recursion_source: source(recursion.is_some(), false),
+            });
+        }
+    }
+    let total = if windows.is_empty() {
+        default_budget
+    } else if windows.iter().any(|w| w.budget == 0) {
+        0
+    } else {
+        windows
+            .iter()
+            .fold(0usize, |sum, w| sum.saturating_add(w.budget))
+    };
+    let lore_budget = match context_cap {
+        Some(cap) if total == 0 => cap,
+        Some(cap) => cap.min(total),
+        None => total,
+    };
 
     // Entries injected in the last few turns are re-injected as a one-line summary instead of
     // their full text. Opt-in for faithful mode so its output stays byte-identical.
@@ -344,26 +433,63 @@ fn assemble_prompt_inner(
         HashSet::new()
     };
 
-    let mut lore = scan_lorebooks_detailed(
+    let flags: HashSet<String> = transcript
+        .header
+        .chat_metadata
+        .get("rt_story_flags")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str())
+        .map(|s| s.trim().to_lowercase())
+        .collect();
+    let mut lore = scan_story(
+        &windows,
         &books,
-        &recent_texts,
+        recent_texts,
         lore_budget,
         cfg.lorebook_recursive,
         &recent_titles,
         shorten_repeats,
+        &flags,
     );
     let mut recalled: Vec<TraceRecalled> = Vec::new();
     if cfg.lore_mode.is_hybrid() {
         apply_semantic_recall(
+            &windows,
             &books,
-            &recent_texts,
+            recent_texts,
             &expand,
             cfg,
             &mut lore,
             &mut recalled,
+            &flags,
         );
     }
 
+    if context_cap == Some(0) {
+        for hit in lore.activated.drain(..) {
+            lore.dropped.push(crate::lorebook::DroppedLoreEntry {
+                book_index: hit.book_index,
+                title: hit.title,
+                tokens: hit.tokens,
+                reason: "context budget".into(),
+            });
+        }
+        lore.used_tokens = 0;
+    }
+    if context_cap.is_some() {
+        for drop in &mut lore.dropped {
+            if drop.reason == "budget" {
+                drop.reason = "context budget".into();
+            }
+        }
+    }
+    for hit in &lore.activated {
+        if let Some(book) = book_trace.get_mut(hit.book_index) {
+            book.used_tokens += hit.tokens;
+        }
+    }
     let is_text_completion = cfg
         .formatting
         .as_ref()
@@ -791,12 +917,98 @@ fn assemble_prompt_inner(
         .map(|f| f.token_padding.max(0) as usize)
         .unwrap_or(0);
 
-    let available_budget = cfg
+    let mut available_budget = cfg
         .max_context_tokens
         .saturating_sub(cfg.max_response_tokens)
         .saturating_sub(token_pad)
         .saturating_sub(fixed_tokens);
 
+    // Canon is branch-filtered in storage. Only current scene text can trigger it.
+    let mut canon_hits = Vec::new();
+    // Canon uses Library's allowance. A small book override must not shrink it.
+    let canon_limit = if lore_budget == 0 || default_budget == 0 {
+        0
+    } else {
+        lore_budget.max(default_budget)
+    };
+    let mut canon_spent = 0;
+    let mut canon_dropped = Vec::new();
+    if let Some(events) = transcript
+        .header
+        .chat_metadata
+        .get("rt_live_canon")
+        .and_then(|v| v.as_array())
+    {
+        let scene = recent_texts.join("\n");
+        let reserve = active_messages.last().map_or(0, |m| count_tok(&m.mes));
+        for event in events.iter().rev() {
+            if event["point"]
+                .as_u64()
+                .is_some_and(|p| p >= transcript.messages.len() as u64)
+            {
+                continue;
+            }
+            let Some(keys) = event["keywords"].as_array() else {
+                continue;
+            };
+            let matches = keys
+                .iter()
+                .filter_map(|k| k.as_str())
+                .filter(|k| crate::lorebook::key_matches(k, &scene, false, true))
+                .collect::<Vec<_>>();
+            if matches.is_empty() {
+                continue;
+            }
+            let title = event["title"].as_str().unwrap_or_default();
+            let content = format!(
+                "[Story event · {title}]\n{}",
+                event["description"].as_str().unwrap_or_default()
+            );
+            let tokens = count_tok(&content);
+            let match_info = format!("{} · Message {}", matches.join(", "), event["origin"]);
+            let reason = if tokens > available_budget.saturating_sub(reserve) {
+                Some("context budget")
+            } else if (canon_limit > 0 && lore.used_tokens + tokens > canon_limit)
+                || (default_budget > 0 && canon_spent + tokens > default_budget)
+            {
+                Some("lore budget")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                if canon_dropped.len() < TRACE_DROPPED_LIMIT {
+                    canon_dropped.push(TraceDropped {
+                        book: match_info,
+                        title: truncate_title(title),
+                        tokens,
+                        reason: reason.into(),
+                    });
+                }
+                continue;
+            }
+            available_budget -= tokens;
+            lore.used_tokens += tokens;
+            canon_spent += tokens;
+            lore.budget_tokens = canon_limit;
+            *entry_tokens.entry("canonEvents".into()).or_default() += tokens;
+            post_history_msgs.insert(
+                0,
+                PromptMessage {
+                    role: MessageRole::System,
+                    content,
+                    images: vec![],
+                },
+            );
+            canon_hits.push(TraceLoreHit {
+                book: match_info,
+                title: title.into(),
+                source: "canon".into(),
+                position: "post_history".into(),
+                tokens,
+                ..Default::default()
+            });
+        }
+    }
     let mut history_msgs: Vec<PromptMessage> = Vec::new();
     let rag = cfg.formatting.as_ref().filter(|f| f.rag_enabled);
     let mut overflow_docs: Vec<MemoryDocument> = Vec::new();
@@ -945,8 +1157,28 @@ fn assemble_prompt_inner(
     }
 
     let mut trace = build_context_trace(cfg, &lore, &book_names, recalled, &entry_tokens);
+    trace.books = book_trace;
+    trace.lore.extend(canon_hits);
+    trace.canon_dropped = canon_dropped;
     trace.prompt_tokens = prompt.iter().map(|m| count_tok(&m.content)).sum();
     trace.history_tokens = used_history_tokens;
+    // Measure after macro expansion and formatting. Retry locally only if lore
+    // crowds out the latest message, then fall back to the fixed prompt alone.
+    let capacity = cfg
+        .max_context_tokens
+        .saturating_sub(cfg.max_response_tokens)
+        .saturating_sub(token_pad);
+    if !cfg.group_chat && !lore.activated.is_empty() && trace.prompt_tokens > capacity {
+        let excess = trace.prompt_tokens - capacity;
+        let cap = if context_cap.is_some() {
+            0
+        } else {
+            lore.used_tokens
+                .saturating_sub(canon_spent)
+                .saturating_sub(excess)
+        };
+        return assemble_prompt_inner(card, extra_books, transcript, cfg, Some(cap));
+    }
     (prompt, entry_tokens, trace)
 }
 
@@ -986,7 +1218,15 @@ fn recently_injected_titles(transcript: &ChatTranscript, turns: usize) -> HashSe
         };
         for hit in lore {
             if let Some(title) = hit.get("title").and_then(|v| v.as_str()) {
-                let key = normalize_lore_title(title);
+                if hit.get("book").is_none() {
+                    titles.insert(crate::lorebook::normalize_lore_title(title));
+                    continue;
+                }
+                let key = repeat_key(
+                    hit["book"].as_str().unwrap_or_default(),
+                    hit["entry_uid"].as_i64().unwrap_or_default(),
+                    title,
+                );
                 if !key.is_empty() {
                     titles.insert(key);
                 }
@@ -999,13 +1239,16 @@ fn recently_injected_titles(transcript: &ChatTranscript, turns: usize) -> HashSe
 /// Hybrid pass: score the enabled entries the keyword/constant pass did not use against the
 /// recent conversation and inject the best ones above `semantic_min_score`, up to
 /// `semantic_cap` and only while budget remains. Keyword hits always keep their place.
+#[allow(clippy::too_many_arguments)]
 fn apply_semantic_recall(
+    windows: &[BookWindow],
     books: &[&CharacterBook],
     recent_texts: &[&str],
     expand: &impl Fn(&str) -> String,
     cfg: &PromptAssemblyConfig,
     lore: &mut DetailedLoreScan,
     recalled: &mut Vec<TraceRecalled>,
+    flags: &HashSet<String>,
 ) {
     if cfg.semantic_cap == 0 || recent_texts.is_empty() {
         return;
@@ -1016,53 +1259,71 @@ fn apply_semantic_recall(
         .map(|e| (e.book_index, e.entry_index))
         .collect();
 
-    let mut docs: Vec<MemoryDocument> = Vec::new();
-    let mut meta: Vec<(usize, usize, String)> = Vec::new();
+    let window = |idx: usize| windows.get(idx).map_or(recent_texts, |w| w.texts);
+    let mut docs: [Vec<MemoryDocument>; 2] = Default::default();
+    let mut queries: [Option<String>; 2] = Default::default();
+    let mut meta = BTreeMap::new();
     for (book_idx, book) in books.iter().enumerate() {
+        let texts = window(book_idx);
+        let depth = texts.len().min(2);
+        if depth == 0 {
+            continue;
+        }
+        queries[depth - 1].get_or_insert_with(|| texts[texts.len() - depth..].join(" "));
+        let original = texts.join("\n");
         for (entry_idx, entry) in book.entries.iter().enumerate() {
             if !entry.enabled || entry.content.trim().is_empty() {
                 continue;
             }
-            if already.contains(&(book_idx, entry_idx)) {
+            if already.contains(&(book_idx, entry_idx))
+                || blocked(entry, flags, &original).is_some()
+                || whole_words(entry)
+                || entry.selective.unwrap_or(false)
+                || entry.constant.unwrap_or(false)
+            {
                 continue;
             }
             let title = lore_entry_title(entry);
-            docs.push(MemoryDocument {
-                id: format!("{book_idx}:{entry_idx}"),
-                label: title.clone(),
+            let id = format!("{book_idx}:{entry_idx}");
+            meta.insert(id.clone(), (book_idx, entry_idx, title.clone()));
+            docs[depth - 1].push(MemoryDocument {
+                id,
+                label: title,
                 text: expand(&entry.content),
             });
-            meta.push((book_idx, entry_idx, title));
         }
     }
-    if docs.is_empty() {
+    if meta.is_empty() {
         return;
     }
 
-    let query: String = recent_texts
-        .iter()
-        .rev()
-        .take(2)
-        .rev()
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if query.trim().is_empty() {
-        return;
-    }
     let candidate_limit = cfg
         .semantic_cap
         .saturating_mul(3)
         .clamp(cfg.semantic_cap, 24);
-    let hits =
-        retrieve_relevant_memories_cached(&docs, &query, candidate_limit, cfg.semantic_min_score);
+    // The semantic query uses at most two messages. Keep a one-message
+    // override isolated while ranking candidates across books just once.
+    let mut hits = Vec::new();
+    for (candidates, query) in docs.into_iter().zip(queries) {
+        if !candidates.is_empty()
+            && let Some(query) = query.filter(|q| !q.trim().is_empty())
+        {
+            hits.extend(retrieve_relevant_memories_cached(
+                &candidates,
+                &query,
+                candidate_limit,
+                cfg.semantic_min_score,
+            ));
+        }
+    }
+    hits.sort_by(|a, b| b.score.total_cmp(&a.score));
+    hits.truncate(candidate_limit);
 
     let mut injected = 0usize;
     for hit in hits {
-        let Some(pos) = docs.iter().position(|d| d.id == hit.id) else {
+        let Some((book_idx, entry_idx, title)) = meta.remove(&hit.id) else {
             continue;
         };
-        let (book_idx, entry_idx, title) = meta[pos].clone();
         recalled.push(TraceRecalled {
             title: title.clone(),
             score: hit.score,
@@ -1076,13 +1337,38 @@ fn apply_semantic_recall(
         let Some(entry) = book.entries.get(entry_idx) else {
             continue;
         };
-        let cost = estimate_tokens(&entry.content);
-        if lore.budget_tokens > 0 && lore.used_tokens + cost > lore.budget_tokens {
+        let cost = windows.get(book_idx).map_or_else(
+            || estimate_tokens(&entry.content),
+            |w| (w.count)(&entry.content),
+        );
+        let limit = windows
+            .get(book_idx)
+            .map_or_else(|| book.token_budget.unwrap_or(0) as usize, |w| w.budget);
+        let over_book = limit > 0
+            && lore
+                .activated
+                .iter()
+                .filter(|e| e.book_index == book_idx)
+                .map(|e| e.tokens)
+                .sum::<usize>()
+                + cost
+                > limit;
+        if over_book || (lore.budget_tokens > 0 && lore.used_tokens + cost > lore.budget_tokens) {
             lore.dropped.push(crate::lorebook::DroppedLoreEntry {
                 book_index: book_idx,
                 title,
                 tokens: cost,
-                reason: "budget".to_string(),
+                reason: if over_book
+                    && windows
+                        .get(book_idx)
+                        .map_or(book.token_budget.unwrap_or(0) > 0, |w| {
+                            w.has_budget_override
+                        }) {
+                    "book budget"
+                } else {
+                    "budget"
+                }
+                .into(),
             });
             continue;
         }
@@ -1163,6 +1449,7 @@ fn build_context_trace(
         })
         .collect();
     ContextTrace {
+        books: Vec::new(),
         mode: cfg.lore_mode.as_str().to_string(),
         budget_tokens: lore.budget_tokens,
         used_tokens: lore.used_tokens,
@@ -1171,6 +1458,7 @@ fn build_context_trace(
         sections,
         lore: lore_hits,
         dropped,
+        canon_dropped: Vec::new(),
         recalled: recalled.into_iter().take(TRACE_RECALLED_LIMIT).collect(),
     }
 }
@@ -1789,6 +2077,107 @@ mod tests {
     }
 
     #[test]
+    fn solo_books_override_defaults_independently_and_groups_keep_the_shared_limit() {
+        let (mut card, mut chat, mut cfg) = hybrid_fixture();
+        cfg.lorebook_budget_tokens = 2;
+        cfg.lorebook_scan_depth = 1;
+        let book = card.data.character_book.as_mut().unwrap();
+        book.token_budget = Some(3000);
+        book.scan_depth = Some(2);
+        book.recursive_scanning = Some(false);
+        let mut other = book.clone();
+        other.name = Some("Other".into());
+
+        chat.messages
+            .push(ChatMessage::new(MessageRole::User, "Alex", "Continue."));
+        let (_, _, trace) = assemble_prompt_with_trace(&card, &[&other], &chat, &cfg);
+        assert_eq!(trace.lore.len(), 1);
+        assert_eq!(trace.lore[0].book, "Other");
+        assert!(trace.used_tokens > 2);
+        assert_eq!(trace.books[0].budget_tokens, 2);
+        assert!(trace.books[0].recursive);
+        assert_eq!(trace.books[0].depth_source, "Library");
+        assert_eq!(trace.books[0].scan_depth, 1);
+        assert_eq!(trace.books[1].budget_tokens, 3000);
+        assert!(!trace.books[1].recursive);
+        assert!(trace.dropped.is_empty());
+        cfg.group_chat = true;
+        cfg.lorebook_scan_depth = 2;
+        let (_, _, group) = assemble_prompt_with_trace(&card, &[], &chat, &cfg);
+        assert!(group.lore.is_empty());
+        assert_eq!(group.budget_tokens, 2);
+        cfg.group_chat = false;
+        cfg.lore_mode = LoreMode::Wide;
+        let (_, _, wide) = assemble_prompt_with_trace(&card, &[&other], &chat, &cfg);
+        assert_eq!(wide.books[1].scan_depth, 2);
+        assert_eq!(wide.books[0].budget_source, "Wide");
+        assert_eq!(wide.books[0].scan_depth, WIDE_SCAN_DEPTH);
+    }
+
+    #[test]
+    fn solo_book_cannot_displace_the_latest_message_or_response() {
+        let (mut card, chat, mut cfg) = hybrid_fixture();
+        let book = card.data.character_book.as_mut().unwrap();
+        cfg.lorebook_budget_tokens = 3000;
+        book.entries[0].content = "vault ".repeat(1000);
+        cfg.max_context_tokens = 1024;
+        let (prompt, _, trace) = assemble_prompt_with_trace(&card, &[], &chat, &cfg);
+        assert!(trace.prompt_tokens <= cfg.max_context_tokens - cfg.max_response_tokens);
+        assert!(trace.lore.is_empty());
+        assert_eq!(trace.dropped[0].reason, "context budget");
+        assert!(prompt.iter().any(|m| m.content.contains("Open the vault")));
+    }
+
+    #[test]
+    fn canon_costs_nothing_for_misses_or_exhausted_context() {
+        let (card, mut t, mut cfg) = hybrid_fixture();
+        let baseline = assemble_prompt_with_trace(&card, &[], &t, &cfg);
+        t.header.chat_metadata.insert("rt_live_canon".into(),serde_json::json!([{"title":"Siege","description":"City fell","keywords":["Ravenwood"]}]));
+        assert_eq!(baseline, assemble_prompt_with_trace(&card, &[], &t, &cfg));
+        t.messages[0].mes = "Ravenwood".into();
+        cfg.max_context_tokens = 1;
+        let (_, stats, trace) = assemble_prompt_with_trace(&card, &[], &t, &cfg);
+        assert!(!stats.contains_key("canonEvents"));
+        assert!(!trace.lore.iter().any(|h| h.source == "canon"));
+        assert_eq!(trace.canon_dropped.len(), 1);
+        assert_eq!(trace.canon_dropped[0].reason, "context budget");
+        assert!(trace.canon_dropped[0].book.contains("Ravenwood"));
+    }
+
+    #[test]
+    fn canon_trace_distinguishes_injected_and_budget_dropped_events() {
+        let (mut card, mut t, mut cfg) = hybrid_fixture();
+        card.data.character_book = None;
+        t.messages[0].mes = "Ravenwood and the bridge".into();
+        t.header.chat_metadata.insert(
+            "rt_live_canon".into(),
+            serde_json::json!([
+                {"title":"No match","description":"Hidden island","keywords":["ocean"],"origin":1},
+                {"title":"Bridge collapse","description":"a".repeat(800),"keywords":["bridge"],"origin":2},
+                {"title":"Siege","description":"City fell","keywords":["Ravenwood","siege"],"origin":4}
+            ]),
+        );
+        cfg.lorebook_budget_tokens = 50;
+        cfg.max_context_tokens = 8192;
+        let (prompt, stats, trace) = assemble_prompt_with_trace(&card, &[], &t, &cfg);
+        let hit = trace.lore.iter().find(|h| h.source == "canon").unwrap();
+        assert_eq!(hit.title, "Siege");
+        assert_eq!(hit.book, "Ravenwood · Message 4");
+        assert_eq!(hit.tokens, stats["canonEvents"]);
+        assert_eq!(hit.position, "post_history");
+        assert_eq!(trace.used_tokens, hit.tokens);
+        assert_eq!(trace.canon_dropped.len(), 1);
+        assert_eq!(trace.canon_dropped[0].title, "Bridge collapse");
+        assert_eq!(trace.canon_dropped[0].reason, "lore budget");
+        assert!(trace.canon_dropped[0].book.contains("bridge"));
+        assert!(prompt.iter().any(|m| m.content.contains("City fell")));
+        assert!(!prompt.iter().any(|m| m.content.contains("Bridge collapse")));
+        assert!(!prompt.iter().any(|m| m.content.contains("Hidden island")));
+        let json = serde_json::to_value(&trace).unwrap();
+        assert_eq!(serde_json::from_value::<ContextTrace>(json).unwrap(), trace);
+    }
+
+    #[test]
     fn faithful_mode_is_unchanged_and_carries_a_trace() {
         let (card, transcript, cfg) = hybrid_fixture();
         let (prompt, stats) = assemble_prompt_with_stats(&card, &[], &transcript, &cfg);
@@ -1832,6 +2221,26 @@ mod tests {
             assemble_prompt_with_trace(&card, &[], &transcript, &tampered);
         assert_eq!(same_prompt, prompt);
         assert!(same_trace.recalled.is_empty());
+    }
+
+    #[test]
+    fn story_flags_gate_recall() {
+        let (mut card, mut transcript, mut cfg) = hybrid_fixture();
+        cfg.lore_mode = LoreMode::Balanced;
+        cfg.semantic_min_score = 0.35;
+        for entry in &mut card.data.character_book.as_mut().unwrap().entries {
+            entry
+                .extra
+                .insert("rt_requires".into(), serde_json::json!("arrival"));
+        }
+        let (_, _, locked) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert!(locked.lore.is_empty() && locked.recalled.is_empty());
+        transcript
+            .header
+            .chat_metadata
+            .insert("rt_story_flags".into(), serde_json::json!(["arrival"]));
+        let (_, _, open) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+        assert!(!open.recalled.is_empty());
     }
 
     #[test]

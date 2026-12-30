@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>RustyTavern</title>
   <script>
+    // Capture focus for dynamically created fields as well as the initial page.
+    document.addEventListener('focus', (event) => {
+      if (event.target.matches('input, textarea, select')) event.target.autocomplete = 'off';
+    }, true);
     (function () {
       try {
         var t = localStorage.getItem('rt-theme');
@@ -30,6 +34,7 @@
     <symbol id="rt-ic-regen" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></symbol>
     <symbol id="rt-ic-edit" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
     <symbol id="rt-ic-del" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></symbol>
+    <symbol id="rt-ic-canon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 21V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16l-7-4-7 4Z"/><path d="M9 10h6m-3-3v6"/></symbol>
     <symbol id="rt-ic-fork" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M6 9v6"/><path d="M18 9a6 6 0 0 1-6 6H6"/></symbol>
     <symbol id="rt-ic-clock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></symbol>
     <symbol id="rt-ic-timer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M9 2h6"/></symbol>
@@ -210,35 +215,31 @@
             </div>
           </div>
 
-          <div class="rt-num-grid rt-num-grid-3">
+          <div class="rt-num-grid rt-num-grid-3 rt-sampling">
             <label class="ccm-form-label">Top P
               <input type="number" id="gen-topp" class="ccm-field-input" min="0" max="1" step="0.01" value="0.95" />
             </label>
+            <label class="ccm-form-label">Top K
+              <input type="number" id="gen-topk" class="ccm-field-input" min="0" max="1000" step="1" value="0" />
+            </label>
+            <label class="ccm-form-label">Min P
+                <input type="number" id="gen-minp" class="ccm-field-input" min="0" max="1" step="0.01" value="0.05" />
+              </label>
             <label class="ccm-form-label">Freq. Penalty
               <input type="number" id="gen-freq" class="ccm-field-input" min="-2" max="2" step="0.01" value="0" />
             </label>
             <label class="ccm-form-label">Pres. Penalty
               <input type="number" id="gen-pres" class="ccm-field-input" min="-2" max="2" step="0.01" value="0" />
             </label>
-          </div>
-
-          <div id="gen-textgen-only-params" class="rt-form-stack hidden">
-            <div class="rt-slider-row">
-              <div class="rt-slider-head"><span>Top K</span></div>
-              <div class="rt-slider-ctrl">
-                <input type="range" id="gen-topk-range" min="0" max="200" step="1" value="0" />
-                <input type="number" id="gen-topk" class="ccm-field-input rt-num-inline" min="0" max="1000" step="1" value="0" />
-              </div>
-            </div>
-            <div class="rt-num-grid">
-              <label class="ccm-form-label">Min P
-                <input type="number" id="gen-minp" class="ccm-field-input" min="0" max="1" step="0.01" value="0.05" />
+            <label class="ccm-form-label">Repeat penalty
+                <input type="number" id="gen-rep" class="ccm-field-input" min="0" max="3" step="0.01" value="1.1" />
               </label>
+          </div>
+          <small class="ccm-muted" id="sampling-support">Sampling support varies by provider.</small>
+          <div id="gen-textgen-only-params" class="rt-form-stack hidden">
+            <div class="rt-num-grid">
               <label class="ccm-form-label">Typical P
                 <input type="number" id="gen-typp" class="ccm-field-input" min="0" max="1" step="0.01" value="1" />
-              </label>
-              <label class="ccm-form-label">Repetition Penalty
-                <input type="number" id="gen-rep" class="ccm-field-input" min="0" max="3" step="0.01" value="1.1" />
               </label>
               <label class="ccm-form-label">Rep. Pen. Range
                 <input type="number" id="gen-reprange" class="ccm-field-input" min="0" max="65536" step="1" value="0" />
@@ -426,7 +427,7 @@
             </select>
           </label>
           <label>Endpoint URL
-            <input id="api-endpoint" type="url" class="ccm-field-input" spellcheck="false" placeholder="https://example.com/v1" />
+            <input id="api-endpoint" type="url" class="ccm-field-input" spellcheck="false" />
           </label>
           </div>
           <div>
@@ -455,7 +456,11 @@
               <button type="button" id="api-fetch-models-btn" class="ccm-btn-secondary"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14zm5 12 6 6"/></svg> Browse <span id="api-models-count"></span></button>
             </div>
           </div>
-          <div id="api-recent" aria-label="Recent models"></div>
+          <section class="rt-history">
+            <div><strong>Model history</strong><span id="api-history-count"></span>
+            <input type="search" class="ccm-field-input" id="api-history-search" placeholder="Filter models" aria-label="Filter model history" /></div>
+            <div id="api-recent" aria-label="Model history"></div>
+          </section>
           <div id="api-icon-editor" hidden>
             <select class="ccm-field-input" id="api-icon-kind" aria-label="Model icon">
               <option value="auto">Automatic</option><option value="mono">Monogram</option>
@@ -608,7 +613,7 @@
           </div>
           <input type="file" id="af-inst-import-file" accept=".json" hidden />
           <label class="ccm-form-label">Activation Regex
-            <input id="af-inst-regex" type="text" class="ccm-field-input rt-af-code" placeholder="e.g. /llama(-)?[3|3.1]/i" />
+            <input id="af-inst-regex" type="text" class="ccm-field-input rt-af-code" />
           </label>
           <div class="rt-af-checks">
             <label class="rt-check-row"><input type="checkbox" id="af-inst-wrap" /><span>Wrap sequences with newline</span></label>
@@ -701,7 +706,7 @@
 
           <div class="rt-section-title" style="margin-top:4px">Custom Stopping Strings</div>
           <label class="ccm-form-label">JSON Array of Strings
-            <textarea id="af-custom-stops" class="ccm-field-edit rt-af-code" rows="2" placeholder='["{{user}}:", "\n\n"]'></textarea>
+            <textarea id="af-custom-stops" class="ccm-field-edit rt-af-code" rows="2"></textarea>
           </label>
           <label class="rt-check-row"><input type="checkbox" id="af-custom-stops-macro" checked /><span>Replace macros in stop strings</span></label>
 
@@ -744,27 +749,37 @@
     </div>
 
     <!-- World Info / Lorebooks (Global Across All Profiles) -->
-    <div id="WorldInfo" class="drawer-content rt-floating-modal rt-wi-wide closedDrawer" aria-label="World Info and Lorebooks">
+    <div id="WorldInfo" class="drawer-content rt-floating-modal rt-wi-wide closedDrawer" aria-label="Library">
       <div class="rt-drawer-head rt-drag-handle">
         <div class="rt-drag-title">
           <span class="rt-drag-grip" title="Drag to move window">⋮⋮</span>
-          <h3>📖 Global Lorebooks</h3>
+          <h3>Library</h3>
         </div>
         <span class="ccm-pill" id="wi-count-pill">0 books</span>
         <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
+      <nav id="library-tabs" aria-label="Library sections">
+        <button type="button" data-page="books" aria-pressed="true">Books</button>
+        <button type="button" data-page="rules">Advanced</button>
+      </nav>
       <div class="rt-drawer-body">
-        <div class="rt-panel-section">
-          <div class="rt-section-title">
-            <span>Global Activation &amp; Scan Settings</span>
-            <div style="display:flex;gap:6px">
-              <button type="button" id="wi-disable-all-btn" class="ccm-btn-xs" title="Turn off all global lorebooks">Disable All</button>
+        <section data-library-page="books">
+          <div class="lib-tools">
+            <input id="lib-search" class="ccm-field-input" type="search" aria-label="Search books" placeholder="Search books, categories or characters">
+            <select id="lib-filter" class="ccm-field-input" aria-label="Filter library"></select>
+          </div>
+          <div class="lib-tools lib-actions"><button type="button" id="wi-disable-all-btn" class="ccm-btn-xs" title="Turn off all global lorebooks">Disable All</button>
               <button type="button" id="wi-new-btn" class="ccm-btn-xs">＋ New</button>
-              <button type="button" id="wi-import-btn" class="ccm-btn-xs">📥 Import JSON</button>
+              <button type="button" id="wi-import-btn" class="ccm-btn-xs">Import JSON</button>
               <input type="file" id="wi-import-file" accept=".json" hidden />
             </div>
-          </div>
+          <div id="wi-world-list" class="ccm-chat-list rt-wi-list"></div>
+          <div id="lib-empty" class="ccm-muted" hidden>No matching books</div>
+        </section>
+        <div class="rt-panel-section" data-library-page="rules" hidden>
+          <div class="rt-section-title">Context &amp; activation</div>
+          <p class="rt-ci-muted">In solo chats, these settings control embedded lorebooks. Standalone books can set their own values. Wide raises the Library scan depth and budget to at least 12 messages and 1,200 tokens.</p>
           <div class="rt-num-grid rt-num-grid-3" style="align-items:end">
             <label class="ccm-form-label">Scan Depth
               <input type="number" id="wi-scan-depth" class="ccm-field-input" min="1" max="50" value="6" />
@@ -805,11 +820,8 @@
             <div class="rt-ci-muted">Balanced and Wide always shorten repeats; this toggle also applies it in Faithful.</div>
           </details>
         </div>
-        <div class="rt-panel-section">
-          <div class="rt-section-title">Enabled Books (Applied to All Characters)</div>
-          <div id="wi-world-list" class="ccm-chat-list rt-wi-list"></div>
-        </div>
-        <div class="rt-panel-section" id="wi-dry-run-section">
+
+        <div class="rt-panel-section" id="wi-dry-run-section" data-library-page="rules" hidden>
           <div class="rt-section-title">Dry Run — Faithful vs Balanced <span class="rt-gen-sub">no model call</span></div>
           <label class="ccm-form-label">Probe message (optional)
             <textarea id="wi-probe-text" class="ccm-field-edit" rows="2" placeholder="What you would send next — keywords here trigger lore…"></textarea>
@@ -946,7 +958,7 @@
                 <label>Lorebook Mode
                   <small class="rt-set-hint" id="rt-opt-lore-mode-hint">Faithful — keyword and constant triggers only.</small>
                 </label>
-                <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Open Lorebooks</button>
+                <button type="button" id="rt-opt-open-lore-mode" class="ccm-btn-secondary">Open Library</button>
               </div>
             </div>
           </div>
@@ -968,6 +980,10 @@
               <div class="ccm-ext-row">
                 <label for="rt-opt-feat-imggen">Composer Image Generation Button</label>
                 <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-imggen" checked /><span class="rt-switch-track"></span></label>
+              </div>
+              <div class="ccm-ext-row">
+                <label for="rt-quick-limit">Quick Swap<small class="rt-set-hint">Maximum alternatives in chat</small></label>
+                <select id="rt-quick-limit" class="ccm-field-input" style="width:76px"><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select>
               </div>
               <div class="ccm-ext-row">
                 <label for="rt-opt-side-characters">Side Characters<small class="rt-set-hint">Show private character entries next to Notes in chat.</small></label>
@@ -1159,14 +1175,10 @@
               </div>
             </div>
             <div class="rt-panel-section rt-set-card">
-              <div class="rt-section-title">Notifications &amp; Sound</div>
+              <div class="rt-section-title">Completion Sound</div>
               <div class="ccm-ext-row">
-                <label for="rt-opt-notify-unfocused">Only Notify When Unfocused</label>
+                <label for="rt-opt-notify-unfocused">Only play when unfocused</label>
                 <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-unfocused" checked /><span class="rt-switch-track"></span></label>
-              </div>
-              <div class="ccm-ext-row">
-                <label for="rt-opt-notify-desktop">Desktop Bubble Alert</label>
-                <label class="rt-switch"><input type="checkbox" id="rt-opt-notify-desktop" checked /><span class="rt-switch-track"></span></label>
               </div>
               <label class="ccm-form-label">Completion Sound
                 <div class="rt-key-row">
