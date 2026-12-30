@@ -12,6 +12,7 @@
   &nbsp; · &nbsp; <a href="#what-makes-rustytavern-different">Core features</a>
   &nbsp; · &nbsp; <a href="#your-roleplay-workspace">Interface</a>
   &nbsp; · &nbsp; <a href="#getting-started">Getting started</a>
+  &nbsp; · &nbsp; <a href="#credits">Credits</a>
 </p>
 
 ![The same RustyTavern conversation cycling through 11 built-in themes, from Midnight to Daylight](docs/showcase/themes.webp)
@@ -84,9 +85,16 @@ Open `target/release/st-desktop.exe`. The desktop app uses Rust, Tauri, and loca
 
 ## Project
 
-RustyTavern is an independent, open-source project inspired by [SillyTavern](https://github.com/SillyTavern/SillyTavern), with its own Rust and Tauri codebase.
+RustyTavern is an independent, open-source project with its own Rust and Tauri codebase.
 
 [Report an issue](https://github.com/0xSAW/RustyTavern/issues) with the app version, operating system, and steps to reproduce it. Please use a fictional example and remove private chats, cards, and API keys.
+
+## Credits
+
+- **SillyTavern** and its contributors inspired RustyTavern's roleplay workflow. [SillyTavern](https://github.com/SillyTavern/SillyTavern)
+- **XanadusWorks** inspired the dialogue highlighting feature with its SillyTavern extension. [SillyTavern Dialogue Colorizer](https://github.com/XanadusWorks/SillyTavern-Dialogue-Colorizer)
+- **dptgreg, Leovarian, Ryah, and the Freaky Frankenstein community** created the preset series whose 5.4 Internal States prompts informed RustyTavern's Anti-Parrot and Anti-Slop writing controls. [Preset archive](https://rentry.org/freaky-frankenstein-presets#freaky-frankenstein-54-internal-states) · [Project history](https://www.reddit.com/r/SillyTavernAI/comments/1yfwnwm/freaky_frankenstein_a_community_built_preset_new/)
+- **LobeHub** provides model and provider icons through Lobe Icons. [Icon credits and licenses](crates/st-desktop/ui/model-icons/CREDITS.md)
 
 <p align="center">
   <a href="https://github.com/0xSAW">0xSAW</a> &nbsp; · &nbsp; AGPL-3.0-or-later
