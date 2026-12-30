@@ -8,6 +8,10 @@ on:
         description: Existing published release tag
         required: true
         type: string
+      linux_only:
+        description: Rebuild Linux after both macOS packages have been published
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,12 +26,14 @@ jobs:
     outputs:
       commit: ${{ steps.release.outputs.commit }}
       version: ${{ steps.release.outputs.version }}
+      platforms: ${{ steps.release.outputs.platforms }}
     steps:
       - name: Verify the release and resolve its source
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
+          LINUX_ONLY: ${{ inputs.linux_only }}
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "Expected a release tag such as 1.1.4 or v1.1.4" >&2
@@ -45,6 +51,15 @@ jobs:
           [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=${RELEASE_TAG#v}" >> "$GITHUB_OUTPUT"
+          platforms='[
+            {"runner":"ubuntu-22.04","target":"x86_64-unknown-linux-gnu","platform":"linux","arch":"x64"},
+            {"runner":"macos-15","target":"aarch64-apple-darwin","platform":"macos","arch":"arm64"},
+            {"runner":"macos-15-intel","target":"x86_64-apple-darwin","platform":"macos","arch":"x64"}
+          ]'
+          platforms=$(jq -c --arg linux_only "$LINUX_ONLY" '
+            map(select($linux_only != "true" or .platform == "linux"))
+          ' <<< "$platforms")
+          echo "platforms=$platforms" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build ${{ matrix.platform }}-${{ matrix.arch }}
@@ -53,19 +68,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-22.04
-            target: x86_64-unknown-linux-gnu
-            platform: linux
-            arch: x64
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            platform: macos
-            arch: arm64
-          - runner: macos-15-intel
-            target: x86_64-apple-darwin
-            platform: macos
-            arch: x64
+        include: ${{ fromJSON(needs.resolve.outputs.platforms) }}
     env:
       CARGO_INCREMENTAL: "0"
       TARGET: ${{ matrix.target }}
@@ -81,9 +84,24 @@ jobs:
           targets: ${{ matrix.target }}
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 6
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sources="$RUNNER_TEMP/rustytavern-ubuntu.list"
+          cat > "$sources" <<'EOF'
+          deb https://archive.ubuntu.com/ubuntu jammy main universe
+          deb https://archive.ubuntu.com/ubuntu jammy-updates main universe
+          deb https://security.ubuntu.com/ubuntu jammy-security main universe
+          EOF
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$sources"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::ForceIPv4=true
+            -o Acquire::https::Timeout=25
+            -o Acquire::Retries=2
+          )
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
             libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Build the tagged desktop app and server
@@ -141,18 +159,31 @@ jobs:
             "RustyTavern-$VERSION-macos-arm64.zip"
             "RustyTavern-$VERSION-macos-x64.zip"
           )
-          sha256sum "${packages[@]}" > SHA256SUMS-macos-linux.txt
           release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG")
           jq -e '.draft == false' <<< "$release" >/dev/null
-          for asset in "${packages[@]}" SHA256SUMS-macos-linux.txt; do
-            digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+          : > SHA256SUMS-macos-linux.txt
+          for asset in "${packages[@]}"; do
             existing=$(jq -r --arg name "$asset" '
-              .assets[] | select(.name == $name) | (.digest // "missing")
+              .assets[] | select(.name == $name and .state == "uploaded") | (.digest // "missing")
             ' <<< "$release")
-            if [[ -z "$existing" ]]; then
-              gh release upload "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY"
-            elif [[ "$existing" != "$digest" ]]; then
-              echo "Release already has a different $asset" >&2
-              exit 1
+            if [[ -f "$asset" ]]; then
+              digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+              if [[ -z "$existing" ]]; then
+                gh release upload "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+              elif [[ "$existing" != "$digest" ]]; then
+                echo "Release already has a different $asset" >&2
+                exit 1
+              fi
+            else
+              digest=$existing
             fi
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "${digest#sha256:}" "$asset" >> SHA256SUMS-macos-linux.txt
           done
+          existing=$(jq -r '.assets[] | select(.name == "SHA256SUMS-macos-linux.txt") | .digest' <<< "$release")
+          digest="sha256:$(sha256sum SHA256SUMS-macos-linux.txt | cut -d ' ' -f 1)"
+          if [[ -z "$existing" ]]; then
+            gh release upload "$RELEASE_TAG" SHA256SUMS-macos-linux.txt --repo "$GITHUB_REPOSITORY"
+          else
+            [[ "$existing" == "$digest" ]]
+          fi
