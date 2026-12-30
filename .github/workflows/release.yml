@@ -1,20 +1,17 @@
-name: Release
+name: RustyTavern 1.1.4 Linux and macOS
 
 on:
   push:
-    tags:
-      - "v*"
-  workflow_dispatch:
+    branches:
+      - build/1.1.4-linux-macos
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
-# v0.1.0 ships Windows x64 only. Adding a platform later is one matrix entry plus nothing else:
-# every step below is already keyed off `runner.os`, and the packaging branches cover both shells.
 jobs:
   build:
     name: build ${{ matrix.os_name }}-${{ matrix.arch }}
@@ -23,18 +20,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-latest
-            target: x86_64-pc-windows-msvc
-            os_name: windows
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os_name: linux
             arch: x64
-          # - runner: ubuntu-latest
-          #   target: x86_64-unknown-linux-gnu
-          #   os_name: linux
-          #   arch: x64
-          # - runner: macos-latest
-          #   target: aarch64-apple-darwin
-          #   os_name: macos
-          #   arch: arm64
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            os_name: macos
+            arch: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            os_name: macos
+            arch: x64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -68,21 +65,8 @@ jobs:
           echo "ASSET=RustyTavern-${VERSION}-${{ matrix.os_name }}-${{ matrix.arch }}.zip" >> "$GITHUB_ENV"
       # bundle.active is false: there is no installer, the raw binaries are the deliverable.
       - name: Build release binaries
-        run: cargo build --release -p st-desktop -p st-server --target ${{ matrix.target }}
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/st-desktop.exe" dist/RustyTavern.exe
-          Copy-Item "target/${{ matrix.target }}/release/st-server.exe" dist/st-server.exe
-          # st-server resolves its web UI from ./ui next to the working directory.
-          Copy-Item -Recurse crates/st-desktop/ui dist/ui
-          Copy-Item .github/release/README.txt dist/README.txt
-          Compress-Archive -Path dist/* -DestinationPath "$env:ASSET" -CompressionLevel Optimal
-          Get-ChildItem dist | Format-Table Name, Length
+        run: cargo build --release --locked -p st-desktop -p st-server --target ${{ matrix.target }}
       - name: Package (macOS/Linux)
-        if: runner.os != 'Windows'
         run: |
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/st-desktop" dist/RustyTavern
@@ -98,28 +82,3 @@ jobs:
           path: ${{ env.ASSET }}
           if-no-files-found: error
           retention-days: 7
-
-  release:
-    name: publish GitHub release
-    needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: List release assets
-        run: ls -l artifacts
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ github.ref_name }}
-          name: RustyTavern ${{ github.ref_name }}
-          body_path: .github/release-notes/v0.1.0.md
-          files: artifacts/*.zip
-          draft: false
-          prerelease: false
-          make_latest: true
