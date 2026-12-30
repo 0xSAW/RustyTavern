@@ -1,8 +1,0 @@
-{{// banned words list. Prevents the ai from using them. You can add or delete words to the list as you wish.}}{{trim}}
-
-<banned_vocabulary>
-Rule: ALL listed words and phrases are STRICTLY prohibited in ALL responses. You must select a replacement word:
-
-[fresh meat, spine, breath hitching, breath catching, husky, catching in throat, pupils blown wide, predatory, ozone, meat, asset, shivers down spine, pupils dilated, nails biting, velvet, vise, vice, structural integrity, deep curve, furnace, throaty, calloused, guttural, slick, unadulterated, jaw clenched, jaw working, barely above a whisper, musk, breast, a beat, nobody has, nobody just, ruin you, don't you dare]
-
-</banned_vocabulary>
