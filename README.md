@@ -3,87 +3,90 @@
 </p>
 
 <p align="center">
-  <strong>A desktop app for AI roleplay and stories that span many sessions.</strong><br>
-  Bring your own model, build a cast, and follow a conversation down more than one path.
+  <strong>AI roleplay for stories that grow across sessions.</strong><br>
+  Start a scene with your own model, explore alternate outcomes, and carry the right memories into the next chapter.
 </p>
 
 <p align="center">
   <a href="https://github.com/0xSAW/RustyTavern/releases"><strong>Download for Windows</strong></a>
-  &nbsp; · &nbsp; <a href="#features">Features</a>
-  &nbsp; · &nbsp; <a href="#a-story-in-three-chapters">Interface</a>
+  &nbsp; · &nbsp; <a href="#what-makes-rustytavern-different">Core features</a>
+  &nbsp; · &nbsp; <a href="#your-roleplay-workspace">Interface</a>
   &nbsp; · &nbsp; <a href="#getting-started">Getting started</a>
 </p>
 
-![The Characters library showing Mara, Elias, Iris and Captain Orlo, each with a portrait and a short biography](docs/showcase/characters.png)
+![The same RustyTavern conversation cycling through 11 built-in themes, from Midnight to Daylight](docs/showcase/themes.webp)
 
-RustyTavern is an independent open-source project inspired by [SillyTavern](https://github.com/SillyTavern/SillyTavern). It has its own Rust and Tauri codebase, with a focus on long-running stories, branching conversations and the people in them.
+*The Thirteenth Bell is a fictional scene. [View the static preview](docs/showcase/themes-still.png).*
 
-> **Development preview** · The gallery and features below show the 1.1.3 development build with a fictional cast and sample conversations. Check the [release notes](https://github.com/0xSAW/RustyTavern/releases) for what’s available in each download.
+> **Development preview.** The showcase includes features from the upcoming 1.1.4 build. See the [release notes](https://github.com/0xSAW/RustyTavern/releases) for what's in each download.
 
-## Features
+## What makes RustyTavern different
 
-| | What you can do |
-| --- | --- |
-| **Fork a scene** | Start a new branch at a message and keep the original conversation. Try a different answer without losing the first ending. |
-| **Wipe & Continue** | Summarize a long session and pick up in a fresh chat. Personal notes and side characters carry over to the new branch. |
-| **Read Together** | Drag archived sessions into reading order. Read the selected replies as one continuous story while keeping each chat separate. |
-| **Side Characters** | Give a recurring character a name, an optional portrait and a description. Compact one entry at a time and review it before saving. |
-| **Notes & Quick Memories** | Keep private writing notes outside the model’s context. Use Quick Memories for details you want the model to remember. |
-| **Group chats & Personas** | Let characters take turns or choose who speaks next. Switch the Persona you play without leaving the scene. |
-| **Quick Model Swap** | Return to one of your three most recent alternatives per provider directly from chat. Choose custom icons for local models. |
-| **Writing controls** | Choose a narrative style, adjust Anti-Parrot and Anti-Slop, and inspect which context shaped a reply. |
+### Fork the scene. Keep both outcomes.
 
-## A story in three chapters
+Mara slides a wet envelope across the table. Open it in one branch and follow the captain in another. Fork from any message, or try another reply with a swipe. In solo chats, you can even fork with a different character card. Chapters can be reordered independently of where they branched.
 
-*The lighthouse has been dark for six years. Tonight, a cartographer hears its bell ring thirteen times.*
+![Home showing the expanded collection for The Thirteenth Bell, with three chapters and the people who appear in each](docs/showcase/home.png)
 
-### See who was there
+### Carry the right memories into the next chapter
 
-Home groups the chapters of **The Thirteenth Bell** into a single collection. The portraits at the top show the full cast. Expand the collection to see exactly when each character joined the story.
+**Wipe & Continue** summarizes a long session and opens a fresh chapter in the same story. Side characters and writing notes carry forward. Keep notes outside the model's context and use **Quick Memories** for details it should have.
 
-![Home expanded to show three chapters and the different portraits attached to each session](docs/showcase/home.png)
+Save a revelation as a **Canon Event** with its source message and keywords. If the scene mentions the missing island again, RustyTavern checks for matching events in the active branch and includes those that fit the context budget. Matching runs locally without another model call. Open the **reply inspector** to see which events were used, which keywords matched, and how many tokens they took.
 
-### Stay in the scene
+![Context Inspector showing the canon event that matched island and chart, where it came from, and its token cost](docs/showcase/canon-inspector.png)
 
-Mara remembers an island that Elias erased from his chart. Try another reply, edit a line, or fork the conversation at the moment he reaches for his compass.
+### Read the story you made
+
+Archive finished sessions, rate your favorites, and choose which chapters to revisit. **Read Together** lets you put selected sessions in order and read their chosen replies as one continuous story. Each chapter stays available as its own chat.
+
+![Archive showing illustrated story covers, star ratings, session counts and restore controls](docs/showcase/archive.png)
+
+## Your roleplay workspace
+
+- **Characters, Personas & group chats.** Import compatible character cards, create a Persona for yourself, and choose who speaks next in a group scene.
+- **Library & writing controls.** Organize lorebooks, tune keyword matching and context budgets, and adjust narrative style, Anti-Parrot and Anti-Slop.
+- **Your model, your choice.** Use a local inference server or a hosted API. Quick Model Swap brings your recent models into the chat, with separate history for each provider.
+- **Browser Mode.** Pair a phone with the desktop app and continue on the same local network. Open the address and pairing code from **Settings → Browser Mode** while RustyTavern is running on your PC. Use a trusted network because the connection uses HTTP.
+
+![Characters library showing portraits and short biographies for Mara Venn, Elias North, Iris and Captain Orlo](docs/showcase/characters.png)
+
+<details>
+<summary><strong>See the desktop and phone layouts</strong></summary>
 
 <p align="center">
-  <img src="docs/showcase/chat.png" width="74%" alt="Desktop conversation between the lighthouse keeper and the cartographer, with dialogue highlighted in amber">
-  <img src="docs/showcase/phone.png" width="22.6%" alt="The same conversation in the narrower mobile browser layout">
+  <img src="docs/showcase/chat.png" width="74%" alt="Desktop chat between the lighthouse keeper and the cartographer">
+  <img src="docs/showcase/phone.png" width="23%" alt="The same conversation in the mobile browser layout">
 </p>
 
-**Browser Mode** lets you continue from a phone on the same local network. Keep the desktop app running, open the address shown in Settings and enter the pairing code. You can revoke remembered devices from the PC. Use a trusted network because the connection uses unencrypted HTTP.
-
-### Return to a favorite ending
-
-Rate a collection from one to five stars, browse individual forks or select several sessions for **Read Together**. Sorting by rating makes favorite stories easy to find months later.
-
-![Archived chats with illustrated covers, star ratings, session counts and restore controls](docs/showcase/archive.png)
+</details>
 
 ## Getting started
 
-1. Download the Windows x64 package from [Releases](https://github.com/0xSAW/RustyTavern/releases), extract it and open the desktop app.
-2. In **API Connections**, select a provider and enter a model ID. Use a local inference server or a hosted API. RustyTavern does not bundle an AI model.
-3. Open **Characters** and create a character or import a compatible card. Choose a Persona and start a chat.
+1. Download the Windows x64 package from [Releases](https://github.com/0xSAW/RustyTavern/releases), extract it, and open RustyTavern.
+2. In **API Connections**, choose a provider and enter your model ID. Bring a local inference server or a hosted API. The app doesn't include a model.
+3. Open **Characters**, create or import a card, choose your Persona, and start a chat.
 
-RustyTavern stores conversations locally. When you use a hosted model, the context needed to generate a response goes to that provider. Node.js is not required to run the desktop app.
+RustyTavern stores conversations locally. Hosted models receive the context needed to generate a reply.
 
 <details>
 <summary><strong>Build from source</strong></summary>
 
-On Windows, install Rust with the MSVC toolchain, the C++ build tools and WebView2. From the repository root, run
+On Windows, install Rust with the MSVC toolchain, the C++ build tools, and WebView2. From the repository root, run
 
 ```sh
 cargo build --release --locked -p st-desktop -p st-server
 ```
 
-The desktop executable is `target/release/st-desktop.exe`. Features depend on the revision you build.
+Open `target/release/st-desktop.exe`. The desktop app uses Rust, Tauri, and local ES modules. Node.js is optional for development tests.
 
 </details>
 
-## Feedback
+## Project
 
-[Report an issue](https://github.com/0xSAW/RustyTavern/issues) with the app version, operating system and steps to reproduce it. Use a fictional example and remove private conversations, character cards and API keys before posting.
+RustyTavern is an independent, open-source project inspired by [SillyTavern](https://github.com/SillyTavern/SillyTavern), with its own Rust and Tauri codebase.
+
+[Report an issue](https://github.com/0xSAW/RustyTavern/issues) with the app version, operating system, and steps to reproduce it. Please use a fictional example and remove private chats, cards, and API keys.
 
 <p align="center">
   <a href="https://github.com/0xSAW">0xSAW</a> &nbsp; · &nbsp; AGPL-3.0-or-later
