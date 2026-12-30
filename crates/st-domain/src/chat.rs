@@ -223,6 +223,9 @@ impl ChatTranscript {
 
     /// Updates or clears `chat_metadata["summary"]`.
     pub fn set_summary(&mut self, summary: &str) {
+        self.header
+            .chat_metadata
+            .insert("rt_summary_end".into(), self.messages.len().into());
         let trimmed = summary.trim();
         if trimmed.is_empty() {
             self.header.chat_metadata.remove("summary");
@@ -331,6 +334,8 @@ impl ChatTranscript {
 
     /// Updates or clears `chat_metadata["quick_memories"]` (migrating legacy `pinned_memories`).
     pub fn set_quick_memories(&mut self, items: Vec<QuickMemoryItem>) {
+        let old = self.quick_memories();
+        let mut points = serde_json::Map::new();
         let mut cleaned_items = Vec::new();
         for (i, item) in items.into_iter().enumerate() {
             let text = item.text.trim().to_string();
@@ -342,6 +347,16 @@ impl ChatTranscript {
             } else {
                 item.id.trim().to_string()
             };
+            let prior = self
+                .header
+                .chat_metadata
+                .get("rt_memory_points")
+                .and_then(|v| v.get(&id))
+                .filter(|_| old.iter().any(|x| x.id == id && x.text == text));
+            points.insert(
+                id.clone(),
+                prior.cloned().unwrap_or_else(|| self.messages.len().into()),
+            );
             cleaned_items.push(QuickMemoryItem {
                 id,
                 text,
@@ -349,6 +364,9 @@ impl ChatTranscript {
             });
         }
         self.header.chat_metadata.remove("pinned_memories");
+        self.header
+            .chat_metadata
+            .insert("rt_memory_points".into(), Value::Object(points));
         if cleaned_items.is_empty() {
             self.header.chat_metadata.remove("quick_memories");
         } else if let Ok(val) = serde_json::to_value(&cleaned_items) {
@@ -391,7 +409,9 @@ impl ChatTranscript {
     /// Serializes the transcript back into `.jsonl`.
     pub fn to_jsonl(&self) -> Result<String, DomainError> {
         let mut out = String::new();
-        out.push_str(&serde_json::to_string(&self.header)?);
+        let mut header = self.header.clone();
+        header.chat_metadata.remove("rt_live_canon");
+        out.push_str(&serde_json::to_string(&header)?);
         for msg in &self.messages {
             out.push('\n');
             out.push_str(&serde_json::to_string(msg)?);
@@ -400,6 +420,46 @@ impl ChatTranscript {
     }
 }
 
+impl ChatTranscript {
+    pub fn reset_memory_points(&mut self) {
+        let items = self.quick_memories();
+        self.header.chat_metadata.remove("rt_memory_points");
+        if !items.is_empty() {
+            self.set_quick_memories(items);
+        }
+    }
+    pub fn truncate_branch(&mut self, keep: usize) {
+        if keep >= self.messages.len() {
+            return;
+        }
+        self.messages.truncate(keep);
+        let meta = &self.header.chat_metadata;
+        let items = self
+            .quick_memories()
+            .into_iter()
+            .filter(|m| {
+                meta.get("rt_memory_points")
+                    .and_then(|p| p.get(&m.id))
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| n <= keep as u64)
+            })
+            .collect();
+        if meta
+            .get("rt_summary_end")
+            .and_then(Value::as_u64)
+            .is_none_or(|n| n > keep as u64)
+        {
+            self.set_summary("");
+            for message in &mut self.messages {
+                if message.extra.remove("rt_summary_hidden") == Some(Value::Bool(true)) {
+                    message.set_hidden(false)
+                }
+            }
+        }
+        self.set_quick_memories(items);
+        self.header.chat_metadata.remove("rt_story_flags");
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

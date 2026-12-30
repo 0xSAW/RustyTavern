@@ -124,7 +124,17 @@ ok(UI_ICONS.tokenEstimate !== genericSvg, 'token estimate icon is not the generi
 }
 {
     const app = readFileSync(`${UI}/app.js`, 'utf8');
-    ok(app.includes('title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span>'), 'the estimate trace row renders the token glyph');
+    const trace = new Function('UI_ICONS', 'getProviderIconSvg', 'esc',
+        app.slice(app.indexOf('function renderMessageTraceHtml('), app.indexOf('function bindGenerationStats(')) +
+        '\nreturn renderMessageTraceHtml;')(UI_ICONS, () => '<svg></svg>', String);
+    const estimated = trace({mes:'12345678'});
+    ok(estimated.includes(UI_ICONS.tokenEstimate) && estimated.includes('≈2 tok'), 'the estimate trace row renders the token glyph');
+    const stats = trace({extra:{model:'Synthetic',provider:'Local',prompt_tokens:1200,completion_tokens:80,
+        total_tokens:1280,thought_tokens:30,thinking_ms:1250,elapsed_ms:8500}});
+    ok(stats.includes('30 tok') && stats.includes('80 tok') && stats.includes('1.25 s') && !stats.includes('8.50 s'), 'isolates reasoning and output metrics');
+    ok(!stats.includes('title=') && stats.includes('Input context') && stats.includes('Total output'), 'uses a structured card');
+    const legacy = trace({mes:'1234',extra:{model:'Old',total_tokens:900}});
+    ok(!legacy.includes('900 tok') && legacy.includes('≈1 tok'), 'never uses combined usage as output');
     ok(!app.includes("getProviderIconSvg('', '')"), 'the estimate row no longer asks the model resolver');
 }
 

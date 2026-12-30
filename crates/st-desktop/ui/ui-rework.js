@@ -1,3 +1,5 @@
+import {splitStories,addCanonPanel} from './canon.js';
+import { orderedForks, bindForkOrder } from './fork-order.js';
 import {popup,ask,glyph} from './actions.js';
 /**
  * ═══════════════════════════════════════════════════════════════════
@@ -150,11 +152,11 @@ function buildInstagramSidebar() {
                 <span class="ccm-sb-label">Backgrounds</span>
             </button>
 
-            <button type="button" class="ccm-sb-btn" id="ccm-sb-lore" title="Lorebooks" data-drawer="WorldInfo">
+            <button type="button" class="ccm-sb-btn" id="ccm-sb-lore" title="Library" aria-label="Library" data-drawer="WorldInfo">
                 <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
                 </svg>
-                <span class="ccm-sb-label">Lorebooks</span>
+                <span class="ccm-sb-label">Library</span>
             </button>
 
             <button type="button" class="ccm-sb-btn" id="ccm-sb-aiconfig" title="Generation" data-drawer="left-nav-panel">
@@ -271,9 +273,9 @@ export function updateSidebarState() {
 function renameCollection(entry, refresh) {
     deps.showDialog(`
         <form id="rt-collection-form" class="ccm-dlg-content">
-            <h3>Rename collection</h3>
+            <h3>Rename ${entry.story.endsWith(".png")||entry.story.endsWith(".json")?"collection":"story"}</h3>
             <input class="ccm-field-input" aria-label="Collection name" maxlength="100" style="margin:16px 0 6px"
-                placeholder="${deps.esc(entry.character_name)}" value="${deps.esc(deps.getCollectionName(entry.character_file))}" />
+                placeholder="${deps.esc(entry.character_name)}" value="${deps.esc(deps.getCollectionName(entry.story))}" />
             <p class="ccm-muted">Leave blank to use the character’s name.</p>
             <div class="ccm-dlg-actions">
                 <button type="button" class="ccm-btn-secondary">Cancel</button>
@@ -290,7 +292,7 @@ function renameCollection(entry, refresh) {
         if (save.disabled) return;
         save.disabled = true;
         try {
-            await deps.setCollectionName(entry.character_file, input.value);
+            await deps.setCollectionName(entry.story, input.value);
         } catch {
             save.disabled = false;
             deps.showToast('Could not save the collection name.', true);
@@ -309,31 +311,25 @@ export async function renderMainMenu() {
 
     const activeView = () => chatEl.querySelector?.('.arc-view, .arc-reader');
     const initialView = activeView();
-    let recentRaw, groupRows;
+    let recentRaw, groupRows, catalog;
     try {
         recentRaw = await invoke('list_all_recent_chats');
         if (!deps.isOnWelcomeScreen?.()) return;
         groupRows = deps.getGroups?.()?.length ? await invoke('list_group_sessions') : [];
+        const sessions=recentRaw.map(c=>({owner:c.character_file,file:c.file_name,group:false}));
+        for(const g of groupRows) for(const c of g.chats) sessions.push({owner:g.id,file:c.file_name,group:true});
+        catalog=await invoke('story_catalog',{sessions});
     } catch (err) {
         deps.showToast('Could not load recent chats. ' + err, true);
         return;
     }
     if (!deps.isOnWelcomeScreen?.() || activeView() !== initialView) return;
     const groupData = new Map(groupRows.map(g => [g.id, g]));
-    const groupsMap = new Map();
-    for (const item of recentRaw) {
-        if (!groupsMap.has(item.character_file)) {
-            groupsMap.set(item.character_file, {
-                character_file: item.character_file,
-                character_name: item.character_name,
-                avatar_data_url: item.avatar_data_url,
-                lastTs: item.last_mes || 0,
-                chats: [],
-            });
-        }
-        groupsMap.get(item.character_file).chats.push(item);
-    }
-    const grouped = Array.from(groupsMap.values()).sort((a, b) => b.lastTs - a.lastTs);
+    const index=new Map(catalog.map(c=>[JSON.stringify([c.session.owner,c.session.file]),c]));
+    const collections=!deps.getPrefs().split_legacy_stories;
+    const buckets=(rows,owner)=>splitStories(rows,owner,index,collections,id=>deps.getCollectionName(id));
+    const grouped=buckets(recentRaw,null).map(part=>({...part.chats[0],...part,lastTs:part.chats[0].last_mes||0})).sort((a,b)=>b.lastTs-a.lastTs);
+    const storyName=(id,name,chats)=>deps.getCollectionName(id)||(id===chats[0]?.record?.collection?name:name+' — '+(chats[0]?.title||deps.formatDate(chats[0]?.last_mes)||'New story'));
 
     let root = document.getElementById('ccm-main-menu');
     if (!root) {
@@ -389,6 +385,24 @@ export async function renderMainMenu() {
         <div id="ccm-mm-hubs" class="ccm-mm-hubs ${selectMode ? 'ccm-mm-selecting' : ''}"></div>
     `;
 
+    if(!selectMode && catalog.some(c=>c.collection)){
+        const view=document.createElement('select');
+        view.id='rt-home-view';
+        view.className='ccm-btn-ghost';
+        view.setAttribute('aria-label','Group conversations');
+        view.add(new Option('Collections','collections'));
+        view.add(new Option('By story','stories'));
+        view.value=collections?'collections':'stories';
+        root.querySelector('.ccm-mm-toolbar').append(view);
+        view.onchange=async ()=>{
+            const prefs=deps.getPrefs();
+            const previous=prefs.split_legacy_stories;
+            prefs.split_legacy_stories=view.value==='stories';
+            try{await deps.saveUiState();}
+            catch(err){prefs.split_legacy_stories=previous;deps.showToast(String(err),true);}
+            await renderMainMenu();
+        };
+    }
     const sessionFor = k => {
         const {character_file:owner,file_name:file}=parseKey(k);
         return {owner,file,group:owner.endsWith('.json')};
@@ -496,6 +510,23 @@ export async function renderMainMenu() {
         row.oncontextmenu=e=>popup(e,[
             [favorite?'Remove favorite':'Favorite chat','heart',toggle],
             ['Rename chat','edit',()=>manage('rename')],
+            !session.group && library.length>1 && ['Fork with another character','fork',()=>{
+                deps.showDialog(`<form class="ccm-dlg-content rt-canon-form" id="rt-change-cast"><h3>Fork with another character</h3><p>Keep this story and its events. The original chapter stays unchanged.</p><select class="ccm-field-input" required></select><button type="submit" class="ccm-btn-primary">Create chapter</button><button type="button" class="ccm-btn-secondary">Cancel</button></form>`);
+                const form=document.getElementById('rt-change-cast'),select=form.querySelector('select');
+                for(const c of library) if(c.file_name!==session.owner)select.add(new Option(c.name,c.file_name));
+                form.querySelector('[type=button]').onclick=deps.closeDialog;
+                form.onsubmit=async e=>{
+                    e.preventDefault();
+                    const target=select.value;
+                    const submit=form.querySelector('[type=submit]');
+                    submit.disabled=true;
+                    try{
+                        const fork=await invoke('fork_chat',{characterFile:session.owner,chatFile:session.file,targetCharacter:target});
+                        deps.closeDialog();
+                        await deps.selectAndOpenChat(target,fork.chat_file);
+                    }catch(err){deps.showToast(String(err),true);submit.disabled=false;}
+                };
+            }],
             ['Duplicate chat','copy',()=>manage('duplicate')],
             ['Archive chat','archive',()=>archive([session])],
             collection && ['Archive collection','archive',()=>collection.click()],
@@ -504,14 +535,14 @@ export async function renderMainMenu() {
     }
     function bindArchive(card, owner, group, chats, name) {
         if(!selectMode && chats.length){
-            card.dataset.star=Number(starred.has(keyFor(owner,chats[0].file_name)));
+            card.dataset.star=Number(starred.has(keyFor(chats[0].character_file||owner,chats[0].file_name)));
             const head=card.querySelector('.ccm-mm-hub-head');
-            chatActions(head,keyFor(owner,chats[0].file_name),chats[0],head.querySelector('.arc-collection'));
+            chatActions(head,keyFor(chats[0].character_file||owner,chats[0].file_name),chats[0],head.querySelector('.arc-collection'));
             participants(head.querySelector('.ccm-mm-hub-head-actions'),chats);
         }
         card.querySelector('.arc-collection')?.addEventListener('click', event => {
             event.stopPropagation();
-            archive(chats.map(c => ({owner,group,file:c.file_name})), name || owner);
+            archive(chats.map(c => ({owner:c.character_file||owner,group,file:c.file_name})), chats.some(c=>c.character_file && c.character_file!==owner)?'':name || owner);
         });
     }
     root.querySelector('#rt-archive-open').onclick = () => openArchive(root,deps,renderMainMenu);
@@ -537,14 +568,14 @@ export async function renderMainMenu() {
         const characters = library;
         const filtered = grouped.filter(g => {
             if (!lq) return true;
-            if (deps.getCollectionName(g.character_file).toLowerCase().includes(lq)) return true;
+            if (storyName(g.story,g.character_name,g.chats).toLowerCase().includes(lq)) return true;
             if (g.character_name.toLowerCase().includes(lq)) return true;
             return g.chats.some(ch => (ch.title || '').toLowerCase().includes(lq) || ch.file_name.toLowerCase().includes(lq) || ch.preview.toLowerCase().includes(lq));
         });
         const groupsList = (deps.getGroups?.() || []).filter(g => {
             const data = groupData.get(g.id);
             if (!data?.chats.length && (data?.has_archived || selectMode)) return false;
-            return !lq || g.name.toLowerCase().includes(lq) || data?.chats.some(c => (c.title || c.file_name).toLowerCase().includes(lq));
+            return !lq || buckets(data?.chats||[],g.id).some(p=>deps.getCollectionName(p.story).toLowerCase().includes(lq)) || g.name.toLowerCase().includes(lq) || data?.chats.some(c => (c.title || c.file_name).toLowerCase().includes(lq));
         });
 
         if (!filtered.length && !groupsList.length) {
@@ -560,6 +591,10 @@ export async function renderMainMenu() {
 
         const hubsFrag = document.createDocumentFragment();
         for (const grp of groupsList) {
+            const parts=buckets(groupData.get(grp.id)?.chats||[],grp.id);
+            if (!parts.length) parts.push({story:grp.id,chats:[]});
+            for(const part of parts){
+            const label=part.chats.length?storyName(part.story,grp.name,part.chats):grp.name;
             const members = (grp.members || []).map(mf => characters.find(c => c.file_name === mf)).filter(Boolean);
             const gCard = document.createElement('div');
             gCard.className = 'ccm-mm-hub rt-home-group';
@@ -570,7 +605,7 @@ export async function renderMainMenu() {
                     </div>
                     <div class="ccm-mm-hub-meta">
                         <div class="ccm-mm-hub-top">
-                            <strong class="ccm-mm-hub-name">${deps.esc(grp.name)}</strong>
+                            <strong class="ccm-mm-hub-name">${deps.esc(label)}</strong>
                         </div>
                         <div class="ccm-mm-hub-submeta">
                             <span class="ccm-pill">Group · ${members.length}</span>
@@ -585,11 +620,13 @@ export async function renderMainMenu() {
                     </div>
                 </div>
             `;
-            gCard.querySelector('.rt-mm-grp-open')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupSession?.(grp); });
+            gCard.querySelector('.rt-mm-grp-open')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupSession?.(grp,part.chats[0]?.file_name); });
             gCard.querySelector('.rt-mm-grp-edit')?.addEventListener('click', (e) => { e.stopPropagation(); deps.openGroupEditor?.(grp); });
-            gCard.querySelector('.ccm-mm-hub-head')?.addEventListener('click', () => deps.openGroupSession?.(grp));
-            const sessions = ordered(grp.id,groupData.get(grp.id)?.chats || []);
-            bindArchive(gCard,grp.id,true,sessions,grp.name);
+            gCard.querySelector('.ccm-mm-hub-head')?.addEventListener('click', () => deps.openGroupSession?.(grp,part.chats[0]?.file_name));
+            const original = ordered(grp.id,part.chats);
+            const orderKey = part.story===grp.id?'group:'+grp.id:'story:'+part.story;
+            const sessions = orderedForks(original, deps.getPrefs().fork_order?.[orderKey] || deps.getPrefs().fork_order?.['group:'+grp.id]);
+            bindArchive(gCard,grp.id,true,original,grp.name);
             if (sessions.length) {
                 const details = document.createElement('details');
                 details.className = 'arc-group-list';
@@ -611,17 +648,29 @@ export async function renderMainMenu() {
                     if(!selectMode){chatActions(row,k,chat);participants(row,[chat]);}
                     details.append(row);
                 }
+                if (!selectMode) bindForkOrder(details, sessions, orderKey, deps);
                 gCard.append(details);
             }
+            if(!selectMode && original.length){
+                const rename=document.createElement('button');
+                rename.className='ccm-btn-sm';
+                rename.textContent='Rename story';
+                rename.onclick=e=>{e.stopPropagation();renameCollection({story:part.story,character_name:grp.name},renderMainMenu);};
+                gCard.querySelector('.ccm-mm-hub-head-actions').append(rename);
+                addCanonPanel(gCard,original,deps,invoke,renderMainMenu);
+            }
             hubsFrag.appendChild(gCard);
+            }
         }
         for (const entry of filtered) {
-            const isExpanded = expandedCharFile === entry.character_file;
-            const chats = ordered(entry.character_file,entry.chats);
-            const latest = chats[0];
+            const isExpanded = expandedCharFile === entry.story;
+            const original = ordered(entry.character_file, entry.chats);
+            const orderKey = entry.story===original[0].record?.collection?'solo:'+entry.story:'story:'+entry.story;
+            const chats = orderedForks(original, deps.getPrefs().fork_order?.[orderKey] || deps.getPrefs().fork_order?.['solo:'+entry.character_file]);
+            const latest = entry.chats[0];
             const charObj = characters.find(c => c.file_name === entry.character_file);
             const avatarSrc = charObj?.avatar_data_url || entry.avatar_data_url || 'icon.png';
-            const label = deps.getCollectionName(entry.character_file) || entry.character_name;
+            const label = storyName(entry.story,entry.character_name,entry.chats);
             const totalTokens = chats.reduce((acc, c) => acc + (Number(c.token_count) || 0), 0);
             const totalBytes = chats.reduce((acc, c) => acc + (Number(c.file_size_bytes) || 0), 0);
             const qColor = deps.getCharDialogueColor?.(entry.character_file) || '';
@@ -633,7 +682,7 @@ export async function renderMainMenu() {
                 return deps.esc(deps.truncate(deps.substituteMacros?.(raw || '', entry.character_name) || '', 110));
             };
 
-            const selectedInGroup = chats.filter(ch => selectedChats.has(keyFor(entry.character_file, ch.file_name))).length;
+            const selectedInGroup = chats.filter(ch => selectedChats.has(keyFor(ch.character_file, ch.file_name))).length;
             const allGroupSelected = chats.length > 0 && selectedInGroup === chats.length;
             const someGroupSelected = selectedInGroup > 0 && selectedInGroup < chats.length;
 
@@ -663,7 +712,7 @@ export async function renderMainMenu() {
                             ${!selectMode ? `
                                 <button type="button" class="ccm-btn-sm ccm-btn-continue ccm-mm-continue-last" title="Resume last opened chat">Continue</button>
                                 ${archiveButton}
-                                <button type="button" class="ccm-btn-sm rt-rename-collection" title="Rename collection" aria-label="Rename collection for ${deps.esc(entry.character_name)}">${UI_ICONS.rename}</button>
+                                <button type="button" class="ccm-btn-sm rt-rename-collection" title="Rename story" aria-label="Rename story for ${deps.esc(entry.character_name)}">${UI_ICONS.rename}</button>
                                 <button type="button" class="ccm-btn-sm ccm-mm-opencard" title="View character" aria-label="View character"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/></svg></button>
                             ` : ''}
                         </div>
@@ -678,7 +727,7 @@ export async function renderMainMenu() {
                             </div>
                         ` : ''}
                         ${chats.map(ch => {
-                            const k = keyFor(entry.character_file, ch.file_name);
+                            const k = keyFor(ch.character_file, ch.file_name);
                             const checked = selectedChats.has(k);
                             const hasTitle = Boolean((ch.title || '').trim());
                             const dateStr = deps.formatDate(ch.last_mes);
@@ -712,16 +761,16 @@ export async function renderMainMenu() {
 
             const toggleGroup = () => {
                 if (allGroupSelected) {
-                    chats.forEach(ch => selectedChats.delete(keyFor(entry.character_file, ch.file_name)));
+                    chats.forEach(ch => selectedChats.delete(keyFor(ch.character_file, ch.file_name)));
                 } else {
-                    chats.forEach(ch => selectedChats.add(keyFor(entry.character_file, ch.file_name)));
+                    chats.forEach(ch => selectedChats.add(keyFor(ch.character_file, ch.file_name)));
                 }
                 updateBulkControls();
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
             };
 
             const toggleExpand = () => {
-                expandedCharFile = isExpanded ? null : entry.character_file;
+                expandedCharFile = isExpanded ? null : entry.story;
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
                 const current = hubsEl.querySelectorAll('.ccm-mm-hub:not(.rt-home-group)')[filtered.indexOf(entry)];
                 current?.querySelector('.ccm-mm-hub-head')?.focus({ preventScroll: true });
@@ -740,10 +789,11 @@ export async function renderMainMenu() {
             card.querySelector('.ccm-mm-continue-last')?.addEventListener('click', async (e) => {
                 e.stopPropagation();
                 const lastOpened = deps.getLastOpenedChat?.(entry.character_file);
-                const target = chats.find(c => c.file_name === lastOpened) || chats[0];
-                if (target) await deps.selectAndOpenChat(entry.character_file, target.file_name);
+                const target = chats.find(c => c.file_name === lastOpened) || latest;
+                if (target) await deps.selectAndOpenChat(target.character_file, target.file_name);
             });
-            bindArchive(card,entry.character_file,false,chats,label);
+            bindArchive(card,entry.character_file,false,original,label);
+            if (!selectMode) bindForkOrder(card.querySelector('.ccm-mm-hub-chats'), chats, orderKey, deps);
             card.querySelector('.rt-rename-collection')?.addEventListener('click', e => {
                 e.stopPropagation();
                 renameCollection(entry, () => {
@@ -755,12 +805,12 @@ export async function renderMainMenu() {
                 if (charObj) deps.openCharDetail(charObj);
             });
             card.querySelector('.ccm-mm-sel-all')?.addEventListener('click', () => {
-                chats.forEach(ch => selectedChats.add(keyFor(entry.character_file, ch.file_name)));
+                chats.forEach(ch => selectedChats.add(keyFor(ch.character_file, ch.file_name)));
                 updateBulkControls();
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
             });
             card.querySelector('.ccm-mm-sel-none')?.addEventListener('click', () => {
-                chats.forEach(ch => selectedChats.delete(keyFor(entry.character_file, ch.file_name)));
+                chats.forEach(ch => selectedChats.delete(keyFor(ch.character_file, ch.file_name)));
                 updateBulkControls();
                 renderHubs(document.getElementById('ccm-mm-search')?.value || '');
             });
@@ -788,6 +838,7 @@ export async function renderMainMenu() {
                 }
             });
 
+            if(!selectMode) addCanonPanel(card,entry.chats,deps,invoke,renderMainMenu);
             hubsFrag.appendChild(card);
         }
         hubsEl.replaceChildren(...Array.from(hubsFrag.children).sort((x,y)=>(+y.dataset.star||0)-(+x.dataset.star||0)));

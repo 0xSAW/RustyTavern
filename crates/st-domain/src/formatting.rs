@@ -355,7 +355,7 @@ fn default_prompt_guidance_mode() -> String {
 }
 
 fn default_chat_preset() -> String {
-    "Default".to_string()
+    "Rusty-Tavern-AI-Guidance".to_string()
 }
 
 fn default_lore_depth() -> usize {
@@ -453,7 +453,7 @@ impl Default for AdvancedFormattingConfig {
             semantic_cap: default_semantic_cap(),
             semantic_min_score: default_semantic_min_score(),
             shorten_repeats: false,
-            chat_preset: "Default".to_string(),
+            chat_preset: default_chat_preset(),
             chat_prompts: Vec::new(),
             chat_settings: ChatCompletionSettings::default(),
             sampler_preset: "Default".to_string(),
@@ -1500,4 +1500,50 @@ Aria:",
         let deserialized: AdvancedFormattingConfig = serde_json::from_str("{}").unwrap();
         assert_eq!(deserialized.prompt_guidance_mode, PROMPT_GUIDANCE_RUSTY);
     }
+}
+
+/// Byte offsets in the original provider stream, before message cleanup.
+pub fn thought_ranges(text: &str, prefix: &str, suffix: &str) -> Vec<std::ops::Range<usize>> {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r"(?is)<\x{200b}?(?:think|thinking|thought|reasoning)\b[^>]*>(.*?)<\x{200b}?/(?:think|thinking|thought|reasoning)\s*>"
+    ).unwrap()
+    });
+    let ranges = |re: &Regex| {
+        re.captures_iter(text)
+            .filter_map(|c| c.get(1).map(|m| m.range()))
+            .collect::<Vec<_>>()
+    };
+    let standard = ranges(&BLOCK);
+    if !standard.is_empty() {
+        return standard;
+    }
+    if let Some(end) = glummer_answer_start(text) {
+        return std::iter::once(0..end).collect();
+    }
+    let (a, b) = (prefix.trim(), suffix.trim());
+    if !a.is_empty()
+        && !b.is_empty()
+        && let Ok(re) = Regex::new(&format!(
+            "(?is){}(.*?){}",
+            regex::escape(a),
+            regex::escape(b)
+        ))
+    {
+        return ranges(&re);
+    }
+    Vec::new()
+}
+
+#[test]
+fn thought_offsets_exclude_tags_and_visible_text() {
+    let raw = "<\u{200b}think>one<\u{200b}/think>scene<thought>two</thought>";
+    assert_eq!(
+        thought_ranges(raw, "", "")
+            .into_iter()
+            .map(|r| &raw[r])
+            .collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert_eq!(thought_ranges("[a]plan[b]reply", "[a]", "[b]"), vec![3..7]);
 }

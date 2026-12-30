@@ -36,6 +36,7 @@ export const LORE_MODES = [
 
 const MODE_IDS = new Set(LORE_MODES.map((m) => m.id));
 const SOURCES = {
+    canon: { label: 'Canon event', title: 'Matched keywords in this story branch' },
     keyword: { label: 'keyword', title: 'Matched a keyword in the recent chat' },
     constant: { label: 'constant', title: 'Always-on entry (constant)' },
     semantic: { label: 'semantic', title: 'Recalled by similarity, no keyword match' },
@@ -57,6 +58,7 @@ const SECTION_LABELS = {
     quickMemories: 'Quick memories',
     pinnedMemories: 'Pinned memories',
     chatSummary: 'Story summary',
+    canonEvents: 'Canon events',
     ragMemory: 'Recalled memories (RAG)',
     characterPrompt: 'Card system prompt',
 };
@@ -158,6 +160,7 @@ function normalizeSource(value) {
 
 function normalizePosition(value) {
     const raw = String(value ?? '').trim().toLowerCase();
+    if (raw === 'post_history') return {id:raw,label:'story'};
     if (raw === 'before_char') return { id: 'before_char', label: 'before char' };
     if (raw === 'after_char') return { id: 'after_char', label: 'after char' };
     return { id: raw || 'unknown', label: raw ? raw.replace(/_/g, ' ') : 'unknown' };
@@ -199,12 +202,14 @@ export function normalizeTrace(raw) {
         shortened: Boolean(l?.shortened),
     }));
 
-    const dropped = toList(raw.dropped).map((d) => ({
+    const normalizeDropped = (d) => ({
         book: toText(d?.book),
         title: toText(d?.title, 'Untitled entry') || 'Untitled entry',
         tokens: toCount(d?.tokens),
         reason: toText(d?.reason, 'unknown') || 'unknown',
-    }));
+    });
+    const dropped = toList(raw.dropped).map(normalizeDropped);
+    const canonDropped = toList(raw.canon_dropped).map(normalizeDropped);
 
     const recalled = toList(raw.recalled).map((r) => {
         const score = Number(r?.score);
@@ -216,15 +221,20 @@ export function normalizeTrace(raw) {
 
     const budgetTokens = toCount(raw.budget_tokens);
     const usedTokens = toCount(raw.used_tokens);
+    const promptTokens = toCount(raw.prompt_tokens);
+    const historyTokens = toCount(raw.history_tokens);
     const mode = String(raw.mode ?? '').trim();
 
     const isEmpty =
         !sections.length &&
         !lore.length &&
         !dropped.length &&
+        !canonDropped.length &&
         !recalled.length &&
         usedTokens === 0 &&
         budgetTokens === 0 &&
+        promptTokens === 0 &&
+        historyTokens === 0 &&
         !mode;
     if (isEmpty) return null;
 
@@ -232,13 +242,22 @@ export function normalizeTrace(raw) {
     return {
         mode: mode ? normalizeLoreMode(mode) : null,
         suspect: normalizeSuspect(raw.suspect),
+        books: toList(raw.books).filter(b => b?.book).map(b => ({
+            name: toText(b.book), used: toCount(b.used_tokens), budget: toCount(b.budget_tokens),
+            depth: toCount(b.scan_depth), recursive: b.recursive === true,
+            budgetSource: toText(b.budget_source), depthSource: toText(b.depth_source),
+            recursionSource: toText(b.recursion_source),
+        })),
         rawMode: mode,
         budgetTokens,
         usedTokens,
+        promptTokens,
+        historyTokens,
         loreTokens,
         sections,
         lore,
         dropped,
+        canonDropped,
         recalled,
         hasBudget: budgetTokens > 0,
         overBudget: budgetTokens > 0 && usedTokens > budgetTokens,
@@ -273,7 +292,8 @@ function entryRow(entry) {
     const short = entry.shortened
         ? '<span class="rt-ci-flag" title="Re-sent as a shortened version because it fired recently">✂ shortened</span>'
         : '';
-    const book = entry.book ? `<span class="rt-ci-book" title="${esc(entry.book)}">${esc(entry.book)}</span>` : '';
+    const canon = entry.source === 'canon';
+    const book = entry.book ? `<span class="${canon ? 'rt-ci-match' : 'rt-ci-book'}" title="${esc(entry.book)}">${canon ? 'Matched: ' : ''}${esc(entry.book)}</span>` : '';
     return `
         <div class="rt-ci-row" data-source="${esc(entry.source)}">
             <div class="rt-ci-row-main">
@@ -289,7 +309,7 @@ function entryRow(entry) {
         </div>`;
 }
 
-function droppedRow(item) {
+function droppedRow(item, canon = false) {
     return `
         <div class="rt-ci-row rt-ci-row-dropped">
             <div class="rt-ci-row-main">
@@ -297,8 +317,8 @@ function droppedRow(item) {
                 <span class="rt-ci-badge rt-ci-badge-drop">${esc(item.reason)}</span>
             </div>
             <div class="rt-ci-row-meta">
-                ${item.book ? `<span class="rt-ci-book" title="${esc(item.book)}">${esc(item.book)}</span>` : ''}
-                <span class="rt-ci-tok">${item.tokens.toLocaleString()} tok</span>
+                ${item.book ? `<span class="${canon ? 'rt-ci-match' : 'rt-ci-book'}" title="${esc(item.book)}">${canon ? 'Matched: ' : ''}${esc(item.book)}</span>` : ''}
+                <span class="rt-ci-tok">${item.tokens.toLocaleString()} tok required</span>
             </div>
         </div>`;
 }
@@ -346,12 +366,14 @@ function sectionsTable(trace) {
  * fallback when only that flat key exists. Entries that carry no usable data stay `null` so the
  * UI can say "no trace" for that swipe instead of pretending it had zero lore.
  */
-export function normalizeSwipeTraces(extra) {
+export function normalizeSwipeTraces(extra, activeIndex = 0, swipeCount = 1) {
     const list = Array.isArray(extra?.context_traces) ? extra.context_traces : [];
-    const traces = list.map((entry) => normalizeTrace(entry));
-    if (traces.some((trace) => trace)) return traces;
-    const flat = normalizeTrace(extra?.context_trace);
-    return flat ? [flat] : [];
+    const count = Math.max(list.length, swipeCount, 1);
+    const active = Math.min(Math.max(0, activeIndex), count - 1);
+    const traces = Array.from({ length: count }, (_, i) => normalizeTrace(list[i]));
+    // The flat trace describes only the active swipe, even if another swipe has a trace.
+    if (!traces[active]) traces[active] = normalizeTrace(extra?.context_trace);
+    return traces;
 }
 
 /** Accepts either a raw trace (snake_case) or an already-normalised one. */
@@ -414,8 +436,18 @@ export function renderSwipePanel(swipes, current, opts = {}) {
         </div>`;
 }
 
+function bookSettings(books) {
+    if (!books?.length) return '';
+    const rows = books.map(b => `
+        <div class="rt-ci-muted">
+            <strong>${esc(b.name)}</strong> · ${b.used} / ${b.budget || '∞'} tokens (${esc(b.budgetSource)})<br>
+            Scan depth ${b.depth} (${esc(b.depthSource)}) · ${b.recursive ? 'Recursive' : 'Direct only'} (${esc(b.recursionSource)})
+        </div>`).join('');
+    return disclosure(`Lorebook settings (${books.length})`, rows);
+}
+
 export function renderTracePanel(rawTrace, opts = {}) {
-    const trace = normalizeTrace(rawTrace);
+    const trace = coerceTrace(rawTrace);
     const suspectNote = renderSuspectNote(opts.suspect ?? trace?.suspect ?? rawTrace?.suspect);
     if (!trace) {
         return `
@@ -432,26 +464,39 @@ export function renderTracePanel(rawTrace, opts = {}) {
     }
 
     const modeText = trace.mode ? modeLabel(trace.mode) : 'mode not recorded';
-    const budgetText = trace.hasBudget ? trace.budgetTokens.toLocaleString() : '—';
+    const budgetText = trace.hasBudget ? trace.budgetTokens.toLocaleString() : null;
     const usedText = trace.usedTokens.toLocaleString();
+    const canonHits = trace.lore.filter((entry) => entry.source === 'canon');
+    const loreHits = trace.lore.filter((entry) => entry.source !== 'canon');
+    const canonDropped = trace.canonDropped || [];
+    const canonTokens = trace.sections.find((section) => section.id === 'canonEvents')?.tokens
+        ?? canonHits.reduce((sum, entry) => sum + entry.tokens, 0);
     const headSub = [
         opts.subtitle ? esc(opts.subtitle) : '',
         `mode <strong>${esc(modeText)}</strong>`,
-        `<strong>${usedText}</strong> / ${budgetText} lore tokens`,
     ].filter(Boolean).join(' · ');
 
-    const loreList = trace.lore.length
-        ? `<div class="rt-ci-list">${trace.lore.map(entryRow).join('')}</div>`
+    const loreList = loreHits.length
+        ? `<div class="rt-ci-list">${loreHits.map(entryRow).join('')}</div>`
         : '<div class="rt-ci-muted">No lorebook entries were injected into this turn.</div>';
 
+    const canonList = canonHits.length
+        ? `<div class="rt-ci-list">${canonHits.map(entryRow).join('')}</div>`
+        : `<div class="rt-ci-muted">${canonTokens > 0
+            ? 'Canon tokens were recorded, but event details are unavailable for this reply.'
+            : 'No canon event was recorded as injected for this reply.'}</div>`;
+    const canonDroppedBlock = canonDropped.length
+        ? disclosure(`Canon events not injected (${canonDropped.length})`,
+            `<div class="rt-ci-list">${canonDropped.map((item) => droppedRow(item, true)).join('')}</div>`)
+        : '';
     const droppedBlock = trace.dropped.length
-        ? `<div class="rt-ci-sec-title">Dropped (${trace.dropped.length})</div>
-           <div class="rt-ci-list">${trace.dropped.map(droppedRow).join('')}</div>`
+        ? disclosure(`Dropped lorebook entries (${trace.dropped.length})`,
+            `<div class="rt-ci-list">${trace.dropped.map((item) => droppedRow(item)).join('')}</div>`)
         : '';
 
     const recalledBlock = trace.recalled.length
-        ? `<div class="rt-ci-sec-title">Recalled candidates (${trace.recalled.length})</div>
-           <div class="rt-ci-list">${trace.recalled.map(recalledRow).join('')}</div>`
+        ? disclosure(`Recalled candidates (${trace.recalled.length})`,
+            `<div class="rt-ci-list">${trace.recalled.map(recalledRow).join('')}</div>`)
         : '';
 
     const overBudget = trace.overBudget
@@ -466,18 +511,34 @@ export function renderTracePanel(rawTrace, opts = {}) {
                     <div class="rt-ci-title">${esc(opts.title || 'Context for this reply')}</div>
                     <div class="rt-ci-sub">${headSub}</div>
                 </div>
-                <span class="rt-ci-pct${trace.overBudget ? ' rt-ci-pct-warn' : ''}">${trace.hasBudget ? Math.max(0, Math.min(999, Math.round((trace.usedTokens / trace.budgetTokens) * 100))) + '%' : '—'}</span>
             </div>
-            ${usageBar(trace)}
-            ${renderSwipePanel(opts.swipes, opts.swipeIndex, { canDelete: opts.canDeleteSwipe })}
+            <div class="rt-ci-stats">
+                ${stat('Prompt tokens (est.)', trace.promptTokens || null)}
+                ${stat('Chat history', trace.historyTokens || trace.sections.find(s => s.id === 'chatHistory')?.tokens)}
+                ${stat('Lore + canon', trace.usedTokens, budgetText ? ` / ${budgetText}` : '')}
+                ${stat('Canon tokens', canonTokens)}
+            </div>
+            ${trace.hasBudget ? usageBar(trace) : ''}
             ${overBudget}
-            <div class="rt-ci-sec-title">Injected entries (${trace.lore.length})</div>
+            ${disclosure(`Prompt sections (${trace.sections.length})`, sectionsTable(trace))}
+            <div class="rt-ci-sec-title rt-ci-canon-title">Canon events injected (${canonHits.length})</div>
+            ${canonList}
+            ${canonDroppedBlock}
+            ${renderSwipePanel(opts.swipes, opts.swipeIndex, { canDelete: opts.canDeleteSwipe })}
+            <div class="rt-ci-sec-title">Lorebook entries injected (${loreHits.length})</div>
+            ${bookSettings(trace.books)}
             ${loreList}
             ${droppedBlock}
             ${recalledBlock}
-            <div class="rt-ci-sec-title">Prompt sections (${trace.sections.length})</div>
-            ${sectionsTable(trace)}
         </div>`;
+}
+
+function disclosure(title, body) {
+    return `<details class="rt-ci-disclosure"><summary>${esc(title)}</summary><div class="rt-ci-disclosure-body">${body}</div></details>`;
+}
+
+function stat(label, value, suffix = '') {
+    return `<div class="rt-ci-stat"><span>${esc(label)}</span><strong>${value == null ? '—' : value.toLocaleString()}${suffix ? `<small>${esc(suffix)}</small>` : ''}</strong></div>`;
 }
 
 /** Three-mode radio selector used inside Advanced Text Formatting. */
@@ -529,6 +590,7 @@ export function compareSimulations(left, right) {
         budgetTokens: trace?.budgetTokens ?? 0,
         promptTokens: toCount(raw && typeof raw === 'object' ? raw.prompt_tokens : 0),
         messageCount: toCount(raw && typeof raw === 'object' ? raw.message_count : 0),
+        books: trace?.books || [],
         entries: trace ? trace.lore : [],
     });
 
@@ -607,6 +669,7 @@ export function renderSimulationComparison(comparison, opts = {}) {
                 <div class="rt-sim-big">${side.usedTokens.toLocaleString()}<span> / ${side.budgetTokens.toLocaleString()} tok</span></div>
                 <div class="rt-sim-sub">${esc(modeSub)}${side.entries.length} entries · ${pct}% of budget</div>
                 <div class="rt-sim-sub">${side.promptTokens ? `~${side.promptTokens.toLocaleString()} prompt tok · ` : ''}${side.messageCount || 0} messages</div>
+                ${bookSettings(side.books)}
             </div>`;
     };
 

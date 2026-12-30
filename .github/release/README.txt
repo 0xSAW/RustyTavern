@@ -1,8 +1,8 @@
-RustyTavern 0.1.0 — Windows x64
+RustyTavern 1.1.4 — Windows x64
 ==============================
 
 A local roleplay chat app in Rust. This package is the Windows x64 build: the desktop
-app plus the optional browser server. No runtime to install, no Node.js.
+app plus the optional browser server. No Node.js required.
 
 What is in this folder
 ----------------------
@@ -17,8 +17,14 @@ Double-click RustyTavern.exe. It has the interface built in and needs nothing el
 this folder. Windows SmartScreen may warn because the build is not code-signed:
 "More info" -> "Run anyway".
 
-Running the browser server (optional)
--------------------------------------
+Pairing a browser with the desktop app
+--------------------------------------
+Open Settings > Browser Mode in RustyTavern. Start Browser Mode, open the displayed
+address on a device on the same local network, and enter the pairing code.
+Keep the desktop app running and use a trusted network because the connection uses HTTP.
+
+Running the standalone browser server (optional)
+------------------------------------------------
 Start it from this folder, because st-server.exe serves the web UI out of .\ui:
   st-server.exe --port 8000
 Then open http://127.0.0.1:8000

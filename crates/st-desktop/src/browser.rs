@@ -744,12 +744,18 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String
             .await?,
         )
         .map_err(map_err),
+        "story_catalog" => story_catalog(state, arg(a, "sessions")?).await,
+        "save_canon" => {
+            serde_json::to_value(save_canon(state, arg(a, "session")?, arg(a, "input")?).await?)
+                .map_err(map_err)
+        }
         "fork_chat" => serde_json::to_value(fork_chat(
             state,
             arg(a, "characterFile")?,
             arg(a, "groupId")?,
             arg(a, "chatFile")?,
             arg(a, "upToIndex")?,
+            arg(a, "targetCharacter")?,
         )?)
         .map_err(map_err),
         "wipe_and_continue_chat" => serde_json::to_value(
@@ -759,6 +765,26 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value, String
                 arg(a, "characterFile")?,
                 arg(a, "groupId")?,
                 arg(a, "chatFile")?,
+            )
+            .await?,
+        )
+        .map_err(map_err),
+        "simulate_lorebook_context" => serde_json::to_value(simulate_lorebook_context(
+            state,
+            arg(a, "characterFile")?,
+            arg(a, "chatFile")?,
+            arg(a, "probeText")?,
+            arg(a, "mode")?,
+        )?)
+        .map_err(map_err),
+        "save_story_flags" => serde_json::to_value(
+            save_story_flags(
+                state,
+                arg(a, "characterFile")?,
+                arg(a, "groupId")?,
+                arg(a, "chatFile")?,
+                arg(a, "expected")?,
+                arg(a, "flags")?,
             )
             .await?,
         )
@@ -1029,6 +1055,21 @@ async fn check_routes(app: &AppHandle) -> Result<(), String> {
         "Hello".into(),
         None,
     )?;
+    let (file, _) = create_chat(app.state(), card.file_name.clone())?;
+    let (other, _) = create_chat(app.state(), card.file_name.clone())?;
+    let session = json!({"owner":card.file_name,"group":false,"file":file});
+    let sessions =
+        json!({"sessions":[session,{"owner":card.file_name,"group":false,"file":other}]});
+    let rows = dispatch(app, "story_catalog", &sessions).await?;
+    if rows[0]["story"] == rows[1]["story"] {
+        return Err("New story reused identity".into());
+    }
+    let saved=routes(&next).oneshot(paired("save_canon",json!({"session":session,"input":{"point":0,"title":"Siege","description":"City fell","keywords":"Ravenwood"}}))).await.map_err(map_err)?;
+    if !saved.status().is_success()
+        || dispatch(app, "story_catalog", &sessions).await?[0]["events"][0]["title"] != "Siege"
+    {
+        return Err("Browser canon save failed".into());
+    }
     let res = routes(&next)
         .oneshot(paired(
             "delete_character",
@@ -1067,6 +1108,7 @@ pub async fn check(app: &AppHandle) -> Result<(), String> {
     for path in [
         "index.html",
         "browser-client.js",
+        "canon.js",
         "app.js",
         "browser-mode.js",
     ] {
@@ -1171,4 +1213,37 @@ mod tests {
         assert!(!permitted(&h, &addresses, local));
         assert!(!Options::default().auto && !Options::default().lan);
     }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn browser_story_routes_without_webview() {
+    let data_root = std::env::temp_dir().join(format!(
+        "rt-browser-story-{}-{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_millis()
+    ));
+    let store = UserStore::open(&data_root, "synthetic").unwrap();
+    let config_path = data_root.join("config.json");
+    let mut context = tauri::generate_context!();
+    context.config_mut().app.windows.clear();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .manage(Service::default())
+        .manage(AppState {
+            store: Arc::new(Mutex::new(store)),
+            data_root,
+            config_path,
+            http: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(30))
+                .build()
+                .expect("HTTP client"),
+            abort_tx: Mutex::new(None),
+            abort_seq: AtomicU64::new(0),
+            tts_child: Arc::new(Mutex::new(None)),
+            tts_token: Arc::new(AtomicU64::new(0)),
+        })
+        .build(context)
+        .unwrap();
+    tauri::async_runtime::block_on(check_routes(app.handle())).unwrap();
 }

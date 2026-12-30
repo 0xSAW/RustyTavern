@@ -89,6 +89,15 @@ function ok(cond, label, detail) {
 }
 
 /* ── 5. tag variants ────────────────────────────────────────────── */
+{
+    state.formatting.reasoning_auto_expand = true;
+    const stream = live('<think>' + 'draft '.repeat(5000));
+    ok(!/<details[^>]* open/.test(stream), 'streaming thoughts never auto-expand');
+    ok(!/<details[^>]* open/.test(live('<think>plan</think>partial')), 'thought stays closed while answer streams');
+    const complete = fmt('<think>plan</think>answer', { trace: { thought_tokens: 42 } });
+    ok(complete.includes('42 tok') && complete.includes(' open>'), 'completed thought shows provider tokens and honors opt-in');
+    state.formatting.reasoning_auto_expand = false;
+}
 for (const [open, close, label] of [
     ['<think >', '</think >', 'space before >'],
     ['<Think>', '</Think>', 'capitalised'],

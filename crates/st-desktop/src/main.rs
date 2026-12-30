@@ -35,7 +35,7 @@ use st_storage::{
     ServerConfig, SillyTavernImportOptions, SillyTavernImportReport, SillyTavernScan, UiState,
     UserStore, WorldSummary, list_user_handles, sanitize_user_handle,
 };
-use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::watch;
 
 struct AppState {
@@ -61,9 +61,7 @@ fn append_per_chat_worlds(
     let mut names = Vec::new();
     if let Ok(loaded) = store.load_worlds_named(&per_chat) {
         for (name, book) in loaded {
-            if !worlds.iter().any(|w| {
-                w.name.as_deref() == book.name.as_deref() && w.entries.len() == book.entries.len()
-            }) {
+            if !worlds.contains(&book) {
                 worlds.push(book);
             }
             names.push(name);
@@ -934,8 +932,21 @@ fn build_trace_value(
     })
 }
 
+const METRIC_KEYS: [&str; 5] = [
+    "thought_tokens",
+    "thought_estimated",
+    "thinking_ms",
+    "input_estimated",
+    "output_estimated",
+];
 fn apply_trace_to_extra(extra: &mut BTreeMap<String, Value>, trace: &Value) {
     extra.remove("model_family");
+    for key in METRIC_KEYS {
+        extra.remove(key);
+        if let Some(value) = trace.get(key) {
+            extra.insert(key.into(), value.clone());
+        }
+    }
     if let Some(obj) = trace.as_object() {
         for key in [
             "model",
@@ -989,7 +1000,11 @@ fn sync_active_swipe_trace(msg: &mut ChatMessage, swipe_idx: usize) {
             "total_tokens",
             "max_context",
             "estimated",
-        ] {
+            "elapsed_ms",
+        ]
+        .into_iter()
+        .chain(METRIC_KEYS)
+        {
             msg.extra.remove(key);
         }
     }
@@ -1626,6 +1641,7 @@ fn prompt_config(
         lorebook_budget_tokens: formatting.lorebook_budget_tokens,
         lorebook_scan_depth: formatting.lorebook_scan_depth,
         lorebook_recursive: formatting.lorebook_recursive,
+        group_chat: false,
         formatting: Some(formatting.clone()),
         lore_mode: formatting.lore_mode,
         semantic_cap: formatting.semantic_cap,
@@ -1778,7 +1794,8 @@ async fn count_prompt_tokens(
         let hidden_msg_count = transcript.messages.len().saturating_sub(active_msg_count);
         let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
         let tokenizer_code = formatting.tokenizer;
-        let prompt_cfg = prompt_config(&settings, &formatting);
+        let mut prompt_cfg = prompt_config(&settings, &formatting);
+        prompt_cfg.group_chat = group_id.as_deref().is_some_and(|s| !s.trim().is_empty());
         let (messages, entry_tokens) =
             assemble_prompt_with_stats(&card, &extra_refs, &transcript, &prompt_cfg);
         let mut system_tokens = 0usize;
@@ -2183,65 +2200,6 @@ fn toggle_window_fullscreen(app: AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn notify_reply_ready(
-    app: AppHandle,
-    char_name: String,
-    preview: String,
-    show_desktop: bool,
-    only_unfocused: bool,
-) -> bool {
-    let focused = is_window_focused(app.clone());
-    if only_unfocused && focused {
-        return false;
-    }
-    if !focused && let Some(w) = app.get_webview_window("main") {
-        let _ = w.request_user_attention(Some(UserAttentionType::Informational));
-    }
-    if show_desktop {
-        let title = if char_name.trim().is_empty() {
-            "RustyTavern".to_string()
-        } else {
-            format!("RustyTavern · {}", char_name.trim())
-        };
-        let snippet: String = preview
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .chars()
-            .take(120)
-            .collect();
-        let body = if snippet.is_empty() {
-            "Your message bubble is ready".to_string()
-        } else {
-            format!("Your message bubble is ready\n{snippet}")
-        };
-        eprintln!("[Notify] {} -> {}", title, body.replace('\n', " | "));
-        #[cfg(target_os = "windows")]
-        std::thread::spawn(move || {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let safe_title = title.replace('\'', "''");
-            let safe_body = body.replace('\'', "''");
-            let script = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 Add-Type -AssemblyName System.Drawing; \
-                 $n = New-Object System.Windows.Forms.NotifyIcon; \
-                 $n.Icon = [System.Drawing.SystemIcons]::Information; \
-                 $n.Visible = $true; \
-                 $n.ShowBalloonTip(4500, '{safe_title}', '{safe_body}', [System.Windows.Forms.ToolTipIcon]::Info); \
-                 Start-Sleep -Milliseconds 4800; \
-                 $n.Dispose()"
-            );
-            let _ = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-        });
-    }
-    true
-}
-
-#[tauri::command]
 fn abort_generation(state: State<AppState>) -> Result<(), String> {
     let guard = state.abort_tx.lock().map_err(map_err)?;
     if let Some((_, tx)) = guard.as_ref() {
@@ -2264,10 +2222,12 @@ async fn execute_llm_generation(
     api_key: String,
     extra_stops: Vec<String>,
     chat_label: &str,
+    group_chat: bool,
     as_swipe: bool,
 ) -> Result<(String, Value, ContextTrace), String> {
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
-    let prompt_cfg = prompt_config(settings, formatting);
+    let mut prompt_cfg = prompt_config(settings, formatting);
+    prompt_cfg.group_chat = group_chat;
 
     let (messages, entry_tokens, context_trace) =
         assemble_prompt_with_trace(card, &extra_refs, transcript, &prompt_cfg);
@@ -2339,10 +2299,16 @@ async fn execute_llm_generation(
 
     let tokenizer_code = formatting.tokenizer;
     let est_prompt_tokens: usize = llm_req
-        .messages
-        .iter()
-        .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
-        .sum();
+        .raw_prompt
+        .as_deref()
+        .map(|raw| count_tokens_for(raw, tokenizer_code, &settings.model))
+        .unwrap_or_else(|| {
+            llm_req
+                .messages
+                .iter()
+                .map(|m| count_tokens_for(&m.content, tokenizer_code, &settings.model))
+                .sum()
+        });
     let echo_probe = Arc::new(EchoProbe::new(
         &llm_req
             .messages
@@ -2354,9 +2320,13 @@ async fn execute_llm_generation(
 
     let started = std::time::Instant::now();
     let streaming_enabled = formatting.sampler.streaming;
+    let mut arrivals = Vec::new();
+    let mut bytes = 0;
     let app_handle = app.clone();
     let result = stream_completion(&state.http, &llm_req, rx, |delta| {
         if streaming_enabled {
+            bytes += delta.len();
+            arrivals.push((bytes, started.elapsed().as_millis() as u64));
             let _ = app_handle.emit(
                 "llm-delta",
                 StreamDeltaEvent {
@@ -2403,7 +2373,40 @@ async fn execute_llm_generation(
         return Err("Generation stopped".to_string());
     }
 
-    let est_comp = count_tokens_for(&reply_text, tokenizer_code, &settings.model) as u32;
+    let ranges = st_domain::formatting::thought_ranges(
+        &output.text,
+        &formatting.reasoning.prefix,
+        &formatting.reasoning.suffix,
+    );
+    let mut thinking_ms = 0;
+    let mut local_thought = 0;
+    for range in &ranges {
+        local_thought += count_tokens_for(
+            output.text[range.clone()].trim(),
+            tokenizer_code,
+            &settings.model,
+        ) as u32;
+        let first = arrivals.partition_point(|(end, _)| *end <= range.start);
+        let last = arrivals.partition_point(|(end, _)| *end <= range.end);
+        if let (Some((_, a)), Some((_, b))) = (
+            arrivals.get(first),
+            arrivals.get(last).or_else(|| arrivals.last()),
+        ) {
+            thinking_ms += b.saturating_sub(*a);
+        }
+    }
+    let thought_tokens = output
+        .usage
+        .reasoning_tokens
+        .filter(|n| *n > 0 || local_thought == 0)
+        .unwrap_or(local_thought);
+    let visible = strip_reasoning_blocks(
+        &reply_text,
+        &formatting.reasoning.prefix,
+        &formatting.reasoning.suffix,
+    );
+    let est_comp =
+        count_tokens_for(&visible, tokenizer_code, &settings.model) as u32 + thought_tokens;
     let prompt_tok = output
         .usage
         .prompt_tokens
@@ -2437,6 +2440,11 @@ async fn execute_llm_generation(
         is_estimated,
         elapsed_ms,
     );
+    trace_val["thought_tokens"] = json!(thought_tokens);
+    trace_val["thought_estimated"] = json!(output.usage.reasoning_tokens != Some(thought_tokens));
+    trace_val["thinking_ms"] = json!((thinking_ms > 0).then_some(thinking_ms));
+    trace_val["input_estimated"] = json!(output.usage.prompt_tokens.is_none());
+    trace_val["output_estimated"] = json!(output.usage.completion_tokens.is_none());
     if let Some(suspect) = suspect_for_reply(&reply_text, &echo_probe)
         && let Some(obj) = trace_val.as_object_mut()
     {
@@ -2521,6 +2529,11 @@ fn record_assistant_reply(
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
         );
+        for key in METRIC_KEYS {
+            if let Some(v) = last.extra.get(key) {
+                prev_trace[key] = v.clone();
+            }
+        }
         if let Some(family) = last.extra.get("model_family") {
             prev_trace["model_family"] = family.clone();
         }
@@ -2639,6 +2652,7 @@ async fn generate_reply(
         api_key,
         Vec::new(),
         &chat_file,
+        false,
         as_swipe,
     )
     .await?;
@@ -2739,12 +2753,36 @@ struct ForkChatResult {
 }
 
 #[tauri::command]
+async fn story_catalog(
+    state: State<'_, AppState>,
+    sessions: Vec<SessionRef>,
+) -> Result<serde_json::Value, String> {
+    run_store(&state.store, move |store| {
+        store.story_catalog(sessions).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn save_canon(
+    state: State<'_, AppState>,
+    session: SessionRef,
+    input: serde_json::Value,
+) -> Result<(), String> {
+    run_store(&state.store, move |store| {
+        store.save_canon(session, input).map_err(map_err)
+    })
+    .await
+}
+
+#[tauri::command]
 fn fork_chat(
     state: State<AppState>,
     character_file: Option<String>,
     group_id: Option<String>,
     chat_file: String,
     up_to_index: Option<usize>,
+    target_character: Option<String>,
 ) -> Result<ForkChatResult, String> {
     let store = state.store.lock().map_err(map_err)?;
     let orig = load_transcript_target(
@@ -2758,7 +2796,7 @@ fn fork_chat(
     let mut forked = orig;
     if let Some(idx) = up_to_index {
         let keep_len = idx.saturating_add(1).min(forked.messages.len());
-        forked.messages.truncate(keep_len);
+        forked.truncate_branch(keep_len);
     }
     forked.header.create_date = chrono::Utc::now().to_rfc3339();
     let base_title = forked.chat_title().trim().to_string();
@@ -2776,9 +2814,19 @@ fn fork_chat(
         chrono::Utc::now().format("%Y-%m-%d_%H-%M-%S_%9f")
     );
     mark_branch(&mut forked, &chat_file, &new_chat_file, false, parent_count).map_err(map_err)?;
+    if let Some(target) = &target_character {
+        if group_id.is_some() {
+            return Err("Choose a solo chapter".into());
+        }
+        let card = store.get_character(target).map_err(map_err)?;
+        forked.header.character_name = card.data.name;
+        if let Some(branch) = forked.header.chat_metadata.get_mut("rt_branch") {
+            branch["parent_owner"] = json!(character_file);
+        }
+    }
     save_transcript_target(
         &store,
-        character_file.as_deref(),
+        target_character.as_deref().or(character_file.as_deref()),
         group_id.as_deref(),
         &new_chat_file,
         &forked,
@@ -3028,6 +3076,7 @@ async fn wipe_and_continue_chat(
         messages: vec![preserved_last_msg],
     };
     new_transcript.header.create_date = chrono::Utc::now().to_rfc3339();
+    new_transcript.reset_memory_points();
     new_transcript.set_summary(&detailed_summary);
     let prev_title = new_transcript.chat_title().trim().to_string();
     let next_title = if prev_title.is_empty() {
@@ -3136,6 +3185,48 @@ async fn manage_session(
 struct Notebook {
     notes: Vec<String>,
     previous: Option<Vec<String>>,
+}
+
+fn update_story_flags(
+    chat: &mut ChatTranscript,
+    expected: Vec<String>,
+    flags: Vec<String>,
+) -> Result<(), String> {
+    let meta = &mut chat.header.chat_metadata;
+    if meta
+        .get("rt_story_flags")
+        .cloned()
+        .unwrap_or_else(|| json!([]))
+        != json!(expected)
+    {
+        return Err("Story changed on another device. Reopen Library.".into());
+    }
+    if flags.len() > 128
+        || flags
+            .iter()
+            .any(|s| s.trim().is_empty() || s.chars().count() > 80)
+    {
+        return Err("Use up to 128 flags of 1–80 characters.".into());
+    }
+    meta.insert("rt_story_flags".into(), json!(flags));
+    Ok(())
+}
+
+#[tauri::command]
+async fn save_story_flags(
+    state: State<'_, AppState>,
+    character_file: Option<String>,
+    group_id: Option<String>,
+    chat_file: String,
+    expected: Vec<String>,
+    flags: Vec<String>,
+) -> Result<(), String> {
+    let (_lease, _rx) = reserve_generation(&state)?;
+    edit_transcript(&state, character_file, group_id, chat_file, move |chat| {
+        update_story_flags(chat, expected, flags)
+    })
+    .await
+    .map(|_| ())
 }
 
 #[tauri::command]
@@ -3771,6 +3862,9 @@ async fn summarize_chat(
     updated.set_summary(&summary_text);
     for idx in target_indices {
         if let Some(m) = updated.messages.get_mut(idx) {
+            if !m.is_hidden() {
+                m.extra.insert("rt_summary_hidden".into(), json!(true));
+            }
             m.set_hidden(true);
         }
     }
@@ -3857,7 +3951,8 @@ async fn impersonate_user(
         .filter(|m| m.private_to().is_none())
         .collect();
     transcript.set_quick_memories(shared);
-    let prompt_cfg = prompt_config(&settings, &imp_formatting);
+    let mut prompt_cfg = prompt_config(&settings, &imp_formatting);
+    prompt_cfg.group_chat = group_id.as_deref().is_some_and(|s| !s.trim().is_empty());
 
     let (mut messages, _) =
         assemble_prompt_with_stats(&imp_card, &extra_refs, &transcript, &prompt_cfg);
@@ -4460,6 +4555,7 @@ async fn generate_group_reply(
         api_key,
         extra_stops,
         &chat_file,
+        true,
         as_swipe,
     )
     .await?;
@@ -4943,6 +5039,28 @@ fn maybe_fix_dev_cwd() {
     }
 }
 
+#[cfg(windows)]
+fn disable_autofill(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings4;
+    use windows_core::Interface;
+
+    window.with_webview(|webview| {
+        // Tauri runs this callback on the UI thread that owns the controller.
+        let configure = || unsafe {
+            let settings = webview
+                .controller()
+                .CoreWebView2()?
+                .Settings()?
+                .cast::<ICoreWebView2Settings4>()?;
+            settings.SetIsGeneralAutofillEnabled(false)?;
+            settings.SetIsPasswordAutosaveEnabled(false)
+        };
+        if let Err(error) = configure() {
+            eprintln!("Could not disable WebView2 autofill: {error}");
+        }
+    })
+}
+
 fn main() {
     maybe_fix_dev_cwd();
 
@@ -5040,7 +5158,12 @@ fn main() {
                         None,
                     )
                     .map_err(std::io::Error::other)?;
-                    create_chat(app.state(), card.file_name).map_err(std::io::Error::other)?;
+                    create_chat(app.state(), card.file_name.clone())
+                        .map_err(std::io::Error::other)?;
+                    let (file, _) = create_chat(app.state(), card.file_name.clone())
+                        .map_err(std::io::Error::other)?;
+                    fork_chat(app.state(), Some(card.file_name), None, file, None, None)
+                        .map_err(std::io::Error::other)?;
                     let done = handle.clone();
                     app.once("rt-mobile-result", move |event| {
                         eprintln!("Mobile check {}", event.payload());
@@ -5080,10 +5203,12 @@ fn main() {
                     .visible(false)
                     .build()?;
             }
-            if let Some(win) = app.get_webview_window("main")
-                && let Some(icon) = app.default_window_icon().cloned()
-            {
-                let _ = win.set_icon(icon);
+            if let Some(win) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                disable_autofill(&win)?;
+                if let Some(icon) = app.default_window_icon().cloned() {
+                    let _ = win.set_icon(icon);
+                }
             }
             Ok(())
         })
@@ -5148,6 +5273,8 @@ fn main() {
             set_chat_lorebook_prefs,
             delete_chat,
             delete_multiple_chats,
+            story_catalog,
+            save_canon,
             fork_chat,
             wipe_and_continue_chat,
             load_chat,
@@ -5200,6 +5327,7 @@ fn main() {
             update_quick_memories,
             update_message_highlights,
             manage_session,
+            save_story_flags,
             save_personal_notes,
             compact_personal_notes,
             save_side_characters,
@@ -5223,7 +5351,6 @@ fn main() {
             get_window_fullscreen,
             set_window_fullscreen,
             toggle_window_fullscreen,
-            notify_reply_ready,
             get_server_config,
             save_server_config,
             list_user_profiles,
@@ -5243,6 +5370,27 @@ fn main() {
 mod context_trace_tests {
     use super::*;
 
+    #[test]
+    fn story_flags_are_independent_in_forks_and_check_stale_writes() {
+        let mut original = ChatTranscript::default();
+        update_story_flags(&mut original, vec![], vec!["arrival".into()]).unwrap();
+        let mut branch = original.clone();
+        assert!(update_story_flags(&mut branch, vec![], vec![]).is_err());
+        update_story_flags(
+            &mut branch,
+            vec!["arrival".into()],
+            vec!["departure".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            original.header.chat_metadata["rt_story_flags"],
+            json!(["arrival"])
+        );
+        assert_eq!(
+            branch.header.chat_metadata["rt_story_flags"],
+            json!(["departure"])
+        );
+    }
     #[test]
     fn summary_segments_preserve_the_whole_transcript() {
         let input = "Aria: A key 🗝️\nNia: ¿Dónde?\n".repeat(200);
@@ -5376,6 +5524,55 @@ mod context_trace_tests {
             budget_tokens: 800,
             used_tokens: used,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn generated_canon_trace_survives_jsonl_and_is_scoped_to_each_swipe() {
+        for speaker_file in [None, Some("synthetic-group-speaker.png")] {
+            let (card, mut transcript, cfg) = parity_fixture();
+            transcript.header.chat_metadata.insert(
+                "rt_live_canon".into(),
+                json!([{"title":"Siege","description":"The city fell","keywords":["Ravenwood"],"origin":1}]),
+            );
+            transcript
+                .messages
+                .push(ChatMessage::new(MessageRole::User, "Player", "Ravenwood"));
+            let (_, _, matched) = assemble_prompt_with_trace(&card, &[], &transcript, &cfg);
+            assert!(matched.lore.iter().any(|hit| hit.source == "canon"));
+            record_assistant_reply(
+                &mut transcript,
+                "Aria",
+                speaker_file,
+                "First reply".into(),
+                json!({"model":"synthetic"}),
+                &matched,
+                false,
+            );
+
+            let mut no_match = transcript.clone();
+            no_match.header.chat_metadata.remove("rt_live_canon");
+            no_match.messages.pop();
+            let (_, _, unmatched) = assemble_prompt_with_trace(&card, &[], &no_match, &cfg);
+            record_assistant_reply(
+                &mut transcript,
+                "Aria",
+                speaker_file,
+                "Second reply".into(),
+                json!({"model":"synthetic"}),
+                &unmatched,
+                true,
+            );
+
+            let stored = transcript.to_jsonl().unwrap();
+            let mut reloaded = ChatTranscript::from_jsonl(&stored).unwrap();
+            let msg = reloaded.messages.last_mut().unwrap();
+            assert_eq!(msg.extra["context_traces"][0], json!(matched));
+            assert_eq!(msg.extra["context_traces"][1], json!(unmatched));
+            sync_active_swipe_trace(msg, 0);
+            assert_eq!(msg.extra["context_trace"], json!(matched));
+            sync_active_swipe_trace(msg, 1);
+            assert_eq!(msg.extra["context_trace"], json!(unmatched));
         }
     }
 

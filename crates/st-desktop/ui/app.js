@@ -1,3 +1,5 @@
+import {canonEditor} from './canon.js';
+import { orderedForks, bindForkOrder } from './fork-order.js';
 import {bindSideCharacters} from './side-characters.js';
 import {bindNotebook} from './notebook.js';
 import {popup,ask,glyph} from './actions.js';
@@ -340,23 +342,25 @@ function splitUnclosedThought(text) {
     return null;
 }
 
-function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false) {
+function buildReasoningPanelHtml(thoughtRaw, isStreamingBlock = false, streaming = false, trace = null) {
     // Nested markers never belong inside the panel: drop the tokens but keep the words around them.
     const body = normalizeThinkMarkup(String(thoughtRaw || ''))
         .replace(/<\s*\/?\s*(?:thinking|thought|reasoning|think)\b[^>]*>?/gi, '')
         .trim();
-    const autoExpand = Boolean(state.formatting?.reasoning_auto_expand);
-    const words = body ? body.split(/\s+/).filter(Boolean).length : 0;
-    const label = isStreamingBlock ? 'Thinking…' : 'Thought Process';
-    const meta = isStreamingBlock ? 'streaming' : `${words} word${words === 1 ? '' : 's'}`;
-    return `<details class="rt-think-box" ${(isStreamingBlock || autoExpand) ? 'open' : ''}>
+    const expanded = !streaming && !isStreamingBlock && state.formatting?.reasoning_auto_expand;
+    const amount = trace?.thought_tokens || Math.ceil(body.length / 4);
+    const prefix = trace?.thought_tokens && !trace.thought_estimated ? '' : '≈';
+    return `<details class="rt-think-box"${expanded ? ' open' : ''}>
         <summary class="rt-think-summary">
-            <span>💭</span>
-            <span>${label}</span>
-            <span class="rt-think-meta">${meta}</span>
-            <span class="rt-think-chev">▸</span>
+            <svg class="rt-thought-icon" width="24" height="24" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M8.2 17.2a4.9 4.9 0 0 1-1.5-9.55 5 5 0 0 1 7.8-3.3 5.25 5.25 0 0 1 8.1 4.1 4.7 4.7 0 0 1-1.7 9.1 5.1 5.1 0 0 1-6.7 1.45 4.6 4.6 0 0 1-6-1.8Z"/>
+                <circle cx="8.4" cy="22.3" r="1.65"/><circle cx="4" cy="25.4" r="1.05" fill="currentColor" stroke="none"/>
+            </svg>
+            <span>${isStreamingBlock ? 'Thinking…' : 'Thought process'}</span>
+            <span class="rt-think-meta">${prefix}${amount.toLocaleString()} tok</span>
+            <span aria-hidden="true" class="rt-think-chev">›</span>
         </summary>
-        <div class="rt-think-body">${body ? formatRichTextSegment(body, { streaming: false, allowDetails: false }) : '…'}</div>
+        <div class="rt-think-body">${streaming && !body.includes("![") ? esc(body) : formatRichTextSegment(body, { streaming: false, allowDetails: false })}</div>
     </details>`;
 }
 
@@ -368,7 +372,7 @@ function sanitizeInlineColor(raw) {
     return null;
 }
 
-function formatRichTextSegment(rawText, { streaming = false, allowDetails = true } = {}) {
+function formatRichTextSegment(rawText, { streaming = false, allowDetails = true, trace = null } = {}) {
     const mediaHtml = [];
     const stash = (html) => {
         const idx = mediaHtml.length;
@@ -396,7 +400,7 @@ function formatRichTextSegment(rawText, { streaming = false, allowDetails = true
         //    `</think`. Nothing that looks like a marker may reach the bubble.
         if (state.formatting?.reasoning_auto_parse !== false) {
             const THINK_TAGS = 'thinking|thought|reasoning|think';
-            const panel = (inner, isLive) => `${stash(buildReasoningPanelHtml(inner, isLive))}\n`;
+            const panel = (inner, isLive) => `${stash(buildReasoningPanelHtml(inner, isLive, streaming, trace))}\n`;
 
             prepared = normalizeThinkMarkup(prepared);
 
@@ -588,10 +592,10 @@ function stripCensoredGenerationTags(raw) {
     return s;
 }
 
-function renderMessageText(text, charName = '', { streaming = false } = {}) {
+function renderMessageText(text, charName = '', { streaming = false, trace = null } = {}) {
     const cleaned = stripCensoredGenerationTags(text);
     const macroText = substituteCardMacros(cleaned, charName);
-    return formatRichTextSegment(macroText, { streaming, allowDetails: true });
+    return formatRichTextSegment(macroText, { streaming, allowDetails: true, trace });
 }
 
 async function fileToPngBytes(file) {
@@ -838,6 +842,11 @@ function sorted(list) {
     const sort = getPrefs().sort;
     if (sort === 'az') return a.sort((x, y) => (x.name || '').localeCompare(y.name || ''));
     if (sort === 'za') return a.sort((x, y) => (y.name || '').localeCompare(x.name || ''));
+    if (sort === 'import-new' || sort === 'import-old') {
+        const direction = sort === 'import-new' ? -1 : 1;
+        return a.sort((x,y) => direction * ((x.imported_at || 0) - (y.imported_at || 0))
+            || x.file_name.localeCompare(y.file_name));
+    }
     if (sort === 'fav') {
         return a.sort((x, y) => (Number(Boolean(y.fav)) - Number(Boolean(x.fav))) || (x.name || '').localeCompare(y.name || ''));
     }
@@ -934,14 +943,8 @@ function openContextInspector(index, swipeIndex = null) {
 
     const declaredSwipes = Array.isArray(msg?.swipes) ? msg.swipes.length : 1;
     const currentSwipe = Math.min(Math.max(0, Number(msg?.swipe_id) || 0), Math.max(0, declaredSwipes - 1));
-    let swipeTraces = normalizeSwipeTraces(msg?.extra);
-    const swipeCount = Math.max(declaredSwipes, swipeTraces.length, 1);
-    if (swipeTraces.length < swipeCount) {
-        const padded = new Array(swipeCount).fill(null);
-        if (swipeTraces.length === 1) padded[currentSwipe] = swipeTraces[0];
-        else swipeTraces.forEach((trace, i) => { if (i < swipeCount) padded[i] = trace; });
-        swipeTraces = padded;
-    }
+    const swipeTraces = normalizeSwipeTraces(msg?.extra, currentSwipe, declaredSwipes);
+    const swipeCount = swipeTraces.length;
     const viewIndex = Number.isInteger(swipeIndex)
         ? Math.min(Math.max(0, swipeIndex), swipeCount - 1)
         : currentSwipe;
@@ -958,6 +961,7 @@ function openContextInspector(index, swipeIndex = null) {
         canDeleteSwipe: !state.isGenerating,
         suspect: suspectForExtra(msg?.extra, viewIndex, currentSwipe),
     });
+    body.scrollTop = 0;
     body.querySelectorAll('[data-rt-swipe-index]').forEach((btn) => {
         btn.addEventListener('click', (event) => {
             if (event.target.closest('[data-rt-swipe-delete]')) return;
@@ -1519,10 +1523,10 @@ function updateLiveGenerationStatus() {
     }
 }
 
-function setGenerating(active, statusText = '') {
+function setGenerating(active, statusText = '', { keepDraft = false } = {}) {
     state.isGenerating = active;
     document.body.classList.toggle('rt-is-generating', active);
-    if (!active) document.getElementById('streaming-bubble')?.remove();
+    if (!active && !keepDraft) document.getElementById('streaming-bubble')?.remove();
     if (!active && streamRenderRaf) {
         cancelAnimationFrame(streamRenderRaf);
         streamRenderRaf = 0;
@@ -1555,7 +1559,15 @@ function scheduleStreamRender() {
         const textEl = draft.querySelector('.mes_text');
         if (textEl) {
             const activeName = state.activeChar?.name || '';
+            const previous = [...textEl.querySelectorAll('.rt-think-box')].map(box => ({
+                open: box.open, top: box.querySelector('.rt-think-body').scrollTop
+            }));
             textEl.innerHTML = renderMessageText(state.streamingText, activeName, { streaming: true });
+            textEl.querySelectorAll('.rt-think-box').forEach((box, i) => {
+                if (!previous[i]?.open) return;
+                box.open = true;
+                box.querySelector('.rt-think-body').scrollTop = previous[i].top;
+            });
         }
         if (chatShouldAutoFollow()) scrollChatToBottom();
     });
@@ -1563,23 +1575,69 @@ function scheduleStreamRender() {
 
 function renderMessageTraceHtml(msg) {
     const ex = msg?.extra || {};
-    if (ex.model) {
-        const icon = getProviderIconSvg(ex.provider, ex.model, ex.model_family || 'history');
-        const estPrefix = ex.estimated ? '~' : '';
-        const promptTok = Number(ex.prompt_tokens ?? 0);
-        const compTok = Number(ex.completion_tokens ?? 0);
-        const totalTok = Number(ex.total_tokens ?? (promptTok + compTok));
-        const outTok = compTok > 0 ? compTok : totalTok;
-        const elapsedMs = Number(ex.elapsed_ms ?? 0);
-        const elapsedSec = Math.round(elapsedMs / 1000);
-        const prov = ex.provider ? ` (${ex.provider})` : '';
-        const title = `Model: ${ex.model}${prov}${ex.model_family ? "\nBase: "+ex.model_family : ""}${elapsedMs > 0 ? `\nTime: ${elapsedSec}s` : ''}\nOutput: ${estPrefix}${outTok} tok`;
-        return `<div class="mes-trace-row"><span class="mes-trace" title="${esc(title)}">${icon}<span>${estPrefix}${outTok} tok</span></span></div>`;
+    const icon = ex.model ? getProviderIconSvg(ex.provider, ex.model, ex.model_family || 'history') : UI_ICONS.tokenEstimate;
+    const tokens = (n, approximate) => n == null ? '—' : (approximate ? '≈' : '') + Number(n).toLocaleString() + ' tok';
+    const output = ex.completion_tokens > 0 ? tokens(ex.completion_tokens, ex.output_estimated ?? ex.estimated)
+        : tokens(Math.ceil(String(msg?.mes || '').length / 4), true);
+    if (!ex.model) return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted">${icon}<span>${output}</span></span></div>`;
+    const rows = [
+        ['Provider', ex.provider || '—'],
+        ['Model', ex.model],
+        ['Input context', tokens(ex.prompt_tokens, ex.input_estimated ?? ex.estimated)],
+        ['Thinking time', ex.thinking_ms > 0 ? '≈' + (ex.thinking_ms / 1000).toFixed(2) + ' s' : '—'],
+        ['Thinking tokens', tokens(ex.thought_tokens, ex.thought_estimated && ex.thought_tokens > 0)],
+        ['Total output', output]
+    ];
+    const stats = rows.map(([label,value]) => `<dt>${label}</dt><dd>${esc(String(value))}</dd>`).join('');
+    return `<div class="mes-trace-row"><button type="button" class="mes-trace rt-stats" aria-label="Generation details, ${output}" aria-expanded="false">${icon}<span>${output}</span></button><template><dl>${stats}</dl><small>≈ Estimated · Output includes thinking</small></template></div>`;
+}
+
+function bindGenerationStats() {
+    const tip = document.createElement('div');
+    tip.className = 'rt-stats-card';
+    tip.id = 'rt-generation-details';
+    tip.setAttribute('role', 'tooltip');
+    tip.hidden = true;
+    document.body.append(tip);
+    let active, pinned = false;
+    function hide() {
+        active?.setAttribute('aria-expanded', 'false');
+        active?.removeAttribute('aria-describedby');
+        active = null;
+        pinned = false;
+        tip.hidden = true;
     }
-    const textLen = String(msg?.mes || '').length;
-    const estTok = textLen === 0 ? 0 : Math.ceil(textLen / 4) + 2;
-    const title = `Estimated message tokens: ~${estTok}`;
-    return `<div class="mes-trace-row"><span class="mes-trace mes-trace-muted" title="${esc(title)}">${UI_ICONS.tokenEstimate}<span>~${estTok} tok</span></span></div>`;
+    function show(button) {
+        if (!button || button === active) return;
+        hide();
+        active = button;
+        button.setAttribute('aria-expanded', 'true');
+        button.setAttribute('aria-describedby', tip.id);
+        tip.replaceChildren(button.nextElementSibling.content.cloneNode(true));
+        tip.hidden = false;
+        const rect = button.getBoundingClientRect();
+        const y = rect.top - tip.offsetHeight - 8;
+        tip.style.left = Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8, rect.right - tip.offsetWidth)) + 'px';
+        tip.style.top = Math.max(8, y >= 8 ? y : Math.min(rect.bottom + 8, innerHeight - tip.offsetHeight - 8)) + 'px';
+    }
+    document.addEventListener('pointerover', e => {
+        if (!pinned && e.pointerType === 'mouse') show(e.target.closest('.rt-stats'));
+    });
+    document.addEventListener('pointerout', e => {
+        if (!pinned && active?.contains(e.target) && !active.contains(e.relatedTarget)) hide();
+    });
+    document.addEventListener('focusin', e => show(e.target.closest('.rt-stats')));
+    document.addEventListener('focusout', e => { if (active === e.target) hide(); });
+    document.addEventListener('click', e => {
+        const button = e.target.closest('.rt-stats');
+        if (tip.contains(e.target)) return;
+        if (!button || (active === button && pinned)) return hide();
+        show(button);
+        pinned = true;
+    }, true);
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') hide(); });
+    window.addEventListener('resize', hide);
+    document.addEventListener('scroll', e => { if (active && e.target !== tip) hide(); }, true);
 }
 
 function resolveAssistantMsgSpeaker(msg, character = state.activeChar, group = state.activeGroup) {
@@ -1818,7 +1876,7 @@ function messageBody(msg, macroCharName, reading = false) {
         ? `<div class="rt-msg-attachments">${attachments.map(a => `<img class="rt-msg-media rt-msg-att-img" src="${esc(a.data_url)}" alt="${esc(a.name || 'Attachment')}" loading="lazy" decoding="async" />`).join('')}</div>`
         : '';
     const text = reading ? stripThinkingTags(archiveText(msg)) : msg.mes;
-    return `<div class="mes_text">${media}${renderMessageText(text, macroCharName)}</div>`;
+    return `<div class="mes_text">${media}${renderMessageText(text, macroCharName, { trace: msg.extra })}</div>`;
 }
 
 function decorateHighlights(row, msg) {
@@ -1962,7 +2020,7 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
         const isHidden = Boolean(msg.extra?.is_hidden);
         const ghostBtn = `<button class="mes_btn ${isHidden ? 'rt-ghost-active' : ''}" data-action="ghost" title="${isHidden ? 'Out of AI context (summarized / hidden) — Click to restore' : 'Exclude message from AI context'}">${UI_ICONS.ghost}</button>`;
         const forkBtn = !state.isGenerating
-            ? `<button class="mes_btn" data-action="fork" title="Fork chat from this message">${UI_ICONS.fork}</button>`
+            ? `<button class="mes_btn" data-action="fork" title="Fork chat from this message">${UI_ICONS.fork}</button><button class="mes_btn" data-action="canon" title="Add canon event" aria-label="Add canon event">${UI_ICONS.canon}</button>`
             : '';
 
         const row = document.createElement('div');
@@ -2029,6 +2087,13 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
             state.transcript = result;
             renderChatMessages({ preserveScroll: true, only: index });
             await refreshTokenCounter();
+        });
+        row.querySelector('[data-action="canon"]')?.addEventListener('click', async () => {
+            const session={group:!!state.activeGroup,owner:state.activeGroup?.id||state.activeChar.file_name,file:state.activeChatFile};
+            try {
+                const [record]=await invoke('story_catalog',{sessions:[session]});
+                canonEditor({esc,showDialog,closeDialog,showToast},invoke,[{record,title:'Current chapter'}],{point:index});
+            } catch(err){showToast(String(err),true);}
         });
         row.querySelector('[data-action="fork"]')?.addEventListener('click', () => {
             forkCurrentChat(index);
@@ -2315,10 +2380,11 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
         generationOwner = null;
         state.generatingAsSwipe = false;
         state.streamingText = '';
-        setGenerating(false, '');
+        // Keep the draft in the layout until renderChatMessages captures scrollTop
+        // and replaces it with the saved reply (or rolls back a failed generation).
+        setGenerating(false, '', { keepDraft: true });
+        renderChatMessages({ preserveScroll: !state.stickToBottom });
     }
-
-    renderChatMessages({ preserveScroll: !state.stickToBottom });
     await refreshTokenCounter();
     if (succeeded) {
         const lastBot = document.querySelector('#chat .mes[is_user="false"]:last-of-type');
@@ -2332,11 +2398,7 @@ async function runGeneration(asSwipe = false, speakerFile = null) {
             return;
         }
         const prefs = getPrefs();
-        notifyReplyReady({
-            charName: lastMsg?.name || state.activeChar?.name || state.activeGroup?.name || '',
-            preview: lastMsg?.mes || '',
-            prefs,
-        });
+        notifyReplyReady({ prefs });
         if (prefs.tts_auto_play && prefs.enable_tts !== false && lastMsg?.mes) {
             const lastIdx = Math.max(0, (state.transcript?.messages?.length || 1) - 1);
             speakAssistantText(substituteCardMacros(lastMsg.mes, lastMsg.name || state.activeChar?.name || ''), {
@@ -3779,6 +3841,8 @@ function buildContainer() {
                                 <option value="za">Name Z → A</option>
                                 <option value="fav">Favorites First</option>
                                 <option value="recent">Default Order</option>
+                                <option value="import-new">Newest imported</option>
+                                <option value="import-old">Oldest imported</option>
                             </select>
                             <div class="ccm-cols-group" title="Cards per row (2–12)">
                                 <button class="ccm-ibtn" aria-label="Fewer columns" id="ccm-cols-m">${glyph("minus")}</button>
@@ -4421,7 +4485,7 @@ function showCommands() {
     const commands = [
         ['Characters', () => openManager(MODE.CHARS)], ['Groups', () => openManager(MODE.GROUPS)],
         ['Personas', () => openManager(MODE.PERSONAS)], ['Settings · AI & guidance', () => toggleDrawer('rm_extensions_block')],
-        ['Model connection', () => toggleDrawer('rm_api_block')], ['Lorebooks', () => toggleDrawer('WorldInfo')],
+        ['Model connection', () => toggleDrawer('rm_api_block')], ['Library', () => toggleDrawer('WorldInfo')],
         ['Generation settings', () => toggleDrawer('left-nav-panel')], ['Advanced formatting', () => toggleDrawer('AdvancedFormatting')],
         ...['standard','immersive','advanced'].map(mode => ['Reading · '+mode, () => setReadingMode(mode)]),
     ];
@@ -4668,6 +4732,10 @@ function switchGridMode(mode, rerender = true) {
     const isPersona = mode === MODE.PERSONAS;
     const isGroup = mode === MODE.GROUPS;
     const isChars = mode === MODE.CHARS;
+    const sort = document.getElementById('ccm-sort');
+    for (const opt of sort.querySelectorAll('[value^="import-"]')) opt.hidden = !isChars;
+    const selectedSort = getPrefs().sort || 'az';
+    sort.value = !isChars && selectedSort.startsWith('import-') ? 'recent' : selectedSort;
     if (!isChars) {
         state.gridSelectMode = false;
         state.gridSelectedChars.clear();
@@ -5357,7 +5425,7 @@ function renderDetailLeft() {
                 </div>
                 <div class="ccm-dc-controls">
                     <button type="button" id="ccm-dc-picker" class="ccm-dc-swatch" title="Pick dialogue color"></button>
-                    <input type="text" id="ccm-dc-hex" class="ccm-dc-hex" placeholder="#e18a24" maxlength="7" />
+                    <input type="text" id="ccm-dc-hex" class="ccm-dc-hex" maxlength="7" />
                     <button type="button" id="ccm-dc-auto" class="ccm-btn-xs">Auto</button>
                 </div>
             </div>
@@ -5555,6 +5623,8 @@ function renderChatsTab(panel) {
     const loreCount = cardData.character_book?.entries?.length || 0;
     const linkedWorld = char.linked_world;
 
+    const orderKey = 'solo:' + char.file_name;
+    const orderedChats = orderedForks(state.charChats || [], getPrefs().fork_order?.[orderKey]);
     let chatsHtml = '';
     if (state.charChats === null) {
         chatsHtml = '<div class="ccm-loading">Loading chat history…</div>';
@@ -5562,7 +5632,7 @@ function renderChatsTab(panel) {
         chatsHtml = `<div class="ccm-empty-box"><p>No saved chats</p></div>`;
     } else {
         chatsHtml = `<div class="ccm-chat-list">
-            ${state.charChats.map(chat => {
+            ${orderedChats.map(chat => {
                 const fn = chat.file_name;
                 const hasTitle = Boolean((chat.title || '').trim());
                 const dateStr = formatDate(chat.last_mes);
@@ -5677,6 +5747,11 @@ function renderChatsTab(panel) {
         }
     });
 
+    if (!state.detailChatSelectMode) {
+        bindForkOrder(panel.querySelector('.ccm-chat-list'), orderedChats, orderKey, {
+            getPrefs, saveUiState: persistUiState, showToast
+        });
+    }
     panel.querySelectorAll('.ccm-chat-row').forEach(row => {
         const fn = row.dataset.file;
         if (state.detailChatSelectMode) {
@@ -5966,6 +6041,7 @@ async function saveCardLorebookEntries(char, card, bookMeta, nextDrafts) {
 async function openLinkedWorldEditor(linked) {
     const book = await invoke('get_world', { fileName: linked.fileName });
     openLoreEntryEditor({
+        book,
         title: `📖 ${esc(book?.name || linked.name)}`,
         subtitle: `worlds/${esc(linked.fileName)} · linked world`,
         entries: loreDraftEntries(book, 'linked'),
@@ -5985,7 +6061,7 @@ async function openLinkedWorldEditor(linked) {
 }
 
 function openEmbeddedLoreEditor(char, card, linked, linkedEnabled) {
-    const book = card.data.character_book || {};
+    const book = structuredClone(card.data.character_book || {});
     const warning = linkedEnabled && linked
         ? `<strong>Heads up:</strong> "${esc(linked.name)}" is enabled in Global Lorebooks, so prompts read that world, not this card copy. Changes here will not affect prompts until the world is disabled or the character is unlinked.`
         : '';
@@ -5994,7 +6070,7 @@ function openEmbeddedLoreEditor(char, card, linked, linkedEnabled) {
         subtitle: `embedded in ${esc(char.file_name)} · card copy`,
         notice: warning,
         entries: loreDraftEntries(book, 'embedded'),
-        hint: 'Written into the character PNG card on save.',
+        hint: 'Entries are saved to the card. In solo chats, Library → Rules controls this book’s scan depth, token budget and recursion.',
         ui: { esc, showDialog, closeDialog, showToast },
         onSave: async (next) => {
             await saveCardLorebookEntries(char, card, book, next);
@@ -6018,6 +6094,9 @@ async function copyLinkedWorldIntoLoreCard(char, card, linked) {
         const meta = {
             ...(card.data.character_book || {}),
             name: book.name || linked.name,
+            token_budget: book.token_budget,
+            scan_depth: book.scan_depth,
+            recursive_scanning: book.recursive_scanning,
             extensions: book.extensions || {},
         };
         await saveCardLorebookEntries(char, card, meta, drafts);
@@ -7206,7 +7285,7 @@ async function onNewChat(char) {
     const renderHero = (p) => p ? `
         <img class="ccm-nc-avatar" src="${p.avatar_data_url}" alt="${esc(p.name)}" />
         <div class="ccm-nc-meta">
-            <span class="ccm-pv-label">Starting New Chat with ${esc(char.name)}</span>
+            <span class="ccm-pv-label">Starting a new story with ${esc(char.name)}</span>
             <h3 style="margin:2px 0 4px">Playing as ${esc(p.name)}</h3>
             <p class="ccm-nc-greeting">${p.description ? esc(truncate(p.description, 200)) : '<em>No persona description.</em>'}</p>
         </div>` : '';
@@ -7214,6 +7293,7 @@ async function onNewChat(char) {
     showDialog(`
         <div class="ccm-dlg-content ccm-dlg-left">
             <div class="ccm-nc-hero" id="ccm-nc-hero">${renderHero(getActivePersona())}</div>
+            <p class="ccm-muted">New chat starts a separate story. Your other chapters, memories and canon events stay where they are.</p>
             ${state.personas.length > 1 ? `
             <div class="ccm-nc-section">
                 <div class="ccm-pv-label">🎭 Who do you want to be?</div>
@@ -7286,7 +7366,7 @@ function openGroupEditorModal(existing = null) {
             <h3 style="margin:0 0 10px">${existing ? '✎ Edit Group Chat' : '👥 Create Group Chat'}</h3>
             <div class="ccm-create-form">
                 <label class="ccm-form-label">Group Name
-                    <input type="text" id="rt-grp-name" class="ccm-field-input" value="${esc(existing?.name || '')}" placeholder="Tavern Fellowship…" />
+                    <input type="text" id="rt-grp-name" class="ccm-field-input" value="${esc(existing?.name || '')}" />
                 </label>
                 <div class="ccm-per-options-grid">
                     <label class="ccm-form-label">Turn Strategy
@@ -7368,7 +7448,7 @@ function showRenameChatDialog(chatFile, char) {
     showDialog(`
         <div class="ccm-dlg-content">
             <h3>Name Chat Session</h3>
-            <input type="text" id="ccm-dlg-rename-input" class="ccm-field-input" value="${esc(curTitle)}" placeholder="e.g. Midnight library confession…" style="margin:12px 0" />
+            <input type="text" id="ccm-dlg-rename-input" class="ccm-field-input" value="${esc(curTitle)}" style="margin:12px 0" />
             <div class="ccm-dlg-actions"><button id="ccm-dlg-rename-ok" class="ccm-btn-primary">Save</button><button id="ccm-dlg-rename-no" class="ccm-btn-secondary">Cancel</button></div>
         </div>
     `);
@@ -7516,6 +7596,7 @@ async function reloadAllState({ resetChat = false } = {}) {
         closeActiveChat();
     }
     state.settings = await invoke('get_settings');
+    applyTheme(state.settings.theme);
     state.uiState = await invoke('get_ui_state');
     state.formatting = await invoke('get_formatting');
     state.characters = internCollectionAvatars(await invoke('list_characters'), 'file_name', 'char');
@@ -7682,9 +7763,18 @@ async function bootstrap() {
     });
 
     bindModelIcons(() => getPrefs()?.model_icons);
+    bindGenerationStats();
     bindSideCharacters(state,invoke,currentChatKey,()=>archiveBusy()||sending||state.modelSwitch,showToast);
     bindNotebook(state,invoke,currentChatKey,()=>archiveBusy()||sending||state.modelSwitch,showToast);
     document.addEventListener('contextmenu', e=>{
+        const id = e.target.closest('.ccm-card[data-personaid]')?.dataset.personaid;
+        if (id && !state.gridSelectMode) {
+            popup(e, [
+                ['Edit persona', 'edit', () => goToPersonaDetail(id)],
+                ['Delete persona', 'trash', () => showDeletePersonaDialog(id)]
+            ], showToast);
+            return;
+        }
         const card=e.target.closest('.ccm-card[data-file]');
         const heart=card?.querySelector('.ccm-card-fav');
         if(!heart || state.gridSelectMode) return;
@@ -7696,6 +7786,7 @@ async function bootstrap() {
     });
     useModelEndpoint(state.settings);
     initStPanels({
+        getCharacters:()=>state.characters,
         getSettings: () => state.settings,
         setSettings: (next) => { state.settings = next; },
         getFormatting: () => state.formatting,
@@ -7707,6 +7798,12 @@ async function bootstrap() {
         getPreviewCharacterFile: () => state.activeChar?.file_name || state.activeGroup?.members?.[0] || state.selectedChar?.file_name || state.characters[0]?.file_name || null,
         getActiveGroupId: () => state.activeGroup?.id || null,
         getActiveChatFile: () => state.activeChatFile,
+        getActiveChar:()=>state.activeChar,
+        getActiveTranscript:()=>state.transcript,
+        setActiveTranscript:t=>{state.transcript=t;},
+        getWorlds:()=>state.worlds,
+        setWorlds:worlds=>{state.worlds=worlds;},
+        currentChatKey,
         getPrefs,
         saveUiState: persistUiState,
         esc,
@@ -7908,7 +8005,7 @@ async function bootstrap() {
     document.getElementById('rt-opt-context-advanced')?.addEventListener('change', async (e) => {
         await setContextAdvanced(e.target.checked);
     });
-    document.getElementById('rt-opt-open-lore-mode')?.addEventListener('click', () => toggleDrawer('WorldInfo'));
+    document.getElementById('rt-opt-open-lore-mode')?.addEventListener('click', () => { toggleDrawer('WorldInfo'); document.querySelector('#library-tabs [data-page="rules"]')?.click(); });
     document.getElementById('rt-lore-indicator')?.addEventListener('click', (e) => {
         e.stopPropagation();
         const wrap = document.getElementById('rt-lore-wrap');

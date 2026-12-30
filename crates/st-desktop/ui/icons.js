@@ -5,6 +5,7 @@ export const UI_ICONS = {
     regen: `<svg class="rt-ic" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#rt-ic-regen"/></svg>`,
     edit: `<svg class="rt-ic" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#rt-ic-edit"/></svg>`,
     del: `<svg class="rt-ic" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#rt-ic-del"/></svg>`,
+    canon: `<svg class="rt-ic" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><use href="#rt-ic-canon"/></svg>`,
     fork: `<svg class="rt-ic" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#rt-ic-fork"/></svg>`,
     clock: `<svg class="rt-ic" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><use href="#rt-ic-clock"/></svg>`,
     timer: `<svg class="rt-ic" viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><use href="#rt-ic-timer"/></svg>`,

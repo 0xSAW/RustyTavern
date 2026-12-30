@@ -1,5 +1,5 @@
 /**
- * Completion notification sounds + unfocused desktop notification.
+ * Completion notification sounds.
  */
 
 const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
@@ -155,10 +155,9 @@ export function playNotificationSound(soundId = 'chime', volume = 80) {
     synthCopilotSound(soundId, volume);
 }
 
-export async function notifyReplyReady({ charName = '', preview = '', prefs = null } = {}) {
+export async function notifyReplyReady({ prefs = null } = {}) {
     const onlyUnfocused = prefs?.notify_only_unfocused !== false;
-    const showDesktop = prefs?.notify_desktop !== false;
-    const soundId = prefs?.notification_sound || 'chime';
+    const soundId = prefs?.notification_sound || 'none';
     const volume = prefs?.notification_volume ?? 80;
 
     let focused = document.hasFocus() && !document.hidden;
@@ -169,13 +168,4 @@ export async function notifyReplyReady({ charName = '', preview = '', prefs = nu
     if (onlyUnfocused && focused) return;
 
     playNotificationSound(soundId, volume);
-
-    try {
-        await invoke('notify_reply_ready', {
-            charName,
-            preview,
-            showDesktop,
-            onlyUnfocused,
-        });
-    } catch { /* ignore */ }
 }
