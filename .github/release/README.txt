@@ -1,32 +1,33 @@
-RustyTavern 1.1.4 — Windows x64
-==============================
+RustyTavern
+===========
 
-A local roleplay chat app in Rust. This package is the Windows x64 build: the desktop
-app plus the optional browser server. No Node.js required.
+A local roleplay chat app in Rust. Each ZIP includes the desktop app and the optional
+browser server. Node.js is only used for development tests.
 
 What is in this folder
 ----------------------
-RustyTavern.exe   Desktop app. Start here: double-click it.
-st-server.exe     Optional: browser-server mode.
-ui\               The web UI that st-server.exe serves.
-README.txt        This file.
+RustyTavern.exe / RustyTavern  Desktop app.
+st-server.exe / st-server     Optional browser server.
+ui/                           Web UI served by st-server.
+README.txt                    This file.
 
 Running the desktop app
 -----------------------
-Double-click RustyTavern.exe. It has the interface built in and needs nothing else from
-this folder. Windows SmartScreen may warn because the build is not code-signed:
-"More info" -> "Run anyway".
+Windows x64: double-click RustyTavern.exe. The desktop app uses WebView2. Windows
+SmartScreen may warn about the unsigned executable.
 
-Pairing a browser with the desktop app
---------------------------------------
-Open Settings > Browser Mode in RustyTavern. Start Browser Mode, open the displayed
-address on a device on the same local network, and enter the pairing code.
-Keep the desktop app running and use a trusted network because the connection uses HTTP.
+Linux x64: open a terminal in this folder and run ./RustyTavern. The desktop app
+requires WebKitGTK 4.1 (libwebkit2gtk-4.1-0 on Ubuntu).
 
-Running the standalone browser server (optional)
-------------------------------------------------
-Start it from this folder, because st-server.exe serves the web UI out of .\ui:
-  st-server.exe --port 8000
+macOS: choose arm64 for Apple Silicon or x64 for Intel. Open Terminal in this folder
+and run ./RustyTavern. The executable is distributed without Apple notarization, so
+Gatekeeper may block it.
+
+Running the browser server (optional)
+-------------------------------------
+Start it from this folder so it can find the ui/ directory:
+  Windows (PowerShell): .\st-server.exe --port 8000
+  Linux and macOS:      ./st-server --port 8000
 Then open http://127.0.0.1:8000
 
 It listens on 127.0.0.1 only and has no login: it is meant for this machine. To serve
@@ -36,16 +37,13 @@ to start, on purpose, because it has no authentication.
 
 Where your data lives
 ---------------------
-%LOCALAPPDATA%\RustyTavern\data
+Windows: %LOCALAPPDATA%\RustyTavern\data
+Linux:   $XDG_DATA_HOME/RustyTavern/data (default: ~/.local/share/RustyTavern/data)
+macOS:   ~/Library/Application Support/RustyTavern/data
 
 Characters, chats, worlds, settings.json, ui_state.json and the per-machine
 machines\<machine_id>\secrets.json all live under data\<user>\. Set RUSTYTAVERN_DATA to
 use another folder.
-
-Not in this release
--------------------
-No installer and no auto-update: these are plain binaries in a zip. The build is not
-code-signed. macOS and Linux builds are planned but not published yet.
 
 Source code
 -----------
