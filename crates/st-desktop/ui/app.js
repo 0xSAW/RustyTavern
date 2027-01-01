@@ -52,7 +52,6 @@ import {
     openZoomedAvatar,
 } from './ui-rework.js';
 import {
-    initNotificationAudioUnlock,
     notifyReplyReady,
     clearCustomNotificationSound,
 } from './notifications.js';
@@ -7617,8 +7616,6 @@ async function reloadAllState({ resetChat = false } = {}) {
     const apiKeyEl = document.getElementById('api-key');
     if (apiKeyEl) apiKeyEl.value = apiKey || '';
 
-    initNotificationAudioUnlock();
-
     clearAvatarColorCache();
     await refreshPresetDropdowns();
     syncPanelsFromState();
@@ -7737,8 +7734,6 @@ async function bootstrap() {
     const apiKey = await invoke('get_api_key', { provider: state.settings.api_provider });
     const apiKeyEl = document.getElementById('api-key');
     if (apiKeyEl) apiKeyEl.value = apiKey || '';
-
-    initNotificationAudioUnlock();
 
     initDialogueColorizer({
         getCfg: getPrefs,

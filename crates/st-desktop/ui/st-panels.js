@@ -20,7 +20,6 @@ import {
     applyActiveCharacterBackground,
 } from './backgrounds-manager.js';
 import {
-    NOTIFICATION_SOUNDS,
     getCustomNotificationSound,
     saveCustomNotificationSound,
     playNotificationSound,
@@ -1110,17 +1109,15 @@ export function syncPanelsFromState() {
     syncChatCompletionLock();
 }
 
-function populateNotificationSoundSelect(selectedId = 'chime') {
+function populateNotificationSoundSelect(selectedId) {
     const sel = document.getElementById('rt-opt-notify-sound');
     if (!sel) return;
     const custom = getCustomNotificationSound();
-    const opts = NOTIFICATION_SOUNDS.map(s => `<option value="${deps.esc(s.id)}">${deps.esc(s.label)}</option>`);
-    if (custom?.name) {
-        opts.push(`<option value="custom">Custom: ${deps.esc(custom.name)}</option>`);
+    sel.replaceChildren(new Option('None (Muted)', 'none'));
+    if (custom?.data) {
+        sel.add(new Option(`Custom: ${custom.name}`, 'custom'));
     }
-    sel.innerHTML = opts.join('');
-    sel.value = selectedId;
-    if (!sel.value) sel.value = 'chime';
+    sel.value = selectedId === 'custom' && custom?.data ? 'custom' : 'none';
 }
 
 function updateApiKeyMaskPill() {
@@ -2698,7 +2695,7 @@ export function initStPanels(depObj) {
     });
     document.getElementById('rt-opt-notify-test')?.addEventListener('click', () => {
         const prefs = deps.getPrefs();
-        playNotificationSound(prefs.notification_sound || 'chime', prefs.notification_volume ?? 80);
+        playNotificationSound(prefs.notification_sound, prefs.notification_volume ?? 80);
     });
     const notifyFile = document.getElementById('rt-opt-notify-file');
     document.getElementById('rt-opt-notify-upload')?.addEventListener('click', () => notifyFile?.click());
