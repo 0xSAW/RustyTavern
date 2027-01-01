@@ -105,10 +105,38 @@ RustyTavern is an independent, open-source project with its own Rust and Tauri c
 
 ## Credits
 
-- **SillyTavern** and its contributors inspired RustyTavern's roleplay workflow. [SillyTavern](https://github.com/SillyTavern/SillyTavern)
+- **[SillyTavern](https://github.com/SillyTavern/SillyTavern)** and its contributors inspired RustyTavern's roleplay workflow. The Message Alert sound comes from [SillyTavern's message.mp3](https://github.com/SillyTavern/SillyTavern/blob/ee4bd4fd7bcafc58e35bbad0df2af8b8498859e4/public/sounds/message.mp3).
+- **[Quren (Supker)](https://github.com/Supker)** wrote the notification sound code for [ST-Copilot](https://github.com/Supker/ST-Copilot), credited to QQ-Corporation. RustyTavern adapts its [Web Audio code](https://github.com/Supker/ST-Copilot/blob/7ec8de6c7a395a7866a2ed73c9759061e2403d1a/index.js#L7027-L7081) for Chime, Bell, Soft Ping, Digital Blip, and Pop.
 - **XanadusWorks** inspired the dialogue highlighting feature with its SillyTavern extension. [SillyTavern Dialogue Colorizer](https://github.com/XanadusWorks/SillyTavern-Dialogue-Colorizer)
 - **dptgreg, Leovarian, Ryah, and the Freaky Frankenstein community** created the preset series whose 5.4 Internal States prompts informed RustyTavern's Anti-Parrot and Anti-Slop writing controls. [Preset archive](https://rentry.org/freaky-frankenstein-presets#freaky-frankenstein-54-internal-states) · [Project history](https://www.reddit.com/r/SillyTavernAI/comments/1yfwnwm/freaky_frankenstein_a_community_built_preset_new/)
 - **LobeHub** provides model and provider icons through Lobe Icons. [Icon credits and licenses](crates/st-desktop/ui/model-icons/CREDITS.md)
+
+<details>
+<summary>ST-Copilot notification sounds · MIT License</summary>
+
+MIT License
+
+Copyright (c) 2026 Quaren
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+</details>
 
 <p align="center">
   <a href="https://github.com/0xSAW">0xSAW</a> &nbsp; · &nbsp; AGPL-3.0-or-later
