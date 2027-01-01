@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="36" viewBox="0 0 144 36" role="img" aria-labelledby="label">
+  <title id="label">Donate on Ko-fi</title>
+  <rect x=".5" y=".5" width="143" height="35" rx="8" fill="#f6e8d4" stroke="#ae805e"/>
+  <text x="72" y="23" text-anchor="middle" fill="#513226" font-family="system-ui, sans-serif" font-size="14" font-weight="600">Donate on Ko-fi</text>
+</svg>

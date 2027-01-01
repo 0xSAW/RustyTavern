@@ -100,12 +100,16 @@ RustyTavern is an independent, open-source project with its own Rust and Tauri c
   <a href="https://github.com/0xSAW">0xSAW</a> &nbsp; · &nbsp; AGPL-3.0-or-later
 </p>
 
-### Support RustyTavern
+---
 
-RustyTavern is an independent project. If you enjoy using it, you can make a voluntary donation on Ko-fi to help support its continued development.
+<h3 align="center">Support RustyTavern</h3>
+
+<p align="center">
+  RustyTavern is an independent project. Voluntary donations on Ko-fi help support its continued development.
+</p>
 
 <p align="center">
   <a href="https://ko-fi.com/0xsaw/">
-    <img src="https://img.shields.io/badge/Donate%20on%20Ko--fi-563627?style=flat" height="28" alt="Donate on Ko-fi">
+    <img src="docs/showcase/kofi-support.svg" width="144" height="36" alt="Donate on Ko-fi">
   </a>
 </p>
