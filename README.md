@@ -1,11 +1,18 @@
 <p align="center">
-  <img src="docs/showcase/brand.png" width="100%" alt="RustyTavern">
+  <img src="docs/showcase/brand.png" width="64%" alt="RustyTavern">
 </p>
 
 <p align="center">
   <strong>AI roleplay for stories that grow across sessions.</strong><br>
   Start a scene with your own model, explore alternate outcomes, and carry the right memories into the next chapter.
 </p>
+
+<h2 align="center">⚠️ RustyTavern has no official website ⚠️</h2>
+
+> [!CAUTION]
+> **RustyTavern is completely free and open source.** [0xSAW/RustyTavern](https://github.com/0xSAW/RustyTavern) is the only official source for project news, documentation, and downloads. **Download RustyTavern only from [our GitHub Releases page](https://github.com/0xSAW/RustyTavern/releases).**
+>
+> We have no website, registered domain, social media accounts, or GitHub organization under the RustyTavern name. Other projects using the same name are unaffiliated with us.
 
 <p align="center">
   <strong>Download RustyTavern 1.1.4</strong><br>
