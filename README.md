@@ -8,8 +8,15 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/0xSAW/RustyTavern/releases"><strong>Download for Windows</strong></a>
-  &nbsp; · &nbsp; <a href="#what-makes-rustytavern-different">Core features</a>
+  <strong>Download RustyTavern 1.1.4</strong><br>
+  <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-windows-x64.zip">Windows (x64)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-macos-arm64.zip">macOS (Apple Silicon)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-macos-x64.zip">macOS (Intel)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-linux-x64.zip">Linux (x64)</a>
+</p>
+
+<p align="center">
+  <a href="#what-makes-rustytavern-different">Core features</a>
   &nbsp; · &nbsp; <a href="#your-roleplay-workspace">Interface</a>
   &nbsp; · &nbsp; <a href="#getting-started">Getting started</a>
   &nbsp; · &nbsp; <a href="#credits">Credits</a>
