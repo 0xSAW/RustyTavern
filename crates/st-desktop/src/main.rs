@@ -45,8 +45,7 @@ struct AppState {
     http: Client,
     abort_tx: Mutex<Option<(u64, watch::Sender<bool>)>>,
     abort_seq: AtomicU64,
-    tts_child: Arc<Mutex<Option<std::process::Child>>>,
-    tts_token: Arc<AtomicU64>,
+    speech: Arc<Mutex<Option<Arc<()>>>>,
 }
 
 fn append_per_chat_worlds(
@@ -234,14 +233,11 @@ async fn test_api_connection(
     let kind = ProviderKind::from_setting(&provider);
     let res = test_connection(&state.http, kind, &endpoint, &resolved_key, &model).await;
     eprintln!(
-        "[API TEST] provider={} endpoint={} ok={} status={:?} models={} latency={}ms msg={}",
-        provider,
-        res.endpoint_tested,
+        "[API TEST] ok={} status={:?} models={} latency={}ms",
         res.ok,
         res.status,
         res.models.len(),
-        res.latency_ms,
-        res.message
+        res.latency_ms
     );
     Ok(res)
 }
@@ -260,20 +256,7 @@ async fn fetch_api_models(
         api_key
     };
     let kind = ProviderKind::from_setting(&provider);
-    let res = fetch_models(&state.http, kind, &endpoint, &resolved_key).await;
-    match &res {
-        Ok(models) => eprintln!(
-            "[API MODELS] provider={} endpoint={} -> {} model(s)",
-            provider,
-            endpoint,
-            models.len()
-        ),
-        Err(err) => eprintln!(
-            "[API MODELS ERROR] provider={} endpoint={} err={}",
-            provider, endpoint, err
-        ),
-    }
-    res
+    fetch_models(&state.http, kind, &endpoint, &resolved_key).await
 }
 
 #[tauri::command]
@@ -454,11 +437,6 @@ fn save_world(
     book: WorldInfoBook,
 ) -> Result<WorldSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    eprintln!(
-        "[Lore] save_world file={} entries={}",
-        file_name,
-        book.entries.len()
-    );
     store.save_world(&file_name, &book).map_err(map_err)
 }
 
@@ -469,20 +447,14 @@ fn import_world_json(
     json_str: String,
 ) -> Result<WorldSummary, String> {
     let store = state.store.lock().map_err(map_err)?;
-    let summary = store
+    store
         .import_world_json(&file_name, &json_str)
-        .map_err(map_err)?;
-    eprintln!(
-        "[Lore] imported global world={} entries={} active={}",
-        summary.file_name, summary.entry_count, summary.active_entry_count
-    );
-    Ok(summary)
+        .map_err(map_err)
 }
 
 #[tauri::command]
 fn delete_world(state: State<AppState>, file_name: String) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
-    eprintln!("[Lore] delete_world file={}", file_name);
     store.delete_world(&file_name).map_err(map_err)
 }
 
@@ -493,7 +465,6 @@ fn toggle_world_global(
     enabled: bool,
 ) -> Result<(), String> {
     let store = state.store.lock().map_err(map_err)?;
-    eprintln!("[Lore] global world={} enabled={}", file_name, enabled);
     store
         .toggle_world_global(&file_name, enabled)
         .map_err(map_err)
@@ -1439,27 +1410,7 @@ async fn pick_sillytavern_folder() -> Result<Option<String>, String> {
     tokio::task::spawn_blocking(|| {
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = "Add-Type -AssemblyName System.Windows.Forms; \
-                $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
-                $d.Description = 'Select your SillyTavern installation or data folder'; \
-                $d.ShowNewFolderButton = $false; \
-                if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
-                    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                    Write-Output $d.SelectedPath \
-                }";
-            let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-STA", "-Command", script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| e.to_string())?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(path))
-            }
+            native::dialog(None).map_err(map_err)
         }
         #[cfg(not(target_os = "windows"))]
         {
@@ -1517,30 +1468,9 @@ async fn export_profile_bundle_to_dialog(
     tokio::task::spawn_blocking(move || {
         #[cfg(target_os = "windows")]
         {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let safe_name = suggested.replace('\'', "");
-            let script = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 $d = New-Object System.Windows.Forms.SaveFileDialog; \
-                 $d.Title = 'Export RustyTavern Profile Bundle'; \
-                 $d.Filter = 'RustyTavern Profile (*.rtprofile.json;*.json)|*.rtprofile.json;*.json|All files (*.*)|*.*'; \
-                 $d.FileName = '{safe_name}'; \
-                 $d.DefaultExt = 'json'; \
-                 if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ \
-                     [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
-                     Write-Output $d.FileName \
-                 }}"
-            );
-            let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-STA", "-Command", &script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| e.to_string())?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
+            let Some(path) = native::dialog(Some(&suggested)).map_err(map_err)? else {
                 return Ok(None);
-            }
+            };
             std::fs::write(&path, json.as_bytes()).map_err(|e| e.to_string())?;
             Ok(Some(path))
         }
@@ -2221,15 +2151,13 @@ async fn execute_llm_generation(
     formatting: &AdvancedFormattingConfig,
     api_key: String,
     extra_stops: Vec<String>,
-    chat_label: &str,
     group_chat: bool,
-    as_swipe: bool,
 ) -> Result<(String, Value, ContextTrace), String> {
     let extra_refs: Vec<&CharacterBook> = worlds.iter().collect();
     let mut prompt_cfg = prompt_config(settings, formatting);
     prompt_cfg.group_chat = group_chat;
 
-    let (messages, entry_tokens, context_trace) =
+    let (messages, _, context_trace) =
         assemble_prompt_with_trace(card, &extra_refs, transcript, &prompt_cfg);
     let budget = settings
         .max_context_tokens
@@ -2257,28 +2185,6 @@ async fn execute_llm_generation(
             stop_strings.push(s);
         }
     }
-
-    eprintln!(
-        "[LLM] generate char={} chat={} swipe={} provider={} model={} mode={} ctx={} max_tok={} temp={} worlds={} wiBefore={} wiAfter={} msgs={} stops={:?}",
-        card.data.name,
-        chat_label,
-        as_swipe,
-        settings.api_provider,
-        settings.model,
-        if use_text {
-            "TextCompletion"
-        } else {
-            "ChatCompletion"
-        },
-        settings.max_context_tokens,
-        settings.max_tokens,
-        settings.temperature,
-        worlds.len(),
-        entry_tokens.get("worldInfoBefore").copied().unwrap_or(0),
-        entry_tokens.get("worldInfoAfter").copied().unwrap_or(0),
-        messages.len(),
-        stop_strings
-    );
 
     let llm_req = GenerationRequest {
         provider,
@@ -2346,7 +2252,7 @@ async fn execute_llm_generation(
             return Err("Generation stopped".to_string());
         }
         Err(err) => {
-            eprintln!("[LLM ERROR] {}", err);
+            eprintln!("[LLM ERROR] Generation failed");
             return Err(err.to_string());
         }
     };
@@ -2354,19 +2260,11 @@ async fn execute_llm_generation(
     if reply_text.trim().is_empty() && !output.aborted {
         return Err("No visible reply was returned by the model.".into());
     }
-    if let Some(reason) = output.interrupted.as_deref() {
-        if reply_text.trim().is_empty() {
-            eprintln!(
-                "[LLM ERROR] stream interrupted with nothing to keep: {}",
-                reason
-            );
-            return Err(format!("Stream interrupted: {reason}"));
-        }
-        eprintln!(
-            "[LLM PARTIAL] stream interrupted, keeping {} chars: {}",
-            reply_text.chars().count(),
-            reason
-        );
+    if let Some(reason) = output.interrupted.as_deref()
+        && reply_text.trim().is_empty()
+    {
+        eprintln!("[LLM ERROR] Stream interrupted before a visible reply");
+        return Err(format!("Stream interrupted: {reason}"));
     }
     if output.aborted && reply_text.trim().is_empty() {
         eprintln!("[LLM] generation aborted by user (empty)");
@@ -2416,13 +2314,12 @@ async fn execute_llm_generation(
     let is_estimated =
         output.usage.prompt_tokens.is_none() && output.usage.completion_tokens.is_none();
     eprintln!(
-        "[LLM {}] model={} chars={} in={} out={} total={} elapsed_ms={} estimated={}",
+        "[LLM {}] chars={} in={} out={} total={} elapsed_ms={} estimated={}",
         match (output.interrupted.is_some(), output.aborted) {
             (true, _) => "PARTIAL",
             (false, true) => "STOPPED",
             (false, false) => "DONE",
         },
-        settings.model,
         reply_text.chars().count(),
         prompt_tok,
         comp_tok,
@@ -2651,9 +2548,7 @@ async fn generate_reply(
         &formatting,
         api_key,
         Vec::new(),
-        &chat_file,
         false,
-        as_swipe,
     )
     .await?;
 
@@ -4554,9 +4449,7 @@ async fn generate_group_reply(
         &formatting,
         api_key,
         extra_stops,
-        &chat_file,
         true,
-        as_swipe,
     )
     .await?;
 
@@ -4625,7 +4518,6 @@ fn switch_user_profile(
     let mut cfg = ServerConfig::load_or_create(&state.config_path).unwrap_or_default();
     cfg.active_user = clean.clone();
     cfg.save(&state.config_path).map_err(map_err)?;
-    eprintln!("[Profile] switched active user to {}", clean);
     Ok(clean)
 }
 
@@ -4796,54 +4688,10 @@ fn set_chat_lorebook_prefs(
 async fn list_system_tts_voices() -> Result<Vec<SystemTtsVoice>, String> {
     #[cfg(target_os = "windows")]
     {
-        tokio::task::spawn_blocking(|| {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            let script = "Add-Type -AssemblyName System.Speech; \
-                $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-                $s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { \
-                    $v = $_.VoiceInfo; \
-                    [PSCustomObject]@{ name = $v.Name; culture = $v.Culture.Name; gender = $v.Gender.ToString() } \
-                } | ConvertTo-Json -Compress";
-            let out = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-Command", script])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output();
-            let Ok(out) = out else {
-                return Vec::new();
-            };
-            let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if raw.is_empty() {
-                return Vec::new();
-            }
-            if raw.starts_with('{') {
-                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                    return vec![SystemTtsVoice {
-                        name: v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                        culture: v.get("culture").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                        gender: v.get("gender").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                    }];
-                }
-                return Vec::new();
-            }
-            serde_json::from_str::<Vec<Value>>(&raw)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|v| {
-                    let name = v.get("name")?.as_str()?.trim().to_string();
-                    if name.is_empty() {
-                        return None;
-                    }
-                    Some(SystemTtsVoice {
-                        name,
-                        culture: v.get("culture").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                        gender: v.get("gender").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                    })
-                })
-                .collect()
-        })
-        .await
-        .map_err(map_err)
+        tokio::task::spawn_blocking(native::voices)
+            .await
+            .map_err(map_err)?
+            .map_err(map_err)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -4858,33 +4706,13 @@ struct TtsStateEvent {
 
 #[tauri::command]
 fn is_system_tts_playing(state: State<AppState>) -> Result<bool, String> {
-    if let Ok(mut guard) = state.tts_child.lock()
-        && let Some(child) = guard.as_mut()
-    {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *guard = None;
-                return Ok(false);
-            }
-            Ok(None) => return Ok(true),
-            Err(_) => {
-                *guard = None;
-                return Ok(false);
-            }
-        }
-    }
-    Ok(false)
+    Ok(state.speech.lock().map_err(map_err)?.is_some())
 }
 
 #[tauri::command]
 fn stop_system_tts(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    state.tts_token.fetch_add(1, Ordering::SeqCst);
-    if let Ok(mut guard) = state.tts_child.lock()
-        && let Some(mut child) = guard.take()
-    {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    let mut current = state.speech.lock().map_err(map_err)?;
+    *current = None;
     let _ = app.emit("tts-state", TtsStateEvent { playing: false });
     Ok(())
 }
@@ -4904,74 +4732,31 @@ fn speak_system_tts(
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let b64_text = base64::engine::general_purpose::STANDARD.encode(clean.as_bytes());
-        let voice_clean = voice.unwrap_or_default().trim().replace('\'', "''");
-        let r = rate.unwrap_or(1.0).clamp(0.5, 2.0);
-        // Map 0.5..2.0 playback speed into SAPI Rate (-6..+6)
-        let sapi_rate = ((r - 1.0) * 6.0).round().clamp(-8.0, 8.0) as i32;
-        let select_stmt = if voice_clean.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "try {{ \
-                    $match = ($s.GetInstalledVoices() | Where-Object {{ $_.VoiceInfo.Name -like '*{voice_clean}*' }} | Select-Object -First 1); \
-                    if ($match) {{ $s.SelectVoice($match.VoiceInfo.Name) }} \
-                }} catch {{}}; "
-            )
-        };
-        let script = format!(
-            "Add-Type -AssemblyName System.Speech; \
-             $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-             {select_stmt}\
-             $s.Rate = {sapi_rate}; \
-             $txt = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{b64_text}')); \
-             $s.Speak($txt); \
-             $s.Dispose()"
-        );
-        let child = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(map_err)?;
-        let my_token = state.tts_token.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut guard) = state.tts_child.lock() {
-            *guard = Some(child);
-        }
-        let _ = app.emit("tts-state", TtsStateEvent { playing: true });
-
-        // Monitor completion in background so bubble TTS lights turn off automatically when speech ends
-        let child_arc = Arc::clone(&state.tts_child);
-        let token_arc = Arc::clone(&state.tts_token);
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(std::time::Duration::from_millis(120));
-                if token_arc.load(Ordering::SeqCst) != my_token {
-                    break;
-                }
-                let mut finished = false;
-                if let Ok(mut guard) = child_arc.lock() {
-                    if let Some(ch) = guard.as_mut() {
-                        match ch.try_wait() {
-                            Ok(Some(_)) | Err(_) => {
-                                *guard = None;
-                                finished = true;
-                            }
-                            Ok(None) => {}
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if finished {
-                    if token_arc.load(Ordering::SeqCst) == my_token {
-                        let _ = app.emit("tts-state", TtsStateEvent { playing: false });
-                    }
-                    break;
-                }
+        let speech = state.speech.clone();
+        let id = Arc::new(());
+        let text = clean.to_owned();
+        let mut current = state.speech.lock().map_err(map_err)?;
+        *current = Some(id.clone());
+        let handle = app.clone();
+        let worker = std::thread::Builder::new().spawn(move || {
+            let matches = |other: &Arc<()>| Arc::ptr_eq(other, &id);
+            let active = || speech.lock().is_ok_and(|s| s.as_ref().is_some_and(matches));
+            if let Err(error) = native::speak(&text, voice.as_deref(), rate.unwrap_or(1.0), active)
+            {
+                eprintln!("System speech failed: {error}");
+            }
+            if let Ok(mut current) = speech.lock()
+                && current.as_ref().is_some_and(matches)
+            {
+                *current = None;
+                let _ = handle.emit("tts-state", TtsStateEvent { playing: false });
             }
         });
+        if let Err(error) = worker {
+            *current = None;
+            return Err(map_err(error));
+        }
+        let _ = app.emit("tts-state", TtsStateEvent { playing: true });
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -5003,6 +4788,8 @@ async fn synthesize_chat_tts(
 }
 
 mod browser;
+#[cfg(windows)]
+mod native;
 
 fn chrono_like_stamp() -> u64 {
     std::time::SystemTime::now()
@@ -5113,17 +4900,7 @@ fn main() {
     let active_user = sanitize_user_handle(&server_cfg.active_user)
         .unwrap_or_else(|_| "default-user".to_string());
     let store = UserStore::open(&data_root, &active_user).expect("failed to initialize data store");
-    if let Ok(settings) = store.load_settings() {
-        let fmt = store.load_formatting().ok();
-        eprintln!(
-            "[RustyTavern] Booting | user={} | data={} | provider={} | model={} | text_completion={}",
-            active_user,
-            data_root.display(),
-            settings.api_provider,
-            settings.model,
-            fmt.as_ref().is_some_and(|f| f.use_text_completion)
-        );
-    }
+    eprintln!("[RustyTavern] Booting");
 
     let mut context = tauri::generate_context!();
     // Keep validation independent of the user's usual WebView profile.
@@ -5222,8 +4999,7 @@ fn main() {
                 .expect("HTTP client"),
             abort_tx: Mutex::new(None),
             abort_seq: AtomicU64::new(0),
-            tts_child: Arc::new(Mutex::new(None)),
-            tts_token: Arc::new(AtomicU64::new(0)),
+            speech: Arc::new(Mutex::new(None)),
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,

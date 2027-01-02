@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.4"
+version = "1.1.5"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 
@@ -28,9 +28,9 @@ serde_json = "1.0"
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 thiserror = "2.0"
-tokio = { version = "1.44", features = ["fs", "macros", "rt-multi-thread", "signal", "time"] }
+tokio = { version = "1.44", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "time"] }
 tower = { version = "0.5", features = ["util"] }
-tower-http = { version = "0.6", features = ["cors", "fs", "trace"] }
+tower-http = { version = "0.6", features = ["trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

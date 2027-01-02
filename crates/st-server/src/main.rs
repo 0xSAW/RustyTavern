@@ -1,3 +1,5 @@
+mod assets;
+
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -16,7 +18,7 @@ use st_storage::{
     AppSettings, CharacterSummary, ServerConfig, UserStore, WorldSummary, list_user_handles,
     sanitize_user_handle,
 };
-use tower_http::{services::ServeDir, trace::TraceLayer};
+use tower_http::trace::TraceLayer;
 use tracing_subscriber::{EnvFilter, fmt};
 
 #[derive(Clone)]
@@ -181,14 +183,7 @@ async fn guard_access(
     let host = header_str(&req, &header::HOST);
     let origin = header_str(&req, &header::ORIGIN);
     if let Err(reason) = state.access.check(peer, host.as_deref(), origin.as_deref()) {
-        tracing::warn!(
-            peer = ?peer,
-            host = host.as_deref().unwrap_or(""),
-            origin = origin.as_deref().unwrap_or(""),
-            path = %req.uri().path(),
-            "rejected request: {}",
-            reason
-        );
+        tracing::warn!("Rejected request by access policy");
         return Err(ApiError(StatusCode::FORBIDDEN, reason));
     }
     Ok(next.run(req).await)
@@ -393,10 +388,13 @@ pub fn build_router(state: ServerState) -> Router {
         .route("/api/characters", get(get_characters))
         .route("/api/worlds", get(get_worlds))
         .route("/api/settings/apply", put(save_settings))
-        .fallback_service(ServeDir::new(ui_dir))
+        .fallback(get(move |request: Request| assets::serve(ui_dir, request)))
         .layer(middleware::from_fn_with_state(access_state, guard_access))
         .with_state(state)
-        .layer(TraceLayer::new_for_http())
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(|_: &Request| tracing::debug_span!("request")),
+        )
 }
 
 #[tokio::main]
@@ -450,10 +448,8 @@ async fn main() {
 
     if access.bind_all {
         tracing::warn!(
-            "RustyTavern Server listening on http://{} (user={}) — no authentication, only whitelisted client addresses and Origins are served: {:?}",
-            addr,
-            active_user,
-            access.whitelist
+            "RustyTavern Server listening on http://{}. The allowlist restricts client addresses and origins. No authentication is configured.",
+            addr
         );
         if access.whitelist.iter().all(|entry| is_loopback_host(entry)) {
             tracing::warn!(
@@ -463,9 +459,8 @@ async fn main() {
         }
     } else {
         tracing::info!(
-            "RustyTavern Server listening on http://{} (user={}) — loopback only, other hosts are rejected",
-            addr,
-            active_user
+            "RustyTavern Server listening on http://{} (loopback only)",
+            addr
         );
     }
 

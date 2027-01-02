@@ -4,7 +4,7 @@ const nativeInvoke = window.__TAURI__.core.invoke;
 window.rtInvoke = async (cmd,args) => {
     const value=await nativeInvoke(cmd,args);
     if(!window.rtBrowserClient && /^(save|set|delete|upload|replace|import|create|edit|append|update|toggle|switch|generate|rename|fork|wipe|duplicate|manage|purge)_/.test(cmd) && (cmd!=='set_prompt_guidance_mode' || args?.force)){
-        nativeInvoke('browser_changed').catch(console.warn);
+        nativeInvoke('browser_changed').catch(() => console.warn('Could not notify paired browsers'));
     }
     return value;
 };

@@ -21,9 +21,10 @@ serde_json.workspace = true
 st-domain = { path = "../st-domain" }
 st-llm = { path = "../st-llm" }
 st-storage = { path = "../st-storage" }
-tauri.workspace = true
+tauri = { workspace = true, features = ["custom-protocol"] }
 tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39.1"
 windows-core = "0.62.2"
+windows = { version = "0.62.2", features = ["Win32_Globalization", "Win32_Media_Speech", "Win32_System_Com", "Win32_UI_Shell_Common"] }

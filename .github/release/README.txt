@@ -26,7 +26,7 @@ Gatekeeper may block it.
 Running the browser server (optional)
 -------------------------------------
 Start it from this folder so it can find the ui/ directory:
-  Windows (PowerShell): .\st-server.exe --port 8000
+  Windows: .\st-server.exe --port 8000
   Linux and macOS:      ./st-server --port 8000
 Then open http://127.0.0.1:8000
 

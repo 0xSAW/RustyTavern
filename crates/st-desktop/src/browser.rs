@@ -1240,8 +1240,7 @@ fn browser_story_routes_without_webview() {
                 .expect("HTTP client"),
             abort_tx: Mutex::new(None),
             abort_seq: AtomicU64::new(0),
-            tts_child: Arc::new(Mutex::new(None)),
-            tts_token: Arc::new(AtomicU64::new(0)),
+            speech: Arc::new(Mutex::new(None)),
         })
         .build(context)
         .unwrap();

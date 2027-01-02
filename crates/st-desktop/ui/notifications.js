@@ -1,6 +1,12 @@
-/** Custom completion notifications. */
+/** Completion notifications. */
 const invoke = window.rtInvoke ?? window.__TAURI__.core.invoke;
 const CUSTOM_SOUND_KEY = 'rt_custom_notification_sound_v1';
+export const notificationSounds = ['drop', 'wood', 'crystal', 'bubbles', 'velvet', 'feather'];
+
+export function resolveNotificationSound(id) {
+    if (id === 'none' || id === 'custom' || notificationSounds.includes(id)) return id;
+    return 'velvet';
+}
 
 export function getCustomNotificationSound() {
     try {
@@ -20,11 +26,12 @@ export function clearCustomNotificationSound() {
 }
 
 export function playNotificationSound(soundId, volume = 80) {
-    if (soundId !== 'custom') return;
-    const custom = getCustomNotificationSound();
-    if (!custom?.data) return;
+    const id = resolveNotificationSound(soundId);
+    if (id === 'none') return;
+    const source = id === 'custom' ? getCustomNotificationSound()?.data : `sounds/${id}.wav`;
+    if (!source) return;
     try {
-        const audio = new Audio(custom.data);
+        const audio = new Audio(source);
         audio.volume = Math.max(0, Math.min(1, Number(volume ?? 80) / 100));
         audio.play().catch(() => {});
     } catch { /* Audio playback may be unavailable. */ }
@@ -32,7 +39,8 @@ export function playNotificationSound(soundId, volume = 80) {
 
 export async function notifyReplyReady({ prefs = null } = {}) {
     const onlyUnfocused = prefs?.notify_only_unfocused !== false;
-    if (prefs?.notification_sound !== 'custom') return;
+    const id = resolveNotificationSound(prefs?.notification_sound);
+    if (id === 'none') return;
     const volume = prefs?.notification_volume ?? 80;
 
     let focused = document.hasFocus() && !document.hidden;
@@ -42,5 +50,5 @@ export async function notifyReplyReady({ prefs = null } = {}) {
 
     if (onlyUnfocused && focused) return;
 
-    playNotificationSound('custom', volume);
+    playNotificationSound(id, volume);
 }

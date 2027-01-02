@@ -1,9 +1,11 @@
-name: RustyTavern 1.1.4 Linux and macOS
+name: Release
 
 on:
   push:
-    branches:
-      - build/1.1.4-linux-macos
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +22,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            os_name: windows
+            arch: x64
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             os_name: linux
@@ -37,14 +43,28 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install Tauri system dependencies
+      - name: Install Linux system dependencies
         if: runner.os == 'Linux'
+        timeout-minutes: 6
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential pkg-config patchelf libssl-dev \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev libxdo-dev \
-            libayatana-appindicator3-dev librsvg2-dev
+          sources="$RUNNER_TEMP/rustytavern-ubuntu.list"
+          cat > "$sources" <<'EOF'
+          deb https://archive.ubuntu.com/ubuntu jammy main universe
+          deb https://archive.ubuntu.com/ubuntu jammy-updates main universe
+          deb https://security.ubuntu.com/ubuntu jammy-security main universe
+          EOF
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$sources"
+            -o Dir::Etc::sourceparts=-
+            -o Acquire::ForceIPv4=true
+            -o Acquire::https::Timeout=25
+            -o Acquire::Retries=2
+          )
+          sudo apt-get "${apt_options[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev \
+            libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: actions/cache@v4
         with:
           path: |
@@ -61,24 +81,92 @@ jobs:
           else
             VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           fi
+          tr -d '\r' < Cargo.toml | grep -Fx "version = \"$VERSION\""
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "ASSET=RustyTavern-${VERSION}-${{ matrix.os_name }}-${{ matrix.arch }}.zip" >> "$GITHUB_ENV"
       # bundle.active is false: there is no installer, the raw binaries are the deliverable.
       - name: Build release binaries
-        run: cargo build --release --locked -p st-desktop -p st-server --target ${{ matrix.target }}
-      - name: Package (macOS/Linux)
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/st-desktop" dist/RustyTavern
-          cp "target/${{ matrix.target }}/release/st-server" dist/st-server
+          remap() {
+            local path="$1" label="$2" native
+            flags+=("--remap-path-prefix=$path=$label")
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              native="$(cygpath -aw "$path")"
+              flags+=("--remap-path-prefix=$native=$label"
+                      "--remap-path-prefix=$(cygpath -am "$path")=$label"
+                      "--remap-path-prefix=\\\\?\\$native=$label")
+            fi
+          }
+          flags=()
+          remap "$HOME" /build-home
+          remap "${RUSTUP_HOME:-$HOME/.rustup}" /rust-toolchain
+          remap "${CARGO_HOME:-$HOME/.cargo}" /cargo-home
+          remap "$PWD" /rustytavern
+          export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
+          cargo build --release --locked -p st-desktop -p st-server --target "$TARGET"
+      - name: Package binaries and web assets
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          ext=""
+          if [[ "$RUNNER_OS" == Windows ]]; then ext=".exe"; fi
+          mkdir dist
+          cp "target/$TARGET/release/st-desktop$ext" "dist/RustyTavern$ext"
+          cp "target/$TARGET/release/st-server$ext" "dist/st-server$ext"
           cp -R crates/st-desktop/ui dist/ui
           cp .github/release/README.txt dist/README.txt
-          chmod +x dist/RustyTavern dist/st-server
-          (cd dist && zip -qr "../${ASSET}" .)
-          unzip -l "${ASSET}"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            (cd dist && "$SYSTEMROOT/System32/tar.exe" -acf "../$ASSET" *)
+            "$SYSTEMROOT/System32/tar.exe" -tf "$ASSET"
+          else
+            chmod +x dist/RustyTavern dist/st-server
+            (cd dist && zip -qr "../$ASSET" .)
+            unzip -t "$ASSET"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os_name }}-${{ matrix.arch }}
           path: ${{ env.ASSET }}
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    name: publish GitHub release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: List release assets
+        run: ls -l artifacts
+      - name: Extract release notes from the changelog
+        run: |
+          awk -v version="${GITHUB_REF_NAME#v}" '
+            /^# / {
+              if (found) exit
+              if ($2 == version) {
+                found = 1
+                sub(/ \(unreleased\)$/, "")
+              }
+            }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: RustyTavern ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: artifacts/*.zip
+          draft: false
+          prerelease: false
+          make_latest: true

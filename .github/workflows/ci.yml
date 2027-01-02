@@ -16,7 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test crates/st-desktop/tests/*.test.mjs
+      - shell: bash
+        run: node --test crates/st-desktop/tests/*.test.mjs
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest

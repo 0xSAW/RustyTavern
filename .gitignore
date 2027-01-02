@@ -11,11 +11,17 @@ Thumbs.db
 # Runtime / user data (never commit chats, keys, or cards)
 /data/
 /public/
+/User-Data/
+/sandbox-*/
 secrets.json
 *secrets*.json
 *.local.json
 machines/
 config.yaml
 *.jsonl
+*.log
 *.env
 .env*
+
+# Private development tools
+/.local-dev/

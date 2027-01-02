@@ -22,6 +22,8 @@ import {
 import {
     getCustomNotificationSound,
     saveCustomNotificationSound,
+    notificationSounds,
+    resolveNotificationSound,
     playNotificationSound,
 } from './notifications.js';
 import { initIdentity, previewLookup } from './model-identity.js';
@@ -1083,7 +1085,7 @@ export function syncPanelsFromState() {
         document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', ttsProv !== 'api');
 
         setChk('rt-opt-notify-unfocused', prefs.notify_only_unfocused !== false);
-        populateNotificationSoundSelect(prefs.notification_sound || 'none');
+        populateNotificationSoundSelect(prefs.notification_sound);
         const vol = Number(prefs.notification_volume ?? 80);
         setVal('rt-opt-notify-vol', String(vol));
         const volValEl = document.getElementById('rt-opt-notify-vol-val');
@@ -1114,10 +1116,13 @@ function populateNotificationSoundSelect(selectedId) {
     if (!sel) return;
     const custom = getCustomNotificationSound();
     sel.replaceChildren(new Option('None (Muted)', 'none'));
+    for (const id of notificationSounds) {
+        sel.add(new Option(id[0].toUpperCase() + id.slice(1), id));
+    }
     if (custom?.data) {
         sel.add(new Option(`Custom: ${custom.name}`, 'custom'));
     }
-    sel.value = selectedId === 'custom' && custom?.data ? 'custom' : 'none';
+    sel.value = selectedId === 'custom' && !custom?.data ? 'none' : resolveNotificationSound(selectedId);
 }
 
 function updateApiKeyMaskPill() {

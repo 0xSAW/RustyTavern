@@ -1,3 +1,17 @@
+# 1.1.5 - New notification sounds and native Windows tools
+
+## Reply notifications
+
+- Choose from six original sounds in **Completion Sound**. Drop, Wood, Crystal, Bubbles, Velvet and Feather play locally when a reply finishes. Use **Test** to preview a sound at your selected volume.
+- Velvet is the default for new profiles and replaces retired sound choices. Profiles saved as muted stay muted. Select Velvet manually to enable it on those profiles.
+- Keep your custom audio, volume and window focus settings. The previous bundled sounds are no longer included.
+
+## Windows and server
+
+- Folder selection, profile export and system speech now use Windows APIs directly. Spoken text stays in the app and the Windows speech engine.
+- The optional server serves the file formats shipped with the interface and supports partial audio requests and cache validation. Its general file type database is no longer needed.
+- Diagnostic logs now omit provider response bodies, model request URLs, profile names and other details that could appear in shared troubleshooting logs.
+
 # 1.1.4 - Desktop and Browser Mode
 
 Changes since 1.1.3.
@@ -36,7 +50,7 @@ Changes since 1.1.3.
 - Improved custom model icon editing, cancellation and recovery after failed saves. Model appearance remains separate from model lineage.
 - Thinking panels stay collapsed by default during streaming. The UI preserves manual expansion during updates and displays token counts with estimates marked.
 - Inspect provider, model, input context, thinking time, thinking tokens and total output from the reply statistics control. Output includes reasoning without counting it twice.
-- Reply notifications use the selected sound. Removed the desktop notification bubble and its PowerShell invocation.
+- Reply notifications use the selected sound. Removed the desktop notification bubble.
 
 ## Interface and reliability
 

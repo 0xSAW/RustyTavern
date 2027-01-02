@@ -810,11 +810,7 @@ async fn open_completion(
     let status = response.status();
     if !status.is_success() {
         let body = response.text().await.unwrap_or_default();
-        eprintln!(
-            "[LLM ERROR] status={} body={}",
-            status.as_u16(),
-            body.chars().take(300).collect::<String>()
-        );
+        eprintln!("[LLM ERROR] status={}", status.as_u16());
         return Err(LlmError::ApiStatus {
             status: status.as_u16(),
             body,
@@ -966,11 +962,6 @@ fn finish_on_stream_error(
     if aggregator.is_empty() {
         return Err(err);
     }
-    eprintln!(
-        "[LLM] stream interrupted after {} chars: {}",
-        aggregator.full_text.chars().count(),
-        err
-    );
     let mut out = aggregator.finish();
     out.aborted = true;
     out.interrupted = Some(err.to_string());
@@ -1115,19 +1106,6 @@ async fn send_openai_request(
     }
 
     apply_sampling(&mut body, req, text_completion, is_deepseek_reasoner);
-    eprintln!(
-        "[LLM HTTP] POST {} model={} mode={} temp={} max_tokens={}",
-        url,
-        req.model.trim(),
-        if text_completion {
-            "text/completions"
-        } else {
-            "chat/completions"
-        },
-        req.temperature,
-        max_tokens
-    );
-
     let mut stops: Vec<&str> = req
         .stop_strings
         .iter()
@@ -1184,10 +1162,6 @@ async fn send_kobold_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!(
-        "[LLM HTTP KoboldCpp] POST {} max_len={}",
-        url, req.max_tokens
-    );
     Ok(client.post(url).json(&body).send().await?)
 }
 
@@ -1222,10 +1196,6 @@ async fn send_llamacpp_request(
         body["mirostat_tau"] = json!(samp.mirostat_tau);
         body["mirostat_eta"] = json!(samp.mirostat_eta);
     }
-    eprintln!(
-        "[LLM HTTP llama.cpp] POST {} n_predict={}",
-        url, req.max_tokens
-    );
     Ok(client.post(url).json(&body).send().await?)
 }
 

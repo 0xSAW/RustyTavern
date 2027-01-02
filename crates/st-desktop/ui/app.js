@@ -7584,7 +7584,7 @@ function watchSharedData(){
                 await applyActiveCharacterBackground();
                 await refreshTokenCounter();
             }
-        }catch(error){console.warn('Shared update failed',error);setTimeout(refresh,3000);}
+        }catch{console.warn('Shared update failed');setTimeout(refresh,3000);}
         finally{applying=false;}
     }
     if(window.rtBrowserClient)window.watchRusty(refresh);
@@ -7664,7 +7664,7 @@ async function bootstrap() {
         window.__TAURI__.app.getVersion().then(version => {
             versionLabel.textContent = 'v' + version;
             versionLabel.hidden = false;
-        }).catch(error => console.warn('Could not read app version', error));
+        }).catch(() => console.warn('Could not read app version'));
     }
 
     const bootEl = document.getElementById('rt-boot-screen');
@@ -8190,7 +8190,7 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-    console.error('Bootstrap failed:', err);
+    console.error('Bootstrap failed');
     document.getElementById('rt-boot-screen')?.classList.add('rt-boot-done');
     showToast(`Startup error: ${err}`, true);
 });

@@ -13,6 +13,10 @@ st-domain = { path = "../st-domain" }
 st-storage = { path = "../st-storage" }
 tokio.workspace = true
 tower-http.workspace = true
+http-range-header = "0.4"
+httpdate = "1"
+percent-encoding = "2"
+tokio-util = { version = "0.7", features = ["io"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

@@ -5,7 +5,6 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { spawnSync } from 'node:child_process';
 
 const UI = fileURLToPath(new URL('../ui/', import.meta.url));
 const { useModelEndpoint, modelDetails, overrideFamily, getProviderIconSvg, UI_ICONS, MODEL_ICON_KEYS, getIconCacheSize, BRAND_COLOR_MAP, primeModelLineage, getModelLineageFamily } = await import(pathToFileURL(`${UI}/icons.js`).href);
@@ -17,8 +16,16 @@ const ok = (cond, label) => (cond ? pass++ : failures.push(label));
 const generic = getProviderIconSvg('', '');
 const genericSvg = generic;
 
-// Parse the complete SVG set with the platform XML parser in the Windows CI job.
-const svgSamples = [];
+// Check nesting on every platform without starting an external process.
+function balancedSvg(svg) {
+    const stack = [];
+    for (const [tag, closing, name] of svg.matchAll(/<(\/?)([\w:-]+)\b[^>]*>/g)) {
+        if (closing) {
+            if (stack.pop() !== name) return false;
+        } else if (!tag.endsWith('/>')) stack.push(name);
+    }
+    return stack.length === 0;
+}
 
 /* ── 1. every family in the brief resolves to a real brand mark ──── */
 const FAMILIES = [
@@ -56,17 +63,11 @@ for (const [model, expectedKey] of FAMILIES) {
     ok(svg !== generic, `${model} does not fall back to the generic chip`);
     ok(svg.includes(`rt-prov-${expectedKey}`), `${model} resolves to the ${expectedKey} glyph`);
     ok(svg.startsWith('<svg') && svg.endsWith('</svg>'), `${model} icon is a complete inline svg`);
-    svgSamples.push(svg);
+    ok(balancedSvg(svg), model + ' SVG tags match');
     if (byKey.has(expectedKey) && byKey.get(expectedKey) !== svg) failures.push(`${expectedKey} renders two different glyphs`);
     byKey.set(expectedKey, svg);
 }
 
-if (process.platform === 'win32') {
-    const parsed = spawnSync('powershell.exe', ['-NoProfile','-NonInteractive','-Command',
-        '$ErrorActionPreference="Stop"; $xml=[xml][Console]::In.ReadToEnd(); if ($xml.root.svg.Count -ne '+svgSamples.length+') {exit 1}'],
-        { input: '<root>'+svgSamples.join('')+'</root>', encoding: 'utf8' });
-    ok(parsed.status === 0, 'SVG XML parses: '+(parsed.stderr || ''));
-}
 
 /* distinct keys must render distinct glyphs — no two brands sharing a path */
 {

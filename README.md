@@ -15,11 +15,11 @@
 > We have no website, registered domain, social media accounts, or GitHub organization under the RustyTavern name. Other projects using the same name are unaffiliated with us.
 
 <p align="center">
-  <strong>Download RustyTavern 1.1.4</strong><br>
-  <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-windows-x64.zip">Windows (x64)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-macos-arm64.zip">macOS (Apple Silicon)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-macos-x64.zip">macOS (Intel)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.4/RustyTavern-1.1.4-linux-x64.zip">Linux (x64)</a>
+  <strong>Download RustyTavern 1.1.5</strong><br>
+  <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-windows-x64.zip">Windows (x64)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-macos-arm64.zip">macOS (Apple Silicon)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-macos-x64.zip">macOS (Intel)</a>
+  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-linux-x64.zip">Linux (x64)</a>
 </p>
 
 <p align="center">
@@ -33,7 +33,13 @@
 
 *The Thirteenth Bell is a fictional scene. [View the static preview](docs/showcase/themes-still.png).*
 
-> The showcase covers RustyTavern 1.1.4. See the [release notes](https://github.com/0xSAW/RustyTavern/releases/tag/1.1.4) for the changes since 1.1.3.
+> The screenshots show 1.1.4. Read the [1.1.5 release notes](https://github.com/0xSAW/RustyTavern/releases/tag/1.1.5) for the latest changes.
+
+### New in 1.1.5
+
+Choose **Drop**, **Wood**, **Crystal**, **Bubbles**, **Velvet** or **Feather** under **Completion Sound**. Select **Test** to hear a preview or **Upload** to use your own audio. New profiles start with Velvet. If your profile is muted, select a sound to enable notifications.
+
+On Windows, RustyTavern now uses native dialogs for folder selection and profile export, and the system speech engine for local voice playback.
 
 ## What makes RustyTavern different
 
@@ -94,6 +100,8 @@ cargo build --release --locked -p st-desktop -p st-server
 ```
 
 Open `target/release/st-desktop.exe`. The desktop app uses Rust, Tauri, and local ES modules. Node.js is optional for development tests.
+
+For distribution, use the Release workflow. It remaps local source and toolchain paths in the compiled binaries.
 
 </details>
 

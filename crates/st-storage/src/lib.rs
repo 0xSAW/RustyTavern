@@ -440,7 +440,7 @@ fn default_tts_rate() -> f32 {
 }
 
 fn default_notif_sound() -> String {
-    "none".to_string()
+    "velvet".to_string()
 }
 
 fn default_notif_vol() -> u8 {
