@@ -6,7 +6,7 @@ each within the 2 KB path budget).
 ## Lobe Icons (MIT)
 
 Source: https://github.com/lobehub/lobe-icons — package `@lobehub/icons-static-svg@1.107.0` (fetched from jsDelivr on 2026-12-25).
-License: MIT (https://github.com/lobehub/lobe-icons/blob/master/LICENSE). Copyright (c) LobeHub.
+License: MIT (https://github.com/lobehub/lobe-icons/blob/master/LICENSE). Copyright (c) 2023 LobeHub.
 Brand marks remain the trademarks of their owners; they are used only to identify the model/provider.
 Path data is minified with SVGO (float precision 2, or 1/0 where noted) to keep the payload small.
 
@@ -71,3 +71,27 @@ letter tiles, no generic chip.
 SillyTavern (AGPL-3.0) ships a comparable provider set in `public/img/`; its SVGs are large Inkscape exports
 (2–6 KB each, several with embedded metadata), so they were reviewed but not copied. The compact Lobe Icons
 paths above cover the same brands (and the model families SillyTavern does not ship).
+
+## Lobe Icons license text
+
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

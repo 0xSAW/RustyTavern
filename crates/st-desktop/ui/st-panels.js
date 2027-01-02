@@ -1,3 +1,6 @@
+import { apiVoices, voiceFor, selectEngine, selectVoice } from './speech.js';
+import { positionWindow, forgetWindow } from './floating.js';
+import { bindRanges, syncRange } from './ranges.js';
 import {setupLibrary, refreshLibrary, filterBooks, bookActions, openLibraryPage} from './library.js';
 import { bindBrowserMode } from './browser-mode.js';
 import {withHistory,bindRecent,withoutRecent} from './recent.js';
@@ -339,6 +342,7 @@ export async function refreshPresetDropdowns() {
 function setVal(id, v) {
     const el = document.getElementById(id);
     if (el) el.value = v ?? '';
+    if (el?.type === 'range') syncRange(el);
 }
 function setChk(id, v) {
     const el = document.getElementById(id);
@@ -1060,10 +1064,6 @@ export function syncPanelsFromState() {
         const blur = Number(prefs.bg_blur ?? 0);
         setVal('rt-opt-bg-dim', String(dim));
         setVal('rt-opt-bg-blur', String(blur));
-        const dimLbl = document.getElementById('rt-opt-bg-dim-val');
-        const blurLbl = document.getElementById('rt-opt-bg-blur-val');
-        if (dimLbl) dimLbl.textContent = `${dim}%`;
-        if (blurLbl) blurLbl.textContent = `${blur} px`;
 
         setChk('rt-opt-feat-attach', prefs.enable_attach_image !== false);
         setChk('rt-opt-feat-imggen', prefs.enable_image_gen !== false);
@@ -1076,11 +1076,8 @@ export function syncPanelsFromState() {
         setVal('rt-opt-tts-provider', ttsProv);
         setVal('rt-opt-tts-endpoint', prefs.tts_endpoint || '');
         refreshTtsVoiceOptions?.();
-        setVal('rt-opt-tts-voice', prefs.tts_voice ?? '');
         const rate = Number(prefs.tts_rate ?? 1.0);
         setVal('rt-opt-tts-rate', String(rate));
-        const rateLbl = document.getElementById('rt-opt-tts-rate-val');
-        if (rateLbl) rateLbl.textContent = `${rate.toFixed(2)}x`;
         setChk('rt-opt-tts-auto', Boolean(prefs.tts_auto_play));
         document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', ttsProv !== 'api');
 
@@ -1088,8 +1085,6 @@ export function syncPanelsFromState() {
         populateNotificationSoundSelect(prefs.notification_sound);
         const vol = Number(prefs.notification_volume ?? 80);
         setVal('rt-opt-notify-vol', String(vol));
-        const volValEl = document.getElementById('rt-opt-notify-vol-val');
-        if (volValEl) volValEl.textContent = `${vol}%`;
         const staticBtn = document.getElementById('ccm-opt-dc-static');
         if (staticBtn) {
             const hex = prefs.dialogue_static_color || '#e18a24';
@@ -1104,8 +1099,6 @@ export function syncPanelsFromState() {
         }
         const ghostOp = Math.max(5, Math.min(75, Number(prefs.memory_ghost_opacity ?? 14)));
         setVal('rt-opt-mem-opacity', String(ghostOp));
-        const memOpLbl = document.getElementById('rt-opt-mem-opacity-val');
-        if (memOpLbl) memOpLbl.textContent = `${ghostOp}%`;
         document.documentElement.style.setProperty('--rt-qm-ghost-opacity', (ghostOp / 100).toFixed(2));
     }
     syncChatCompletionLock();
@@ -2402,6 +2395,20 @@ export function initStPanels(depObj) {
         document.getElementById('rt-no-settings').hidden=matches>0;
         settingsPanel.querySelector('.rt-set-main').scrollTop=0;
     }
+    bindRanges(settingsPanel);
+    for (const link of document.querySelectorAll('[data-settings-target]')) {
+        if (link.dataset.icon) link.innerHTML = glyph(link.dataset.icon);
+        link.onclick = async () => {
+            if (!settingsPanel.classList.contains('openDrawer')) await toggleDrawer(settingsPanel.id);
+            const target = document.getElementById(link.dataset.settingsTarget);
+            category = target.closest('.rt-set-pane').dataset.setPane;
+            searchSettings.value = '';
+            showCategory();
+            settingsPanel.querySelector('.rt-set-nav-btn.active').scrollIntoView({block:'nearest',inline:'nearest'});
+            target.focus({preventScroll:true});
+            target.closest('.rt-set-card').scrollIntoView({block:'start'});
+        };
+    }
     searchSettings.oninput=showCategory;
     for(const btn of categories){
         if (btn.dataset.icon) btn.insertAdjacentHTML('afterbegin',glyph(btn.dataset.icon));
@@ -2496,19 +2503,15 @@ export function initStPanels(depObj) {
 
     // Background Filters (Dim + Blur)
     const dimRange = document.getElementById('rt-opt-bg-dim');
-    const dimLbl = document.getElementById('rt-opt-bg-dim-val');
     dimRange?.addEventListener('input', () => {
         const v = Number(dimRange.value) || 0;
-        if (dimLbl) dimLbl.textContent = `${v}%`;
         deps.getPrefs().bg_dim = v;
         deps.applyBackgroundFilters?.();
     });
     dimRange?.addEventListener('change', () => deps.saveUiState());
     const blurRange = document.getElementById('rt-opt-bg-blur');
-    const blurLbl = document.getElementById('rt-opt-bg-blur-val');
     blurRange?.addEventListener('input', () => {
         const v = Number(blurRange.value) || 0;
-        if (blurLbl) blurLbl.textContent = `${v} px`;
         deps.getPrefs().bg_blur = v;
         deps.applyBackgroundFilters?.();
     });
@@ -2525,7 +2528,7 @@ export function initStPanels(depObj) {
     // Feature Visibility Toggles
     document.getElementById('rt-opt-feat-attach')?.addEventListener('change', (e) => { deps.getPrefs().enable_attach_image = e.target.checked; saveAndApply(); });
     document.getElementById('rt-opt-feat-imggen')?.addEventListener('change', (e) => { deps.getPrefs().enable_image_gen = e.target.checked; saveAndApply(); });
-    document.getElementById('rt-opt-feat-tts')?.addEventListener('change', (e) => { deps.getPrefs().enable_tts = e.target.checked; saveAndApply(); });
+    document.getElementById('rt-opt-feat-tts')?.addEventListener('change', (e) => { deps.getPrefs().enable_tts = e.target.checked; if (!e.target.checked) deps.stopAllTtsPlayback?.(); saveAndApply(); });
     document.getElementById('rt-opt-auto-turns')?.addEventListener('change', (e) => {
         const val = Math.max(1, Math.min(100, parseInt(e.target.value, 10) || 5));
         e.target.value = String(val);
@@ -2551,10 +2554,9 @@ export function initStPanels(depObj) {
         if (!sel) return;
         const prefs = deps.getPrefs?.() || {};
         const mode = document.getElementById('rt-opt-tts-provider')?.value || prefs.tts_provider || 'browser';
-        const curVoice = String(prefs.tts_voice || '');
+        const curVoice = voiceFor(prefs, mode);
 
         if (mode === 'api') {
-            const apiVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
             sel.innerHTML = apiVoices
                 .map(v => `<option value="${deps.esc(v)}">${deps.esc(v)}</option>`)
                 .join('');
@@ -2596,19 +2598,15 @@ export function initStPanels(depObj) {
         window.speechSynthesis.onvoiceschanged = populateTtsVoices;
     }
     document.getElementById('rt-opt-tts-provider')?.addEventListener('change', (e) => {
-        deps.getPrefs().tts_provider = e.target.value;
+        deps.stopAllTtsPlayback?.();
+        selectEngine(deps.getPrefs(), e.target.value);
         document.getElementById('rt-tts-ep-row')?.classList.toggle('hidden', e.target.value !== 'api');
         populateTtsVoices();
         deps.saveUiState();
     });
     document.getElementById('rt-opt-tts-endpoint')?.addEventListener('change', (e) => { deps.getPrefs().tts_endpoint = e.target.value.trim(); deps.saveUiState(); });
-    document.getElementById('rt-opt-tts-voice')?.addEventListener('change', (e) => { deps.getPrefs().tts_voice = e.target.value.trim(); deps.saveUiState(); });
+    document.getElementById('rt-opt-tts-voice')?.addEventListener('change', (e) => { selectVoice(deps.getPrefs(), e.target.value.trim()); deps.saveUiState(); });
     const ttsRateRange = document.getElementById('rt-opt-tts-rate');
-    const ttsRateLbl = document.getElementById('rt-opt-tts-rate-val');
-    ttsRateRange?.addEventListener('input', () => {
-        const v = Number(ttsRateRange.value) || 1;
-        if (ttsRateLbl) ttsRateLbl.textContent = `${v.toFixed(2)}x`;
-    });
     ttsRateRange?.addEventListener('change', () => {
         deps.getPrefs().tts_rate = Number(ttsRateRange.value) || 1.0;
         deps.saveUiState();
@@ -2672,10 +2670,8 @@ export function initStPanels(depObj) {
     });
 
     const memOpRange = document.getElementById('rt-opt-mem-opacity');
-    const memOpLbl = document.getElementById('rt-opt-mem-opacity-val');
     memOpRange?.addEventListener('input', () => {
         const v = Math.max(5, Math.min(75, Number(memOpRange.value) || 14));
-        if (memOpLbl) memOpLbl.textContent = `${v}%`;
         deps.getPrefs().memory_ghost_opacity = v;
         document.documentElement.style.setProperty('--rt-qm-ghost-opacity', (v / 100).toFixed(2));
     });
@@ -2690,10 +2686,6 @@ export function initStPanels(depObj) {
         playNotificationSound(e.target.value, deps.getPrefs().notification_volume ?? 80);
     });
     const volRange = document.getElementById('rt-opt-notify-vol');
-    const volLbl = document.getElementById('rt-opt-notify-vol-val');
-    volRange?.addEventListener('input', () => {
-        if (volLbl) volLbl.textContent = `${volRange.value}%`;
-    });
     volRange?.addEventListener('change', () => {
         deps.getPrefs().notification_volume = Number(volRange.value) || 0;
         deps.saveUiState();
@@ -3204,8 +3196,7 @@ function initDraggableModals() {
         const resetBtn = modal.querySelector('.rt-drawer-reset-pos');
         const setDraggedPos = (x, y) => {
             modal.classList.add('rt-is-dragged');
-            modal.style.setProperty('left', `${Math.round(x)}px`, 'important');
-            modal.style.setProperty('top', `${Math.round(y)}px`, 'important');
+            positionWindow(modal, x, y);
             modal.style.setProperty('right', 'auto', 'important');
             modal.style.setProperty('bottom', 'auto', 'important');
             modal.style.setProperty('margin', '0', 'important');
@@ -3213,8 +3204,7 @@ function initDraggableModals() {
 
         const resetPos = () => {
             modal.classList.remove('rt-is-dragged');
-            modal.style.removeProperty('left');
-            modal.style.removeProperty('top');
+            forgetWindow(modal);
             modal.style.removeProperty('right');
             modal.style.removeProperty('bottom');
             modal.style.removeProperty('margin');
@@ -3232,14 +3222,7 @@ function initDraggableModals() {
             const raw = localStorage.getItem(`rt_pos_${modal.id}`);
             if (raw) {
                 const pos = JSON.parse(raw);
-                if (typeof pos.x === 'number' && typeof pos.y === 'number') {
-                    const maxX = Math.max(12, window.innerWidth - 140);
-                    const maxY = Math.max(12, window.innerHeight - 64);
-                    setDraggedPos(
-                        Math.min(Math.max(12, pos.x), maxX),
-                        Math.min(Math.max(12, pos.y), maxY),
-                    );
-                }
+                if (Number.isFinite(pos?.x) && Number.isFinite(pos?.y)) setDraggedPos(pos.x, pos.y);
             }
         } catch { /* ignore */ }
 
@@ -3251,7 +3234,8 @@ function initDraggableModals() {
         let initialTop = 0;
 
         const onPointerDown = (e) => {
-            if (e.button !== 0) return;
+            if (e.button !== 0 || (window.rtBrowserClient &&
+                matchMedia('(max-width:760px), (max-height:500px) and (pointer:coarse)').matches)) return;
             // Ignore clicks directly on interactive buttons/inputs inside handle
             if (e.target.closest('button, input, select, textarea, a, .ccm-pill')) return;
             isDragging = true;
@@ -3278,14 +3262,7 @@ function initDraggableModals() {
             const dx = e.clientX - startX;
             const dy = e.clientY - startY;
 
-            const modalW = modal.offsetWidth || 640;
-            const maxX = Math.max(12, window.innerWidth - Math.min(modalW, window.innerWidth - 24) - 12);
-            const maxY = Math.max(12, window.innerHeight - 64);
-
-            const nextX = Math.min(Math.max(12, initialLeft + dx), maxX);
-            const nextY = Math.min(Math.max(12, initialTop + dy), maxY);
-
-            setDraggedPos(nextX, nextY);
+            setDraggedPos(initialLeft + dx, initialTop + dy);
         };
 
         const onPointerUp = () => {

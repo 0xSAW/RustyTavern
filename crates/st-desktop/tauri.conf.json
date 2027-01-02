@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "RustyTavern",
-  "version": "1.1.5",
+  "version": "1.1.6",
   "identifier": "io.rustytavern.app",
   "build": {
     "frontendDist": "./ui"
@@ -13,8 +13,8 @@
         "title": "RustyTavern",
         "width": 1240,
         "height": 820,
-        "minWidth": 820,
-        "minHeight": 560,
+        "minWidth": 640,
+        "minHeight": 420,
         "resizable": true
       }
     ],

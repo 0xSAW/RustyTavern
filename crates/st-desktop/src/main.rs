@@ -4699,70 +4699,58 @@ async fn list_system_tts_voices() -> Result<Vec<SystemTtsVoice>, String> {
     }
 }
 
-#[derive(Clone, Serialize)]
-struct TtsStateEvent {
-    playing: bool,
-}
-
 #[tauri::command]
 fn is_system_tts_playing(state: State<AppState>) -> Result<bool, String> {
     Ok(state.speech.lock().map_err(map_err)?.is_some())
 }
 
 #[tauri::command]
-fn stop_system_tts(app: AppHandle, state: State<AppState>) -> Result<(), String> {
-    let mut current = state.speech.lock().map_err(map_err)?;
-    *current = None;
-    let _ = app.emit("tts-state", TtsStateEvent { playing: false });
+fn stop_system_tts(state: State<AppState>) -> Result<(), String> {
+    *state.speech.lock().map_err(map_err)? = None;
     Ok(())
 }
 
+// Completion belongs to the invoking request. A cancelled worker cannot clear
+// the next voice or send a late "stopped" event to a different player.
 #[tauri::command]
-fn speak_system_tts(
-    app: AppHandle,
-    state: State<AppState>,
+async fn speak_system_tts(
+    state: State<'_, AppState>,
     text: String,
     voice: Option<String>,
     rate: Option<f32>,
 ) -> Result<(), String> {
-    stop_system_tts(app.clone(), state.clone())?;
-    let clean = text.trim();
-    if clean.is_empty() {
-        return Ok(());
-    }
     #[cfg(target_os = "windows")]
     {
         let speech = state.speech.clone();
         let id = Arc::new(());
-        let text = clean.to_owned();
-        let mut current = state.speech.lock().map_err(map_err)?;
-        *current = Some(id.clone());
-        let handle = app.clone();
-        let worker = std::thread::Builder::new().spawn(move || {
-            let matches = |other: &Arc<()>| Arc::ptr_eq(other, &id);
-            let active = || speech.lock().is_ok_and(|s| s.as_ref().is_some_and(matches));
-            if let Err(error) = native::speak(&text, voice.as_deref(), rate.unwrap_or(1.0), active)
-            {
-                eprintln!("System speech failed: {error}");
-            }
-            if let Ok(mut current) = speech.lock()
-                && current.as_ref().is_some_and(matches)
-            {
-                *current = None;
-                let _ = handle.emit("tts-state", TtsStateEvent { playing: false });
-            }
-        });
-        if let Err(error) = worker {
+        *speech.lock().map_err(map_err)? = Some(id.clone());
+        let worker_id = id.clone();
+        let current = speech.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let active = || {
+                current.lock().is_ok_and(|s| {
+                    s.as_ref()
+                        .is_some_and(|other| Arc::ptr_eq(other, &worker_id))
+                })
+            };
+            native::speak(text.trim(), voice.as_deref(), rate.unwrap_or(1.0), active)
+                .map_err(map_err)
+        })
+        .await;
+        let mut current = speech.lock().map_err(map_err)?;
+        if current
+            .as_ref()
+            .is_some_and(|other| Arc::ptr_eq(other, &id))
+        {
             *current = None;
-            return Err(map_err(error));
         }
-        let _ = app.emit("tts-state", TtsStateEvent { playing: true });
+        result.map_err(map_err)?
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (voice, rate, app);
+        let _ = (state, text, voice, rate);
+        Err("No system speech voice is available. Check your device's voice settings.".into())
     }
-    Ok(())
 }
 
 #[tauri::command]
@@ -4917,6 +4905,23 @@ fn main() {
             if smoke {
                 use tauri::Listener;
                 let handle = app.handle().clone();
+                let layout = std::env::args().any(|arg| arg == "--check-layout");
+                if layout {
+                    let resize = handle.clone();
+                    app.listen("rt-test-resize", move |event| {
+                        if let Some(win) = resize.get_webview_window("main")
+                            && let Ok([width, height]) =
+                                serde_json::from_str::<[u32; 2]>(event.payload())
+                        {
+                            let _ = win.set_size(tauri::LogicalSize::new(width, height));
+                        }
+                    });
+                    let done = handle.clone();
+                    app.once("rt-layout-result", move |event| {
+                        eprintln!("Layout check {}", event.payload());
+                        done.exit(if event.payload() == "\"PASS\"" { 0 } else { 3 });
+                    });
+                }
                 let mobile = std::env::args().any(|arg| arg == "--check-mobile");
                 let mut config = app.config().app.windows[0].clone();
                 if mobile {
@@ -4953,7 +4958,11 @@ fn main() {
                 }
                 app.once("rt-ui-ready", move |_| {
                     eprintln!("[RustyTavern] UI ready");
-                    if mobile {
+                    if layout {
+                        if let Some(win) = handle.get_webview_window("main") {
+                            let _ = win.eval(include_str!("../tests/layout-check.js"));
+                        }
+                    } else if mobile {
                         if let Some(win) = handle.get_webview_window("main") {
                             let _ = win.eval(include_str!("../tests/mobile-check.js"));
                         }

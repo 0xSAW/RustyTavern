@@ -15,11 +15,8 @@
 > We have no website, registered domain, social media accounts, or GitHub organization under the RustyTavern name. Other projects using the same name are unaffiliated with us.
 
 <p align="center">
-  <strong>Download RustyTavern 1.1.5</strong><br>
-  <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-windows-x64.zip">Windows (x64)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-macos-arm64.zip">macOS (Apple Silicon)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-macos-x64.zip">macOS (Intel)</a>
-  &nbsp; · &nbsp; <a href="https://github.com/0xSAW/RustyTavern/releases/download/1.1.5/RustyTavern-1.1.5-linux-x64.zip">Linux (x64)</a>
+  <a href="https://github.com/0xSAW/RustyTavern/releases"><strong>Download RustyTavern</strong></a><br>
+  Windows x64 &nbsp; · &nbsp; macOS Apple Silicon and Intel &nbsp; · &nbsp; Linux x64
 </p>
 
 <p align="center">
@@ -32,14 +29,6 @@
 ![The same RustyTavern conversation cycling through 11 built-in themes, from Midnight to Daylight](docs/showcase/themes.webp)
 
 *The Thirteenth Bell is a fictional scene. [View the static preview](docs/showcase/themes-still.png).*
-
-> The screenshots show 1.1.4. Read the [1.1.5 release notes](https://github.com/0xSAW/RustyTavern/releases/tag/1.1.5) for the latest changes.
-
-### New in 1.1.5
-
-Choose **Drop**, **Wood**, **Crystal**, **Bubbles**, **Velvet** or **Feather** under **Completion Sound**. Select **Test** to hear a preview or **Upload** to use your own audio. New profiles start with Velvet. If your profile is muted, select a sound to enable notifications.
-
-On Windows, RustyTavern now uses native dialogs for folder selection and profile export, and the system speech engine for local voice playback.
 
 ## What makes RustyTavern different
 
@@ -64,6 +53,8 @@ Archive finished sessions, rate your favorites, and choose which chapters to rev
 ![Archive showing illustrated story covers, star ratings, session counts and restore controls](docs/showcase/archive.png)
 
 ## Your roleplay workspace
+
+In **Settings → Accessibility**, choose a reading layout, configure dictation and find read-aloud controls. Open **Font size & bubbles** to adjust interface text, chat text and bubble size independently under **Appearance**. On Mac, focus the message field and use your system Dictation shortcut. Turn on **Review before sending** to use Enter for new lines and ⌘ + Enter to send.
 
 - **Characters, Personas & group chats.** Import compatible character cards, create a Persona for yourself, and choose who speaks next in a group scene.
 - **Library & writing controls.** Organize lorebooks, tune keyword matching and context budgets, and adjust narrative style, Anti-Parrot and Anti-Slop.
@@ -111,10 +102,14 @@ RustyTavern is an independent, open-source project with its own Rust and Tauri c
 
 [Report an issue](https://github.com/0xSAW/RustyTavern/issues) with the app version, operating system, and steps to reproduce it. Please use a fictional example and remove private chats, cards, and API keys.
 
+## License
+
+RustyTavern and its six original notification sounds are distributed under the [GNU Affero General Public License, version 3 or later](LICENSE). See [Third-party notices](THIRD_PARTY.md) for component licenses, sound origins and attribution. The [dependency inventory](THIRD_PARTY_LICENSES.txt) includes license texts for offline use.
+
 ## Credits
 
-- **[SillyTavern](https://github.com/SillyTavern/SillyTavern)** and its contributors inspired RustyTavern's roleplay workflow. RustyTavern versions through 1.1.4 included the Message Alert sound from [SillyTavern's message.mp3](https://github.com/SillyTavern/SillyTavern/blob/ee4bd4fd7bcafc58e35bbad0df2af8b8498859e4/public/sounds/message.mp3).
-- **[Quren (Supker)](https://github.com/Supker)** wrote the notification sound code for [ST-Copilot](https://github.com/Supker/ST-Copilot), credited to QQ-Corporation. RustyTavern versions through 1.1.4 adapted its [Web Audio code](https://github.com/Supker/ST-Copilot/blob/7ec8de6c7a395a7866a2ed73c9759061e2403d1a/index.js#L7027-L7081) for Chime, Bell, Soft Ping, Digital Blip, and Pop.
+- **[SillyTavern](https://github.com/SillyTavern/SillyTavern)** and its contributors inspired RustyTavern's roleplay workflow. Earlier RustyTavern builds included the Message Alert sound from [SillyTavern's message.mp3](https://github.com/SillyTavern/SillyTavern/blob/ee4bd4fd7bcafc58e35bbad0df2af8b8498859e4/public/sounds/message.mp3).
+- **[Quren (Supker)](https://github.com/Supker)** wrote the notification sound code for [ST-Copilot](https://github.com/Supker/ST-Copilot), credited to QQ-Corporation. Earlier RustyTavern builds adapted its [Web Audio code](https://github.com/Supker/ST-Copilot/blob/7ec8de6c7a395a7866a2ed73c9759061e2403d1a/index.js#L7027-L7081) for Chime, Bell, Soft Ping, Digital Blip, and Pop.
 - **XanadusWorks** inspired the dialogue highlighting feature with its SillyTavern extension. [SillyTavern Dialogue Colorizer](https://github.com/XanadusWorks/SillyTavern-Dialogue-Colorizer)
 - **dptgreg, Leovarian, Ryah, and the Freaky Frankenstein community** created the preset series whose 5.4 Internal States prompts informed RustyTavern's Anti-Parrot and Anti-Slop writing controls. [Preset archive](https://rentry.org/freaky-frankenstein-presets#freaky-frankenstein-54-internal-states) · [Project history](https://www.reddit.com/r/SillyTavernAI/comments/1yfwnwm/freaky_frankenstein_a_community_built_preset_new/)
 - **LobeHub** provides model and provider icons through Lobe Icons. [Icon credits and licenses](crates/st-desktop/ui/model-icons/CREDITS.md)

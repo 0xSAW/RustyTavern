@@ -24,6 +24,7 @@
   <link rel="stylesheet" href="connections.css" />
   <link rel="stylesheet" href="archive.css" />
   <link rel="stylesheet" href="workspace.css" />
+  <link rel="stylesheet" href="responsive.css" />
   <link rel="stylesheet" href="mobile.css" />
 </head>
 <body class="ccm-sidebar-nav ccm-rework-menu ccm-clean-ui">
@@ -864,6 +865,7 @@
         </div>
         <span class="ccm-pill" id="bg-count-pill">0</span>
         <button type="button" class="ccm-ibtn rt-drawer-reset-pos" title="Reset window position">⟲</button>
+        <button type="button" class="ccm-ibtn" data-icon="brush" data-settings-target="rt-opt-bg-dim" title="Customize background" aria-label="Customize background"></button>
         <button type="button" class="ccm-ibtn rt-drawer-close" title="Close">✕</button>
       </div>
       <div class="rt-drawer-body">
@@ -892,10 +894,11 @@
       <div class="rt-settings-shell">
         <nav class="rt-set-nav" aria-label="Settings categories">
           <input type="search" id="rt-settings-search" placeholder="Search settings" aria-label="Search settings">
-          <button type="button" class="rt-set-nav-btn active" data-set-tab="ai" data-icon="edit"><span>Writing</span></button>
+          <button type="button" class="rt-set-nav-btn active" data-set-tab="ai" data-icon="edit"><span>Prompting</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="context" data-icon="fork"><span>Models & context</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="tools" data-icon="chat"><span>Chat & reading</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="visuals" data-icon="theme"><span>Appearance</span></button>
+          <button type="button" class="rt-set-nav-btn" data-set-tab="access" data-icon="accessibility"><span>Accessibility</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="ui" data-icon="grid"><span>Workspace</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="audio" data-icon="audio"><span>Sound & voice</span></button>
           <button type="button" class="rt-set-nav-btn" data-set-tab="system" data-icon="user"><span>Profiles</span></button>
@@ -905,7 +908,7 @@
         <div class="rt-set-main">
           <p id="rt-no-settings" hidden>No matching settings</p>
           <div class="rt-set-pane active" data-set-pane="ai">
-            <h2>Writing</h2>
+            <h2>Prompting</h2>
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Narrative direction</div>
               <label class="ccm-form-label">Base Guidance Profile
@@ -918,7 +921,7 @@
               <div class="ccm-ext-row"><label for="rt-anti-slop">Anti-Slop</label><label class="rt-switch"><input type="checkbox" id="rt-anti-slop" checked><span class="rt-switch-track"></span></label></div>
               <label class="ccm-form-label">Narrative Style
                 <select id="rt-style" class="ccm-field-input">
-                  <option value="">Use preset unchanged</option>
+                  <option value="">Default</option>
                   <option value="natural">Natural</option><option value="literary">Literary</option>
                   <option value="cinematic">Cinematic</option><option value="psychological">Psychological</option>
                   <option value="dialogue">Dialogue</option><option value="slow">Slow burn</option>
@@ -989,10 +992,6 @@
                 <label for="rt-opt-side-characters">Side Characters<small class="rt-set-hint">Show private character entries next to Notes in chat.</small></label>
                 <label class="rt-switch"><input type="checkbox" id="rt-opt-side-characters" checked /><span class="rt-switch-track"></span></label>
               </div>
-              <div class="ccm-ext-row">
-                <label for="rt-opt-feat-tts">Chat Bubble TTS Button</label>
-                <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-tts" checked /><span class="rt-switch-track"></span></label>
-              </div>
             </div>
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Dialogue Colorizer</div>
@@ -1023,24 +1022,41 @@
                 <label for="rt-opt-hl-color">Text Highlight Color</label>
                 <button type="button" id="rt-opt-hl-color" class="ccm-dc-swatch" title="Pick highlight background color"></button>
               </div>
-              <div class="rt-slider-row">
-                <div class="rt-slider-head"><span>Quick-Memories Ghost Opacity</span><span id="rt-opt-mem-opacity-val" class="ccm-muted">14%</span></div>
-                <div class="rt-slider-ctrl">
-                  <input type="range" id="rt-opt-mem-opacity" min="5" max="75" step="1" value="14" />
-                </div>
+              <div class="rt-setting-range">
+                <label for="rt-opt-mem-opacity">Quick Memories opacity</label>
+                <input type="range" id="rt-opt-mem-opacity" min="5" max="75" step="1" value="14" />
+                <span class="rt-range-number"><input type="number" id="rt-opt-mem-opacity-number" aria-label="Quick Memories opacity (%)" /><span>%</span></span>
               </div>
             </div>
           </div>
           <div class="rt-set-pane" data-set-pane="visuals">
             <h2>Appearance</h2>
+            <section class="rt-panel-section rt-set-card" id="rt-sizes" aria-labelledby="rt-size-title">
+              <div class="rt-size-heading">
+                <h3 id="rt-size-title" class="rt-section-title">Text &amp; bubbles</h3>
+                <button type="button" id="rt-reset-sizes" title="reset font size to 100%" aria-label="Reset font and bubble sizes to 100%">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/></svg>
+                </button>
+              </div>
+              <div class="rt-setting-range">
+                <label for="interface_scale">Interface font size</label>
+                <input type="range" id="interface_scale" min="85" max="200" step="1" value="100" />
+                <span class="rt-range-number"><input type="number" id="interface_scale-number" aria-label="Interface font size (%)" /><span>%</span></span>
+              </div>
+              <div class="rt-setting-range">
+                <label for="chat_scale">Chat font size</label>
+                <input type="range" id="chat_scale" min="85" max="250" step="1" value="100" />
+                <span class="rt-range-number"><input type="number" id="chat_scale-number" aria-label="Chat font size (%)" /><span>%</span></span>
+              </div>
+              <div class="rt-setting-range">
+                <label for="bubble_scale">Message bubble size</label>
+                <input type="range" id="bubble_scale" min="65" max="150" step="1" value="100" />
+                <span class="rt-range-number"><input type="number" id="bubble_scale-number" aria-label="Message bubble size (%)" /><span>%</span></span>
+              </div>
+              <div class="rt-size-preview" aria-hidden="true">A lantern glows by the door.</div>
+            </section>
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Appearance</div>
-              <div class="ccm-ext-row">
-                <label for="rt-reading">Reading layout<small class="rt-set-hint">Ctrl+K opens commands and message search.</small></label>
-                <select id="rt-reading" class="ccm-field-input">
-                  <option value="standard">Standard</option><option value="immersive">Immersive</option><option value="advanced">Advanced</option>
-                </select>
-              </div>
               <div class="ccm-ext-row">
                 <label for="rt-opt-theme">Colour Scheme
                   <small class="rt-set-hint">Changes surfaces, text, borders and accents across the whole app.</small>
@@ -1060,22 +1076,50 @@
             </div>
             <div class="rt-panel-section rt-set-card">
               <div class="rt-section-title">Background Appearance</div>
-              <div class="rt-slider-row">
-                <div class="rt-slider-head"><span>Background Dim / Darken</span><span id="rt-opt-bg-dim-val" class="ccm-muted">35%</span></div>
-                <div class="rt-slider-ctrl">
-                  <input type="range" id="rt-opt-bg-dim" min="0" max="90" step="1" value="35" />
-                </div>
+              <div class="rt-setting-range">
+                <label for="rt-opt-bg-dim">Background dimming</label>
+                <input type="range" id="rt-opt-bg-dim" min="0" max="90" step="1" value="35" />
+                <span class="rt-range-number"><input type="number" id="rt-opt-bg-dim-number" aria-label="Background dimming (%)" /><span>%</span></span>
               </div>
-              <div class="rt-slider-row">
-                <div class="rt-slider-head"><span>Background Blur</span><span id="rt-opt-bg-blur-val" class="ccm-muted">0 px</span></div>
-                <div class="rt-slider-ctrl">
-                  <input type="range" id="rt-opt-bg-blur" min="0" max="24" step="1" value="0" />
-                </div>
+              <div class="rt-setting-range">
+                <label for="rt-opt-bg-blur">Background blur</label>
+                <input type="range" id="rt-opt-bg-blur" min="0" max="24" step="1" value="0" />
+                <span class="rt-range-number"><input type="number" id="rt-opt-bg-blur-number" aria-label="Background blur (px)" /><span>px</span></span>
               </div>
               <div class="ccm-ext-actions">
                 <button type="button" id="rt-opt-bg-reset-filters" class="ccm-btn-sm">Reset Filters</button>
               </div>
             </div>
+          </div>
+          <div class="rt-set-pane" data-set-pane="access">
+            <h2>Accessibility</h2>
+            <section class="rt-panel-section rt-set-card">
+              <h3 class="rt-section-title">Reading</h3>
+              <button type="button" class="rt-settings-link" data-settings-target="interface_scale">Font size &amp; bubbles <span>Appearance →</span></button>
+              <div class="ccm-ext-row">
+                <label for="rt-reading">Reading layout</label>
+                <select id="rt-reading" aria-describedby="rt-reading-help" class="ccm-field-input">
+                  <option value="standard">Standard</option><option value="immersive">Immersive</option><option value="advanced">Advanced</option>
+                </select>
+              </div>
+              <small class="rt-set-hint" id="rt-reading-help" aria-live="polite"></small>
+
+            </section>
+            <section class="rt-panel-section rt-set-card">
+              <h3 class="rt-section-title">Dictation &amp; typing</h3>
+              <label class="rt-review-option"><input id="review_before_send" type="checkbox" /> Review before sending</label>
+              <small class="rt-set-hint">With this on, Enter adds a line. Use Send or ⌘/Ctrl + Enter to send your message.</small>
+              <small class="rt-set-hint">On Mac, enable Dictation in System Settings → Keyboard. Click a text field and use your Mac’s Dictation shortcut. Your words appear at the cursor.</small>
+            </section>
+            <section class="rt-panel-section rt-set-card">
+              <h3 class="rt-section-title">Read aloud</h3>
+              <div class="ccm-ext-row">
+                <label for="rt-opt-feat-tts">Chat Bubble TTS Button</label>
+                <label class="rt-switch"><input type="checkbox" id="rt-opt-feat-tts" checked /><span class="rt-switch-track"></span></label>
+              </div>
+
+              <button type="button" class="rt-settings-link" data-settings-target="rt-opt-tts-provider">Voice &amp; speech rate <span>Sound &amp; voice →</span></button>
+            </section>
           </div>
           <div class="rt-set-pane" data-set-pane="ui">
             <h2>Workspace</h2>
@@ -1163,11 +1207,10 @@
                   <button type="button" id="rt-opt-tts-test" class="ccm-btn-sm">▶ Test</button>
                 </div>
               </div>
-              <div class="rt-slider-row">
-                <div class="rt-slider-head"><span>Speech Rate</span><span id="rt-opt-tts-rate-val" class="ccm-muted">1.00x</span></div>
-                <div class="rt-slider-ctrl">
-                  <input type="range" id="rt-opt-tts-rate" min="0.5" max="2.0" step="0.05" value="1.0" />
-                </div>
+              <div class="rt-setting-range">
+                <label for="rt-opt-tts-rate">Speech rate</label>
+                <input type="range" id="rt-opt-tts-rate" min="0.5" max="2" step="0.01" value="1" />
+                <span class="rt-range-number"><input type="number" id="rt-opt-tts-rate-number" aria-label="Speech rate (×)" /><span>×</span></span>
               </div>
               <div class="ccm-ext-row">
                 <label for="rt-opt-tts-auto">Auto-Read New Replies</label>
@@ -1188,11 +1231,10 @@
                   <input type="file" id="rt-opt-notify-file" accept="audio/*" hidden />
                 </div>
               </label>
-              <div class="rt-slider-row">
-                <div class="rt-slider-head"><span>Volume</span><span id="rt-opt-notify-vol-val" class="ccm-muted">80%</span></div>
-                <div class="rt-slider-ctrl">
-                  <input type="range" id="rt-opt-notify-vol" min="0" max="100" step="1" value="80" />
-                </div>
+              <div class="rt-setting-range">
+                <label for="rt-opt-notify-vol">Volume</label>
+                <input type="range" id="rt-opt-notify-vol" min="0" max="100" step="1" value="80" />
+                <span class="rt-range-number"><input type="number" id="rt-opt-notify-vol-number" aria-label="Volume (%)" /><span>%</span></span>
               </div>
             </div>
           </div>
@@ -1441,7 +1483,7 @@
             <input type="file" id="chat-attach-input" accept="image/*" multiple hidden />
           </div>
           <textarea
-            id="send_textarea"
+            id="send_textarea" aria-label="Message"
             rows="1"
             placeholder="Message… (or /imagine <prompt>)"
           ></textarea>

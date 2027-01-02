@@ -119,6 +119,8 @@ jobs:
           cp "target/$TARGET/release/st-server$ext" "dist/st-server$ext"
           cp -R crates/st-desktop/ui dist/ui
           cp .github/release/README.txt dist/README.txt
+          cp LICENSE THIRD_PARTY.md THIRD_PARTY_LICENSES.txt dist/
+          echo "Source for this build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA" >> dist/README.txt
           if [[ "$RUNNER_OS" == Windows ]]; then
             (cd dist && "$SYSTEMROOT/System32/tar.exe" -acf "../$ASSET" *)
             "$SYSTEMROOT/System32/tar.exe" -tf "$ASSET"
@@ -142,30 +144,29 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
       - name: List release assets
         run: ls -l artifacts
-      - name: Extract release notes from the changelog
+      - name: Preserve notes written in GitHub Releases
+        id: notes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          awk -v version="${GITHUB_REF_NAME#v}" '
-            /^# / {
-              if (found) exit
-              if ($2 == version) {
-                found = 1
-                sub(/ \(unreleased\)$/, "")
-              }
-            }
-            found { print }
-          ' CHANGELOG.md > release-notes.md
+          set -o pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -r --arg tag "$GITHUB_REF_NAME" '.[] | select(.tag_name == $tag) | .body // empty' > release-notes.md
+          if grep -q '[^[:space:]]' release-notes.md; then
+            echo "path=release-notes.md" >> "$GITHUB_OUTPUT"
+          fi
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: RustyTavern ${{ github.ref_name }}
-          body_path: release-notes.md
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: ${{ steps.notes.outputs.path == '' }}
           files: artifacts/*.zip
           draft: false
           prerelease: false

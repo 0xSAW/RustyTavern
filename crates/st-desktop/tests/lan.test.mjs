@@ -43,17 +43,18 @@ test('successful desktop changes notify browser clients, reads and errors do not
 });
 test('drag clamps a floating panel to the viewport and cleans up',t=>{
     const events={};
-    globalThis.window={addEventListener(){},removeEventListener(){},visualViewport:{width:414,height:896,addEventListener(){},removeEventListener(){}}};
-    globalThis.ResizeObserver=class{observe(){}disconnect(){}};
+    globalThis.window={getComputedStyle:()=>({getPropertyValue:()=>''}),addEventListener(){},removeEventListener(){},visualViewport:{width:414,height:896,addEventListener(){},removeEventListener(){}}};
+    globalThis.ResizeObserver=class{observe(){}unobserve(){}};
     t.after(()=>{delete globalThis.window;delete globalThis.ResizeObserver;});
-    const el={style:{},addEventListener(k,cb){events[k]=cb;},setPointerCapture(){},hasPointerCapture:()=>true,
+    const el={offsetWidth:350,offsetHeight:400,style:{setProperty(k,v){this[k]=v;},removeProperty(k){delete this[k];}},addEventListener(k,cb){events[k]=cb;},setPointerCapture(){},hasPointerCapture:()=>true,
         getBoundingClientRect:()=>({width:350,height:400,left:32,top:248})};
     floatingSheet(el);
     events.pointerdown({isPrimary:true,button:0,target:{closest:()=>true},clientX:42,clientY:258,preventDefault(){}});
     events.pointermove({clientX:880,clientY:-100});
-    assert.equal(el.style.left,'64px');
-    assert.equal(el.style.top,'0px');
+    assert.equal(el.style.left,'56px');
+    assert.equal(el.style.top,'8px');
     events.close();
+    assert.equal(el.style.left,undefined);
 });
 
 test('pairing sends the single-use code only once and keeps credentials out of storage and URLs',async()=>{

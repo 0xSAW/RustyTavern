@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {bindBrowserMode} from '../ui/browser-mode.js';
 
-test('Writing only offers profile, style, optional custom style and repetition controls', () => {
+test('Prompting only offers profile, style, optional custom style and repetition controls', () => {
     const html=readFileSync(new URL('../ui/index.html',import.meta.url),'utf8');
     const writing=html.split('data-set-pane="ai"')[1].split('data-set-pane="context"')[0];
     assert.deepEqual([...writing.matchAll(/id="([^"]+)"/g)].map(m=>m[1]).sort(),

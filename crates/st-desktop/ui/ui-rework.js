@@ -1,3 +1,4 @@
+import { positionWindow, forgetWindow, refitWindows } from './floating.js';
 import {splitStories,addCanonPanel} from './canon.js';
 import { orderedForks, bindForkOrder } from './fork-order.js';
 import {popup,ask,glyph} from './actions.js';
@@ -56,6 +57,7 @@ export function applyUiReworkClasses() {
     document.body.classList.toggle('ccm-sidebar-autohide', useAutoSidebar);
     document.body.classList.toggle('ccm-sidebar-right', isRight);
     document.body.classList.add('ccm-rework-menu', 'ccm-clean-ui');
+    refitWindows();
 
     if (useSidebar) {
         buildInstagramSidebar();
@@ -901,7 +903,8 @@ export async function renderMainMenu() {
 // ─── Zoomed Avatar Viewer (Drag + Scroll Wheel Zoom) ─────────────
 
 export function openZoomedAvatar(src, name = 'Portrait') {
-    document.querySelector('.zoomed_avatar')?.remove();
+    const previous = document.querySelector('.zoomed_avatar');
+    if (previous) { forgetWindow(previous); previous.remove(); }
     const box = document.createElement('div');
     box.className = 'zoomed_avatar';
     box.innerHTML = `
@@ -913,7 +916,8 @@ export function openZoomedAvatar(src, name = 'Portrait') {
         </div>
     `;
     document.body.appendChild(box);
-    box.querySelector('.dragClose').addEventListener('click', () => box.remove());
+    positionWindow(box, box.offsetLeft, box.offsetTop);
+    box.querySelector('.dragClose').addEventListener('click', () => { forgetWindow(box); box.remove(); });
 
     box.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || e.target.closest('.dragClose')) return;
@@ -923,8 +927,7 @@ export function openZoomedAvatar(src, name = 'Portrait') {
         const startX = e.clientX, startY = e.clientY;
         const origLeft = rect.left, origTop = rect.top;
         const onMove = (mv) => {
-            box.style.left = `${Math.max(0, Math.min(window.innerWidth - 60, origLeft + mv.clientX - startX))}px`;
-            box.style.top = `${Math.max(0, Math.min(window.innerHeight - 60, origTop + mv.clientY - startY))}px`;
+            positionWindow(box, origLeft + mv.clientX - startX, origTop + mv.clientY - startY);
         };
         const onUp = () => {
             document.removeEventListener('mousemove', onMove);

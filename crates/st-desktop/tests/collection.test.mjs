@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { placeFloating } from '../ui/floating.js';
 
 const source = file => readFileSync(new URL('../ui/' + file, import.meta.url), 'utf8');
 const app = source('app.js');
@@ -49,21 +50,22 @@ test('A pending Home refresh leaves a newly opened solo or group chat intact', a
 });
 
 test('Quick Memories fits after expansion, moving the sidebar and resizing', () => {
-    const start = app.indexOf('const constrain =', app.indexOf('function initQuickMemoryWindow'));
-    const code = app.slice(start, app.indexOf('const clampPosition', start));
-    const win = { offsetWidth: 440, offsetHeight: 570 };
-    const bounds = { left: 64, right: 1000 };
-    let position;
-    const move = vm.runInNewContext(code + '\nconstrain', {
-        window: { innerHeight: 600, innerWidth: 1000 }, win,
-        document: { getElementById: () => ({ getBoundingClientRect: () => bounds }) },
-        applyPos: (x, y) => { position = [x, y]; },
-    });
-    move(0, 500);
-    assert.deepEqual(position, [74, 20]);
-    bounds.left = 0;
-    bounds.right = 936;
-    win.offsetHeight = 580;
-    move(950, 500);
-    assert.deepEqual(position, [486, 10]);
+    const position = {};
+    const win = { offsetWidth:440, offsetHeight:570, style:{setProperty(k,v){position[k]=v;}} };
+    const nav = {'--nav-left':'64px','--nav-right':'0px'};
+    globalThis.window = {
+        visualViewport:{width:1000,height:600},
+        getComputedStyle:()=>({getPropertyValue:key=>nav[key]}),
+    };
+    try {
+        placeFloating(win,0,500);
+        assert.deepEqual(position,{left:'72px',top:'22px'});
+        nav['--nav-left']='0px';
+        nav['--nav-right']='64px';
+        win.offsetHeight=580;
+        placeFloating(win,950,500);
+        assert.deepEqual(position,{left:'488px',top:'12px'});
+    } finally {
+        delete globalThis.window;
+    }
 });

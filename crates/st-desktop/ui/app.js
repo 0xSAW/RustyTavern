@@ -1,3 +1,6 @@
+import { createSpeechPlayer } from './speech.js';
+import { positionWindow, forgetWindow } from './floating.js';
+import { applyAccessibility, bindAccessibility, protectTextInput, shouldSend } from './accessibility.js';
 import {canonEditor} from './canon.js';
 import { orderedForks, bindForkOrder } from './fork-order.js';
 import {bindSideCharacters} from './side-characters.js';
@@ -101,9 +104,7 @@ const state = {
     activeChatFile: null,
     transcript: null,
     pendingAttachments: [],
-    activeTtsAudio: null,
     activeTts: { playing: false, msgIndex: null, source: null },
-    ttsEpoch: 0,
     isGenerating: false,
     generatingAsSwipe: false,
     stickToBottom: true,
@@ -899,6 +900,7 @@ function applyBackgroundFilters() {
 
 function applyFeatureVisibility() {
     const prefs = getPrefs();
+    applyAccessibility(prefs);
     document.getElementById('rt-side-characters').hidden = prefs.show_side_characters === false;
     document.body.classList.toggle('rt-hide-tts', prefs.enable_tts === false);
     document.body.classList.toggle('rt-hide-attach', prefs.enable_attach_image === false);
@@ -2210,7 +2212,9 @@ function renderChatMessages({ preserveScroll = false, only = null } = {}) {
                 <button type="button" class="ccm-btn-sm" data-cancel>Cancel</button>
                 <button type="button" class="ccm-btn-primary ccm-btn-sm-pad" data-save>Save</button>
             `;
+            textarea.setAttribute('aria-label', 'Edit message');
             textEl.replaceWith(textarea);
+            textarea.focus({ preventScroll: true });
             row.querySelector('.mes_block').appendChild(actions);
 
             actions.querySelector('[data-cancel]').addEventListener('click', () => renderChatMessages({ preserveScroll: true, only: index }));
@@ -2330,9 +2334,8 @@ function syncSendButtonMode() {
     const lastMsg = msgs.length ? msgs[msgs.length - 1] : null;
     const canGenerateForLastUser = !hasDraft && Boolean(lastMsg?.is_user);
     sendBtn.classList.toggle('rt-send-continue', canGenerateForLastUser);
-    sendBtn.title = canGenerateForLastUser
-        ? 'Generate character reply for last user message (Enter)'
-        : 'Send message (Enter)';
+    const shortcut = state.uiState?.prefs?.review_before_send ? '⌘/Ctrl + Enter' : 'Enter';
+    sendBtn.title = (canGenerateForLastUser ? 'Generate character reply for last user message' : 'Send message') + ' (' + shortcut + ')';
 }
 
 async function runGeneration(asSwipe = false, speakerFile = null) {
@@ -2530,21 +2533,10 @@ function setTtsActiveState(playing, msgIndex = null, source = null) {
     updateTtsIndicatorDom();
 }
 
-function stopAllTtsPlayback() {
-    state.ttsEpoch += 1;
-    setTtsActiveState(false);
-    if (state.activeTtsAudio) {
-        state.activeTtsAudio.onended = null;
-        state.activeTtsAudio.onerror = null;
-        state.activeTtsAudio.pause();
-        state.activeTtsAudio = null;
-    }
-    if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
-        window.speechSynthesis.cancel();
-    }
-    window._rtActiveUtterance = null;
-    invoke('stop_system_tts').catch(() => {});
-}
+const speechPlayer = createSpeechPlayer({
+    invoke, setActive: setTtsActiveState, report: message => showToast(message, true),
+});
+const stopAllTtsPlayback = speechPlayer.stop;
 
 async function speakAssistantText(rawText, { restart = false, force = false, msgIndex = null, source = 'bubble' } = {}) {
     const prefs = getPrefs();
@@ -2555,115 +2547,7 @@ async function speakAssistantText(rawText, { restart = false, force = false, msg
         .trim();
     if (!plain) return;
 
-    const sameTargetPlaying = state.activeTts.playing
-        && (msgIndex === null || state.activeTts.msgIndex === null || state.activeTts.msgIndex === msgIndex);
-    const wasPlayingHtml = Boolean(state.activeTtsAudio);
-    const wasSpeakingWeb = Boolean(window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending));
-    let wasSpeakingSys = false;
-    if (!state.activeTts.playing && !wasPlayingHtml && !wasSpeakingWeb) {
-        try {
-            wasSpeakingSys = Boolean(await invoke('is_system_tts_playing'));
-        } catch { /* ignore */ }
-    }
-
-    if (state.activeTts.playing || wasPlayingHtml || wasSpeakingWeb || wasSpeakingSys) {
-        const shouldStopOnly = !restart && (sameTargetPlaying || wasSpeakingSys);
-        stopAllTtsPlayback();
-        if (shouldStopOnly) return;
-    } else {
-        invoke('stop_system_tts').catch(() => {});
-    }
-
-    const epoch = ++state.ttsEpoch;
-    const rate = Math.max(0.5, Math.min(2.0, Number(prefs.tts_rate ?? 1.0)));
-
-    if (prefs.tts_provider === 'api') {
-        try {
-            const dataUrl = await invoke('synthesize_chat_tts', {
-                text: plain,
-                voice: prefs.tts_voice || 'alloy',
-                ttsEndpoint: prefs.tts_endpoint || null,
-            });
-            if (state.ttsEpoch !== epoch) return;
-            const audio = new Audio(dataUrl);
-            audio.playbackRate = rate;
-            state.activeTtsAudio = audio;
-            setTtsActiveState(true, msgIndex, source);
-            audio.onended = () => {
-                if (state.ttsEpoch === epoch) setTtsActiveState(false);
-                state.activeTtsAudio = null;
-            };
-            audio.onerror = () => {
-                if (state.ttsEpoch === epoch) setTtsActiveState(false);
-                state.activeTtsAudio = null;
-            };
-            await audio.play();
-            return;
-        } catch (err) {
-            if (state.ttsEpoch !== epoch) return;
-            setTtsActiveState(false);
-            showToast(`API TTS fallback to System: ${err}`, true);
-        }
-    }
-
-    const speakSapiFallback = () => {
-        if (state.ttsEpoch !== epoch) return;
-        setTtsActiveState(true, msgIndex, source);
-        invoke('speak_system_tts', {
-            text: plain,
-            voice: prefs.tts_voice || null,
-            rate,
-        }).catch(err => {
-            if (state.ttsEpoch === epoch) setTtsActiveState(false);
-            showToast(`TTS error: ${err}`, true);
-        });
-    };
-
-    if (window.speechSynthesis) {
-        const voices = window.speechSynthesis.getVoices() || [];
-        const wanted = String(prefs.tts_voice || '').trim().toLowerCase();
-        const webMatch = wanted ? voices.find(v => v.name.toLowerCase() === wanted || v.name.toLowerCase().includes(wanted)) : null;
-
-        // If no WebView voices exist or user picked a Windows SAPI voice not exposed in WebView2, use native SAPI directly
-        if (!voices.length || (wanted && !webMatch && wanted !== 'alloy')) {
-            speakSapiFallback();
-            return;
-        }
-
-        const startSpeech = () => {
-            if (state.ttsEpoch !== epoch) return;
-            try {
-                const utter = new SpeechSynthesisUtterance(plain);
-                utter.rate = rate;
-                if (webMatch) utter.voice = webMatch;
-                window._rtActiveUtterance = utter;
-                setTtsActiveState(true, msgIndex, source);
-                utter.onend = () => {
-                    window._rtActiveUtterance = null;
-                    if (state.ttsEpoch === epoch) setTtsActiveState(false);
-                };
-                utter.onerror = () => {
-                    window._rtActiveUtterance = null;
-                    if (state.ttsEpoch === epoch) {
-                        speakSapiFallback();
-                    }
-                };
-                window.speechSynthesis.resume();
-                window.speechSynthesis.speak(utter);
-            } catch {
-                speakSapiFallback();
-            }
-        };
-
-        if (wasSpeakingWeb) {
-            setTimeout(startSpeech, 70);
-        } else {
-            startSpeech();
-        }
-        return;
-    }
-
-    speakSapiFallback();
+    return speechPlayer.play(plain, prefs, { restart, msgIndex, source });
 }
 
 async function runImagineGeneration(prompt) {
@@ -2957,29 +2841,14 @@ function initQuickMemoryWindow() {
     if (opBtn) opBtn.innerHTML = UI_ICONS.opacity;
 
     const applyPos = (x, y) => {
-        win.style.left = `${Math.round(x)}px`;
-        win.style.top = `${Math.round(y)}px`;
         win.style.right = 'auto';
         win.style.bottom = 'auto';
-    };
-
-    const constrain = (left, top) => {
-        const bounds = document.getElementById('sheld')?.getBoundingClientRect();
-        const minX = (bounds?.left || 0) + 10;
-        const maxX = (bounds?.right || window.innerWidth) - win.offsetWidth - 10;
-        const x = Math.max(minX, Math.min(left, maxX));
-        const y = Math.max(10, Math.min(top, window.innerHeight - win.offsetHeight - 10));
-        if (x !== win.offsetLeft || y !== win.offsetTop) applyPos(x, y);
-    };
-    const clampPosition = () => {
-        if (win.offsetWidth && win.offsetHeight) constrain(win.offsetLeft, win.offsetTop);
+        positionWindow(win, x, y);
     };
     try {
         const p = JSON.parse(localStorage.getItem('rt_pos_qm_win'));
         if (Number.isFinite(p?.x) && Number.isFinite(p?.y)) applyPos(p.x, p.y);
     } catch { /* Ignore invalid saved positions. */ }
-    new ResizeObserver(clampPosition).observe(win);
-    window.addEventListener('resize', clampPosition);
     document.getElementById('rt-qm-summary-sec')?.addEventListener('toggle', event => {
         if (event.target.open) {
             const body = win.querySelector('.rt-qm-body');
@@ -2991,7 +2860,7 @@ function initQuickMemoryWindow() {
     let startX = 0, startY = 0, initL = 0, initT = 0;
     const onMove = (e) => {
         if (!dragging) return;
-        constrain(initL + e.clientX - startX, initT + e.clientY - startY);
+        applyPos(initL + e.clientX - startX, initT + e.clientY - startY);
     };
     const onUp = () => {
         if (!dragging) return;
@@ -4472,7 +4341,15 @@ function navigateForwardOneStep() {
     return true;
 }
 
+const readingDescriptions = {
+    standard: 'The usual chat layout. Message controls brighten on hover or keyboard focus.',
+    immersive: 'A narrower column with larger serif text and more line spacing. Hover or focus a message to reveal its controls and generation details.',
+    advanced: 'Keeps message controls and available generation details visible while you read.',
+};
+
 function setReadingMode(mode) {
+    if (!Object.hasOwn(readingDescriptions, mode)) mode = 'standard';
+    document.getElementById('rt-reading-help').textContent = readingDescriptions[mode];
     document.documentElement.dataset.reading = mode;
     localStorage.setItem('rt-reading', mode);
     document.getElementById('rt-reading').value = mode;
@@ -4483,7 +4360,7 @@ function showCommands() {
     const list = dialog.querySelector('section');
     const commands = [
         ['Characters', () => openManager(MODE.CHARS)], ['Groups', () => openManager(MODE.GROUPS)],
-        ['Personas', () => openManager(MODE.PERSONAS)], ['Settings · AI & guidance', () => toggleDrawer('rm_extensions_block')],
+        ['Personas', () => openManager(MODE.PERSONAS)], ['Settings · Prompting', () => toggleDrawer('rm_extensions_block')],
         ['Model connection', () => toggleDrawer('rm_api_block')], ['Library', () => toggleDrawer('WorldInfo')],
         ['Generation settings', () => toggleDrawer('left-nav-panel')], ['Advanced formatting', () => toggleDrawer('AdvancedFormatting')],
         ...['standard','immersive','advanced'].map(mode => ['Reading · '+mode, () => setReadingMode(mode)]),
@@ -4532,6 +4409,7 @@ function showCommands() {
 }
 
 function onKeyDown(e) {
+    if (e.key === 'Escape' && e.target.closest?.('.rt-range-number')) return;
     if (document.querySelector('.rt-sheet[open], .rt-actions')) return;
     if (document.getElementById('rt-commands')?.open) return;
     if ((e.ctrlKey || e.metaKey) && e.key?.toLowerCase() === 'k') {
@@ -6498,19 +6376,11 @@ function makeDialogBoxDraggable(box) {
         startX = e.clientX;
         startY = e.clientY;
         box.classList.add('rt-dlg-dragged');
-        box.style.left = `${Math.round(initLeft)}px`;
-        box.style.top = `${Math.round(initTop)}px`;
-        box.style.width = `${Math.round(rect.width)}px`;
-
+        positionWindow(box, initLeft, initTop);
         const onMove = (ev) => {
             if (!dragging) return;
             ev.preventDefault();
-            const maxX = Math.max(8, window.innerWidth - (box.offsetWidth || 320) - 8);
-            const maxY = Math.max(8, window.innerHeight - 60);
-            const nx = Math.min(Math.max(8, initLeft + (ev.clientX - startX)), maxX);
-            const ny = Math.min(Math.max(8, initTop + (ev.clientY - startY)), maxY);
-            box.style.left = `${Math.round(nx)}px`;
-            box.style.top = `${Math.round(ny)}px`;
+            positionWindow(box, initLeft + ev.clientX - startX, initTop + ev.clientY - startY);
         };
         const onUp = () => {
             dragging = false;
@@ -6534,8 +6404,7 @@ function showDialog(html, wide = false, extraBoxClass = '') {
     const dlg = document.getElementById('ccm-dialog');
     const box = document.getElementById('ccm-dialog-box');
     box.classList.remove('rt-dlg-dragged');
-    box.style.left = '';
-    box.style.top = '';
+    forgetWindow(box);
     box.style.width = '';
     (box.dataset.rtExtraClass || '').split(' ').filter(Boolean).forEach(c => box.classList.remove(c));
     box.dataset.rtExtraClass = extraBoxClass || '';
@@ -7652,6 +7521,7 @@ async function refreshPersonasAndSettings() {
     state.personas = internCollectionAvatars(personas, 'avatar_id', 'persona');
     state.settings = settings;
     state.uiState = uiState;
+    applyAccessibility(getPrefs());
     applyTheme(state.settings?.theme);
     syncPanelsFromState();
     syncTopbarPersonaSelector();
@@ -7685,6 +7555,7 @@ async function bootstrap() {
         invoke('list_personas'),
     ]);
     state.uiState = uiRes;
+    applyAccessibility(getPrefs());
     state.personas = internCollectionAvatars(personasRes, 'avatar_id', 'persona');
 
     setBoot(72, 'Loading library & presets…');
@@ -7892,6 +7763,7 @@ async function bootstrap() {
 
     if (!document.body.dataset.rtGlobalKeysBound) {
         document.body.dataset.rtGlobalKeysBound = '1';
+        protectTextInput(window);
         document.addEventListener('keydown', onKeyDown, true);
         const handleMouseNav = (e) => {
             if (e.button === 3 || e.button === 4) {
@@ -8112,13 +7984,18 @@ async function bootstrap() {
             await attachComposerFiles(imgFiles);
         }
     });
-    composer.addEventListener('input', () => {
+    function refreshComposer() {
         composer.style.height = 'auto';
         composer.style.height = `${Math.min(180, composer.scrollHeight)}px`;
         syncSendButtonMode();
+    }
+    composer.addEventListener('input', refreshComposer);
+    bindAccessibility({
+        getPrefs, save: persistUiState, refresh: refreshComposer,
+        onError: () => showToast('Could not save accessibility settings.', true),
     });
     composer.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        if (shouldSend(e, getPrefs().review_before_send)) {
             e.preventDefault();
             sendMessage();
         }
@@ -8157,12 +8034,6 @@ async function bootstrap() {
 
     await listen('llm-usage', (event) => {
         updateLastTokenUsage(event.payload);
-    });
-
-    await listen('tts-state', (event) => {
-        if (!event.payload?.playing && state.activeTts.playing && !state.activeTtsAudio && !window._rtActiveUtterance) {
-            setTtsActiveState(false);
-        }
     });
 
     applyBackgroundFilters();

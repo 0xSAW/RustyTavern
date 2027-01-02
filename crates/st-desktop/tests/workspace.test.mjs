@@ -31,7 +31,7 @@ test('Every settings category has one target and every new theme has a complete 
     const read=file=>readFileSync(new URL('../ui/'+file,import.meta.url),'utf8');
     const html=read('index.html');
     const ids=key=>[...html.matchAll(new RegExp('data-set-'+key+'="([^"]+)"','g'))].map(m=>m[1]);
-    assert.equal(new Set(ids('tab')).size,9);
+    assert.equal(new Set(ids('tab')).size,10);
     assert.deepEqual(ids('tab'),ids('pane'));
     for(const key of ['tide','mulberry','graphite']){
         const palette=read('workspace.css').split('[data-theme="'+key+'"]')[1].split('}')[0];

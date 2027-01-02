@@ -48,3 +48,6 @@ use another folder.
 Source code
 -----------
 https://github.com/0xSAW/RustyTavern  (AGPL-3.0-or-later)
+
+See LICENSE for the project license, THIRD_PARTY.md for credits and sound origins,
+and THIRD_PARTY_LICENSES.txt for dependency licenses.

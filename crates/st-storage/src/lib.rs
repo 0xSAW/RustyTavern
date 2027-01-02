@@ -313,6 +313,10 @@ pub enum ModelIcon {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
+    pub interface_scale: u16,
+    pub chat_scale: u16,
+    pub bubble_scale: u16,
+    pub review_before_send: bool,
     pub columns: u8,
     pub sort: String,
     pub show_desc: bool,
@@ -367,6 +371,8 @@ pub struct UiPrefs {
     pub tts_endpoint: String,
     #[serde(default = "default_tts_voice")]
     pub tts_voice: String,
+    pub tts_api_voice: String,
+    pub tts_system_voice: String,
     #[serde(default = "default_tts_rate")]
     pub tts_rate: f32,
     #[serde(default)]
@@ -450,6 +456,10 @@ fn default_notif_vol() -> u8 {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
+            interface_scale: 100,
+            chat_scale: 100,
+            bubble_scale: 100,
+            review_before_send: false,
             columns: 4,
             sort: "az".to_string(),
             show_desc: true,
@@ -487,6 +497,8 @@ impl Default for UiPrefs {
             tts_provider: default_tts_provider(),
             tts_endpoint: String::new(),
             tts_voice: default_tts_voice(),
+            tts_api_voice: String::new(),
+            tts_system_voice: String::new(),
             tts_rate: default_tts_rate(),
             tts_auto_play: false,
             enable_attach_image: true,
@@ -3010,6 +3022,26 @@ mod tests {
         png.extend_from_slice(b"IEND");
         png.extend_from_slice(&iend_crc.finalize().to_be_bytes());
         png
+    }
+
+    #[test]
+    fn accessibility_defaults_and_profile_round_trip() {
+        let mut prefs: UiPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (prefs.interface_scale, prefs.chat_scale, prefs.bubble_scale),
+            (100, 100, 100)
+        );
+        assert!(!prefs.review_before_send);
+        prefs.interface_scale = 125;
+        prefs.chat_scale = 180;
+        prefs.bubble_scale = 90;
+        prefs.review_before_send = true;
+        let saved: UiPrefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(
+            (saved.interface_scale, saved.chat_scale, saved.bubble_scale),
+            (125, 180, 90)
+        );
+        assert!(saved.review_before_send);
     }
 
     #[test]

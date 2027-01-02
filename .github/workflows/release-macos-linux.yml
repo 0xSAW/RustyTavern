@@ -114,6 +114,7 @@ jobs:
           install -m 755 "target/$TARGET/release/st-desktop" "$dist/RustyTavern"
           install -m 755 "target/$TARGET/release/st-server" "$dist/st-server"
           cp -R crates/st-desktop/ui "$dist/ui"
+          cp LICENSE THIRD_PARTY.md THIRD_PARTY_LICENSES.txt "$dist/"
           cat > "$dist/README.txt" <<EOF
           RustyTavern $VERSION ($TARGET)
 
@@ -125,7 +126,8 @@ jobs:
           libayatana-appindicator3-1 system libraries if they are missing.
           The macOS package is not notarized.
 
-          Source: https://github.com/0xSAW/RustyTavern (AGPL-3.0-or-later)
+          Source: https://github.com/0xSAW/RustyTavern/tree/${{ needs.resolve.outputs.commit }}
+          See LICENSE (AGPL-3.0-or-later), THIRD_PARTY.md and THIRD_PARTY_LICENSES.txt.
           EOF
           file "$dist/RustyTavern" "$dist/st-server"
           (cd "$dist" && zip -qr "$GITHUB_WORKSPACE/$PACKAGE" .)

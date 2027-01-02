@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "st-desktop"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3559,7 +3559,7 @@ dependencies = [
 
 [[package]]
 name = "st-domain"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3572,7 +3572,7 @@ dependencies = [
 
 [[package]]
 name = "st-llm"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -3586,7 +3586,7 @@ dependencies = [
 
 [[package]]
 name = "st-server"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "axum",
  "dirs-next",
@@ -3607,7 +3607,7 @@ dependencies = [
 
 [[package]]
 name = "st-storage"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "base64 0.22.1",
  "chrono",
